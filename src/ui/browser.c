@@ -4,6 +4,7 @@
 #include "image/image.h"
 #include "net/url.h"
 #include "text/font.h"
+#include "ui/bookmarks.h"
 #include "ui/osk.h"
 #include "ui/pointer.h"
 #include "ui/settings.h"
@@ -769,6 +770,31 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         set_status(b, now, "Home");
         break;
     case NK_A:
+        if (b->select_held) {
+            const char *doc_url =
+                (b->doc != NULL && b->doc->url != NULL) ? b->doc->url : "";
+            if (strncmp(doc_url, "http://", 7) != 0 &&
+                strncmp(doc_url, "https://", 8) != 0) {
+                set_status(b, now, "Cannot bookmark this page");
+                break;
+            }
+            const char *title =
+                (b->doc->title != NULL && b->doc->title[0] != '\0') ? b->doc->title
+                                                                    : doc_url;
+            struct bookmark_list list;
+            bookmarks_init(&list);
+            bookmarks_load(&list);
+            int result = bookmarks_toggle(&list, doc_url, title);
+            if (result < 0) {
+                set_status(b, now, "Bookmark list full");
+            } else if (bookmarks_save(&list) != 0) {
+                set_status(b, now, "Could not save bookmark");
+            } else {
+                set_status(b, now, result == 1 ? "Bookmark added" : "Bookmark removed");
+            }
+            bookmarks_free(&list);
+            break;
+        }
         browser_update_hover(b);
         if (b->hover_href != NULL) {
             request_navigation(b, b->hover_href, NAV_NORMAL);
@@ -1344,7 +1370,7 @@ static void draw_status_bar(struct browser *b, struct canvas *c)
         left = control_status;
         color = THEME_CHROME_ACCENT;
     } else {
-        left = "D-pad move  A open  L/R scroll  Y address  MENU home  SELECT+MENU quit";
+        left = "D-pad move  A open  SEL+A bookmark  Y address  MENU home  SEL+MENU quit";
         color = THEME_CHROME_DIM;
     }
     canvas_set_clip(c, 6, y0 + 1, right_x - 12, STATUS_H - 1);

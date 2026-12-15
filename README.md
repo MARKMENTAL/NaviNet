@@ -20,9 +20,9 @@ forms, and presentational markup. No JavaScript, no modern CSS engine, no SDL.
 The app starts on the built-in start page; press **Y** to enter an address, or
 move the pointer onto a link and press **A**.
 
-**M4 is in progress:** 4a (recursive block lists, image/form runs, float-aware
-layout), 4b (real image loading), 4c (real table layout) and 4d (interactive
-forms + GET submission) are done.
+**M4 is complete:** 4a (recursive block lists, image/form runs, float-aware
+layout), 4b (real image loading), 4c (real table layout), 4d (interactive
+forms + GET submission) and 4e (bookmarks + generated start page) are done.
 Images are fetched and decoded with stb_image (PNG/GIF/JPEG/BMP), laid out
 inline or as left/right floats with text wrapping, support `width`/`height`/
 `hspace`/`vspace`/`border`/`align`, link-click images, and fall back to
@@ -32,7 +32,10 @@ Tables use a real grid layout with `colspan`/`rowspan`, captions, borders,
 padding/spacing, alignment, table/cell backgrounds, width attributes and
 nested tables. Forms render and accept pointer input for text/password/
 textarea fields, checkboxes, radios, selects, submit/reset/button controls and
-GET submission. Bookmarks and the generated start page (4e) are next.
+GET submission. **SELECT+A** toggles a bookmark for the current page
+(`data/bookmarks.txt`); the generated start page (`navinet://start`) offers a
+FrogFind GET search and lists saved bookmarks and quick links. M5 performance
+and packaging work is next.
 
 What works:
 
@@ -44,10 +47,18 @@ What works:
   Scripts, styles, iframes/objects/media and unsupported controls are skipped
   or simplified; `<form>` controls are built as interactive form controls.
   Malformed markup is handled by Gumbo.
-- **Links & history:** link targets are resolved against the page URL/`<base>`
-  and scheme-checked. Hovering a link outlines it and shows the target URL in
-  the status bar; **A** opens it. **B** goes back, **SELECT+B** goes forward
-  (up to 32 history entries), **START** reloads, **MENU** returns home.
+- **Links, bookmarks & history:** link targets are resolved against the page
+  URL/`<base>` and scheme-checked. Hovering a link outlines it and shows the
+  target URL in the status bar; **A** opens it. **B** goes back, **SELECT+B**
+  goes forward (up to 32 history entries), **START** reloads, **MENU** returns
+  home. **SELECT+A** toggles a bookmark for the current http/https page (with
+  status feedback), persisted as `url<TAB>title` lines in
+  `<NAVINET_DATA_DIR or data>/bookmarks.txt` (deduplicated, capped at 64,
+  atomic writes, titles sanitized).
+- **Start page:** generated at `navinet://start` with a FrogFind search form
+  (`GET http://frogfind.com/?q=...`), saved bookmarks as clickable links (or a
+  hint when empty), quick links (FrogFind, Hacker News, Example, info.cern.ch)
+  and bookmark hints.
 - **Networking (M2):** URL parsing/normalisation (bare hosts default to
   `https://`), DNS, HTTP/1.1 GET, redirects, chunked bodies, 2 MB page cap,
   per-hop timeouts, loading and error pages.
@@ -86,9 +97,8 @@ What works:
 - **Rendering:** wrapping viewport, scrollbar, pointer acceleration, edge
   scrolling, idle redraw suppression, body/font colors, hover outlines.
 
-Still to come: **M4e** bookmarks and a generated start page. **M5**
-performance (dirty rects / partial redraw), a smaller mbedTLS configuration,
-packaging polish.
+Still to come: **M5** performance (dirty rects / partial redraw), a smaller
+mbedTLS configuration, text sizes, packaging polish and device soak.
 
 Known limits: no JavaScript or author CSS; table `border` thickness is drawn
 as a 1 px grid, table/cell `nowrap` and row-level align attributes are not
@@ -165,6 +175,7 @@ Useful runtime options (`navinet --help`): `--url URL` / `NAVINET_URL`,
 | SELECT + L1 / R1 | Page up / down |
 | SELECT + D-pad up/down | Scroll 32 px |
 | Y or X | Open the address bar and on-screen keyboard |
+| SELECT + A | Add/remove bookmark for the current page |
 | SELECT + X | Toggle image loading on/off and reload the page |
 | START | Reload current URL |
 | MENU | Start page (`navinet://start`) |
@@ -210,8 +221,13 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
 - `src/form/`: form/control model, option selection, defaults/reset, display
   helpers and `application/x-www-form-urlencoded` GET query encoding.
 - `src/text/`: bitmap fonts and UTF-8.
+- `src/ui/bookmarks.*`: persistent `bookmarks.txt` load/toggle/save list.
+- `src/ui/start_page.*`: generated start page with FrogFind search form,
+  bookmarks list and quick links.
+- `src/ui/storage.*`: shared `NAVINET_DATA_DIR`/`data` path helpers.
 - `src/ui/osk.*`: keyboard layers and labels; `src/ui/browser.c`: chrome, OSK,
-  editing, pointer/hover hit-testing, history, navigation requests.
+  editing, pointer/hover hit-testing, history, navigation requests, SELECT+A
+  bookmark toggle.
 
 ## Device notes
 
@@ -221,11 +237,12 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
   SELECT=rightctrl, START=enter, MENU=esc). `keymon` keeps working.
 - Apps live in `/mnt/SDCARD/App/<name>/`; NaviNet ships `res/cacert.pem` and
   `licenses/` inside its folder.
-- Device measurements (M4d): example.com / info.cern.ch fetch in ~1 s including
+- Device measurements (M4e): example.com / info.cern.ch fetch in ~1 s including
   startup; Hacker News loads via Gumbo with ~4.1 MB RSS while idle and ~0 CPU
   when idle. Local image, table and form fixture pages render correctly on
   device (floats, alt fallback, borders, colspan/rowspan, nested tables, form
-  fields with masked passwords and disabled styling). Binary ~4.8 MB (default
+  fields with masked passwords and disabled styling). The generated start page
+  and live FrogFind search render on host and device. Binary ~4.8 MB (default
   mbedTLS + Gumbo + stb_image).
 
 ## Third-party

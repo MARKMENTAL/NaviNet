@@ -1,7 +1,7 @@
 #!/bin/sh
 # OnionOS launcher for NaviNet.
 #
-# Everything NaviNet writes (logs, screenshots, later bookmarks/settings) lives
+# Everything NaviNet writes (logs, screenshots, bookmarks, settings) lives
 # in ./data so the app folder stays self-contained. OnionOS suspends MainUI
 # while an app is running and restores it when this script exits.
 

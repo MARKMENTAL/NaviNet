@@ -22,11 +22,12 @@ Executable Breakdown by Directory
 # Project: NaviNet
 
 A from-scratch C browser for HTML 3.2 pages. M3 (Gumbo parsing, rich layout,
-link hit-testing, history) is complete. M4 is in progress: 4a (recursive
+link hit-testing, history) is complete. M4 is complete: 4a (recursive
 block/image/form foundation + float-aware layout), 4b (image fetching,
 stb_image decoding, floats/alt fallback, SELECT+X image toggle), 4c (real
-table layout) and 4d (interactive forms + GET submission) are done. See
-`docs/PLAN.md` for the full architecture, feature scope and roadmap.
+table layout), 4d (interactive forms + GET submission) and 4e (bookmarks +
+generated start page) are done. See `docs/PLAN.md` for the full architecture,
+feature scope and roadmap.
 
 ## Layout
 
@@ -42,7 +43,7 @@ src/form/              form/form_control model, options, defaults/reset, GET que
 third_party/stb/       vendored stb_image.h v2.34 + LICENSE
 src/net/               url, charset, HTTP/1.1, mbedTLS TLS, fetch-to-document loader
 src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names
-src/ui/                browser chrome/state, OSK, demo page, pointer, test pattern
+src/ui/                browser chrome/state, OSK, start page, bookmarks, settings, storage, pointer, test pattern
 third_party/gumbo/     vendored Gumbo 0.10.1 (src/, COPYING)
 third_party/mbedtls/   vendored mbedTLS 3.6.2 (library/, include/, LICENSE)
 app/                   OnionOS app (config.json, launch.sh, icon.png, res/cacert.pem, licenses/)
@@ -55,7 +56,7 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 12 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, input, 180° blit)
+make test-host         # native tests: 13 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1
 make fetch-mbedtls     # re-vendor third_party/mbedtls from pinned mbedTLS 3.6.2
@@ -102,7 +103,7 @@ dynamically; vendor everything else statically.
 - Keep the framebuffer and browser engine separate; the host build must render
   to a plain file for tests.
 - All app writes go under `app/data/` on the device (logs, screenshots,
-  bookmarks later).
+  settings, bookmarks). Use `ui/storage.*` for `NAVINET_DATA_DIR`/`data` paths.
 - Prefer bitmap fonts and 1-bit glyph blits; this device has no GPU.
 - Fonts are `const struct font` objects; pass `&font_body`, `&font_small`, etc.
 - Layout ops (`OP_TEXT`, `OP_RECT`, `OP_HLINE`) use page coordinates; the
@@ -176,6 +177,17 @@ dynamically; vendor everything else statically.
   activation. Layout sizes controls (text size chars, textarea rows/cols,
   select widest option, buttons label); browser draw function renders fields,
   buttons, checks/radios, disabled dimming and editing borders.
+- 4e bookmarks/start page: `src/ui/bookmarks.*` persists
+  `<NAVINET_DATA_DIR or data>/bookmarks.txt` as `url<TAB>title` lines with
+  sanitized titles, URL dedupe, 64-entry cap and atomic tmp+rename writes.
+  Browser `SELECT+A` (while browsing, when `select_held`) toggles the current
+  http/https document URL/title before link/control activation and reports
+  status (`Bookmark added`/`Bookmark removed`/`Cannot bookmark this page`/
+  `Bookmark list full`/save error). `src/ui/start_page.*` generates
+  `navinet://start` with a FrogFind search form (`action=http://frogfind.com/`,
+  GET, `name=q`), bookmark links or an empty hint, quick links and footer; it
+  replaces the old static demo page. `src/ui/storage.*` centralizes data-dir
+  paths for settings/bookmarks. Tests: `tests/test_bookmarks.c`.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body

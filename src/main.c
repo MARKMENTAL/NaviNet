@@ -7,7 +7,7 @@
 #include "platform/input.h"
 #include "platform/log.h"
 #include "ui/browser.h"
-#include "ui/demo.h"
+#include "ui/start_page.h"
 #include "ui/test_pattern.h"
 
 #include <errno.h>
@@ -212,7 +212,7 @@ static void load_url_into_browser(struct app *app, struct browser *b, struct can
     }
     if (strcmp(u.scheme, "navinet") == 0) {
         if (strcmp(u.host, "start") == 0 || u.host[0] == '\0') {
-            browser_commit_document(b, demo_document());
+            browser_commit_document(b, start_page_document());
         } else {
             browser_commit_document(b, error_document(absolute, "Unknown internal page"));
         }
@@ -249,7 +249,7 @@ static void load_url_into_browser(struct app *app, struct browser *b, struct can
 
 static void run_browser(struct app *app)
 {
-    struct document *doc = demo_document();
+    struct document *doc = start_page_document();
     if (doc == NULL) {
         return;
     }

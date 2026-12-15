@@ -1,6 +1,5 @@
 #include "net/loader.h"
 #include "ui/browser.h"
-#include "ui/demo.h"
 #include "ui/osk.h"
 #include "ui/settings.h"
 
@@ -18,12 +17,30 @@ static void send_key(struct browser *b, enum navinet_key key, bool pressed, doub
     browser_handle_key(b, &ev, now);
 }
 
+static struct document *test_page_document(void)
+{
+    struct document *doc = doc_create("NaviNet Test", "navinet://start");
+    if (doc == NULL) {
+        return NULL;
+    }
+    struct block *link = doc_add_block(doc, BLOCK_P);
+    block_add_run(link, "Go to ", STYLE_BODY);
+    block_add_styled_run(link, "example", STYLE_LINK, 0, true,
+                         "https://example.com/link");
+    block_add_run(link, " or keep scrolling.", STYLE_BODY);
+    for (int i = 0; i < 40; i++) {
+        doc_add_text(doc, BLOCK_P, STYLE_BODY,
+                     "Filler paragraph for scrolling and history tests.");
+    }
+    return doc;
+}
+
 int main(void)
 {
     setenv("NAVINET_DATA_DIR", "build/host/browser-data", 1);
     remove("build/host/browser-data/settings.txt");
 
-    struct document *doc = demo_document();
+    struct document *doc = test_page_document();
     assert(doc != NULL);
 
     struct browser b;
@@ -187,7 +204,7 @@ int main(void)
     send_key(&b, NK_B, false, 5.21);
     assert(browser_take_pending(&b, pending, sizeof(pending)));
     assert(strcmp(pending, "navinet://start") == 0);
-    browser_commit_document(&b, demo_document());
+    browser_commit_document(&b, test_page_document());
     assert(b.history_count == 2 && b.history_index == 0);
 
     send_key(&b, NK_SELECT, true, 5.3);
@@ -211,7 +228,7 @@ int main(void)
     send_key(&b, NK_B, true, 5.5);
     send_key(&b, NK_B, false, 5.51);
     assert(browser_take_pending(&b, pending, sizeof(pending)));
-    browser_commit_document(&b, demo_document());
+    browser_commit_document(&b, test_page_document());
     assert(b.history_index == 0);
     b.nav_mode = NAV_NORMAL;
     browser_commit_document(&b,

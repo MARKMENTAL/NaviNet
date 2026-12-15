@@ -120,6 +120,9 @@ statically linked; only libc/libm/libpthread should be dynamic.
 - M4d device test: the local form fixture page rendered on device with text,
   masked password, disabled field, checkbox/radio, select, textarea and
   button controls.
+- M4e device test: the generated start page rendered on device with seeded
+  bookmark links and the FrogFind search form; a live
+  `http://frogfind.com/?q=retro+browser` search fetched and rendered results.
 - Binary is ~4.8 MB with the default mbedTLS 3.6.2, Gumbo 0.10.1 and
   stb_image v2.34 configurations (static, `--gc-sections`); trimming unused
   TLS/PSA modules is a planned M5 task.

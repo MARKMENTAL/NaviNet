@@ -41,3 +41,4 @@ PY
 ./build/host/test_image
 ./build/host/test_table
 ./build/host/test_form
+./build/host/test_bookmarks

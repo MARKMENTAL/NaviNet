@@ -67,6 +67,10 @@ Forms: rendered and interactive; text/password/radio/checkbox/select/textarea,
 submit/reset/button controls, on-screen keyboard editing, GET submission with
 URL-encoded query building (POST not supported, shown as a message).
 
+Bookmarks/start page: SELECT+A toggles the current http(s) page in
+`data/bookmarks.txt`; `navinet://start` is generated with a FrogFind GET search
+form, saved bookmark links and quick links.
+
 HTTP: GET/POST, redirects, chunked transfer, content-type charset, timeouts,
 size caps, TLS with a bundled CA root store and hostname verification.
 
@@ -81,7 +85,7 @@ cookies, HTTP/2, authentication, downloads, media, tabs, SVG.
 | 1 | done | Terminus bitmap font pipeline, text, wrapping, clipping, scrolling viewport, chrome, pointer |
 | 2 | done | URL/HTTP/TLS (mbedTLS 3.6.2 + CA bundle), error/loading pages, OSK, HTML-to-text view |
 | 3 | done | Gumbo HTML5 parser, block/run style resolution (colors, links, headings/lists/pre/hr), pointer hit-testing, history |
-| 4 | in progress | Images with floats/alt, tables with spans, forms + GET submission, bookmarks, start page — 4a foundation + 4b images + 4c tables + 4d forms done |
+| 4 | done | Images with floats/alt, tables with spans, forms + GET submission, bookmarks, start page — 4a foundation + 4b images + 4c tables + 4d forms + 4e bookmarks/start page |
 | 5 | planned | Performance/memory tuning, smaller TLS build, text sizes, fit-to-width, packaging, device soak |
 | 6 | optional | Minimal CSS subset, gzip, cookies, POST, meta-refresh, downloads |
 
@@ -96,6 +100,7 @@ cookies, HTTP/2, authentication, downloads, media, tabs, SVG.
 | Y | Focus address bar and open keyboard |
 | L1 / R1 | Scroll under pointer |
 | SELECT + L1 / R1 | Page up/down |
+| SELECT + A | Toggle bookmark for current page |
 | SELECT + D-pad | Scroll without moving pointer |
 | START | Reload |
 | SELECT + START | Stop loading |
@@ -125,6 +130,7 @@ Host renderer writes PPM/PNG fixtures; unit tests cover URL parsing, entities,
 tokenizer/tree conversion, line breaking and table sizing. Device smoke tests
 run through SSH, with autoshot screenshots and `VmHWM` checks. Site matrix:
 example.com, info.cern.ch, Hacker News, lite.duckduckgo.com, wiby.me, 68k.news,
-mobile Wikipedia, plus local fixtures for tables (`tests/fixtures/tables.html`),
-floats/images (`tests/fixtures/images.html`), forms
-(`tests/fixtures/forms.html`) and malformed HTML.
+mobile Wikipedia, FrogFind, plus local fixtures for tables
+(`tests/fixtures/tables.html`), floats/images
+(`tests/fixtures/images.html`), forms (`tests/fixtures/forms.html`) and
+malformed HTML. Start-page/bookmark tests use a temporary `NAVINET_DATA_DIR`.
