@@ -1,5 +1,8 @@
 #include "doc/document.h"
 
+#include "form/form.h"
+#include "image/image.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -29,19 +32,39 @@ struct document *doc_create(const char *title, const char *url)
     return doc;
 }
 
+static void block_list_free(struct block_list *list)
+{
+    if (list == NULL) {
+        return;
+    }
+    for (int i = 0; i < list->nblocks; i++) {
+        free(list->blocks[i].runs);
+        block_list_free(&list->blocks[i].children);
+    }
+    free(list->blocks);
+    list->blocks = NULL;
+    list->nblocks = 0;
+    list->capacity = 0;
+}
+
 void doc_free(struct document *doc)
 {
     if (doc == NULL) {
         return;
     }
-    for (int i = 0; i < doc->nblocks; i++) {
-        free(doc->blocks[i].runs);
-    }
+    block_list_free(&doc->body);
     for (int i = 0; i < doc->nowned; i++) {
         free(doc->owned[i]);
     }
     free(doc->owned);
-    free(doc->blocks);
+    for (int i = 0; i < doc->nimages; i++) {
+        image_free(doc->images[i]);
+    }
+    free(doc->images);
+    for (int i = 0; i < doc->nforms; i++) {
+        form_free(doc->forms[i]);
+    }
+    free(doc->forms);
     free(doc);
 }
 
@@ -64,18 +87,41 @@ const char *doc_strdup_len(struct document *doc, const char *text, size_t len)
     return copy;
 }
 
+struct block *block_list_add(struct block_list *list, enum block_kind kind)
+{
+    if (list == NULL) {
+        return NULL;
+    }
+    if (grow((void **)&list->blocks, &list->capacity, list->nblocks,
+             sizeof(*list->blocks)) != 0) {
+        return NULL;
+    }
+    struct block *b = &list->blocks[list->nblocks++];
+    memset(b, 0, sizeof(*b));
+    b->kind = kind;
+    return b;
+}
+
 struct block *doc_add_block(struct document *doc, enum block_kind kind)
 {
     if (doc == NULL) {
         return NULL;
     }
-    if (grow((void **)&doc->blocks, &doc->capacity, doc->nblocks, sizeof(*doc->blocks)) != 0) {
+    return block_list_add(&doc->body, kind);
+}
+
+static struct text_run *add_run_slot(struct block *block)
+{
+    if (block == NULL) {
         return NULL;
     }
-    struct block *b = &doc->blocks[doc->nblocks++];
-    memset(b, 0, sizeof(*b));
-    b->kind = kind;
-    return b;
+    if (grow((void **)&block->runs, &block->capacity, block->nruns,
+             sizeof(*block->runs)) != 0) {
+        return NULL;
+    }
+    struct text_run *run = &block->runs[block->nruns++];
+    memset(run, 0, sizeof(*run));
+    return run;
 }
 
 void block_add_run(struct block *block, const char *text, enum text_style style)
@@ -86,18 +132,45 @@ void block_add_run(struct block *block, const char *text, enum text_style style)
 void block_add_styled_run(struct block *block, const char *text, enum text_style style,
                           uint32_t color, bool underline, const char *href)
 {
-    if (block == NULL || text == NULL) {
+    if (text == NULL) {
         return;
     }
-    if (grow((void **)&block->runs, &block->capacity, block->nruns, sizeof(*block->runs)) != 0) {
+    struct text_run *run = add_run_slot(block);
+    if (run == NULL) {
         return;
     }
-    struct text_run *run = &block->runs[block->nruns++];
     run->text = text;
     run->style = style;
     run->href = href;
     run->color = color;
     run->underline = underline;
+}
+
+void block_add_image_run(struct block *block, const struct image *image, const char *href)
+{
+    if (image == NULL) {
+        return;
+    }
+    struct text_run *run = add_run_slot(block);
+    if (run == NULL) {
+        return;
+    }
+    run->image = image;
+    run->href = href;
+    run->style = STYLE_BODY;
+}
+
+void block_add_control_run(struct block *block, const struct form_control *control)
+{
+    if (control == NULL) {
+        return;
+    }
+    struct text_run *run = add_run_slot(block);
+    if (run == NULL) {
+        return;
+    }
+    run->control = control;
+    run->style = STYLE_BODY;
 }
 
 struct block *doc_add_text(struct document *doc, enum block_kind kind,
@@ -108,4 +181,38 @@ struct block *doc_add_text(struct document *doc, enum block_kind kind,
         block_add_run(b, text, style);
     }
     return b;
+}
+
+struct image *doc_add_image(struct document *doc)
+{
+    if (doc == NULL) {
+        return NULL;
+    }
+    if (grow((void **)&doc->images, &doc->images_capacity, doc->nimages,
+             sizeof(*doc->images)) != 0) {
+        return NULL;
+    }
+    struct image *img = image_create();
+    if (img == NULL) {
+        return NULL;
+    }
+    doc->images[doc->nimages++] = img;
+    return img;
+}
+
+struct form *doc_add_form(struct document *doc)
+{
+    if (doc == NULL) {
+        return NULL;
+    }
+    if (grow((void **)&doc->forms, &doc->forms_capacity, doc->nforms,
+             sizeof(*doc->forms)) != 0) {
+        return NULL;
+    }
+    struct form *form = form_create();
+    if (form == NULL) {
+        return NULL;
+    }
+    doc->forms[doc->nforms++] = form;
+    return form;
 }

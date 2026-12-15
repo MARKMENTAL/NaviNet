@@ -23,7 +23,7 @@ HOST_CFLAGS   :=
 
 SRC           := $(sort $(wildcard src/*.c src/platform/*.c src/canvas/*.c \
                    src/text/*.c src/doc/*.c src/layout/*.c src/ui/*.c \
-                   src/net/*.c src/html/*.c))
+                   src/net/*.c src/html/*.c src/image/*.c src/form/*.c))
 ARM_OBJ       := $(patsubst src/%.c,build/arm/obj/%.o,$(SRC))
 HOST_OBJ      := $(patsubst src/%.c,build/host/obj/%.o,$(SRC))
 MBEDTLS_SRC   := $(sort $(wildcard $(MBEDTLS_DIR)/library/*.c))
@@ -82,7 +82,8 @@ build/host/navinet: $(HOST_OBJ) $(HOST_MBEDTLS_OBJ) $(HOST_GUMBO_OBJ)
 HOST_LIB_OBJ := $(filter-out build/host/obj/main.o,$(HOST_OBJ))
 HOST_TESTS   := build/host/test_text build/host/test_layout \
                 build/host/test_browser build/host/test_input \
-                build/host/test_url build/host/test_charset build/host/test_html
+                build/host/test_url build/host/test_charset build/host/test_html \
+                build/host/test_foundation
 
 build/host/test_%: tests/test_%.c $(HOST_LIB_OBJ) $(HOST_MBEDTLS_OBJ) $(HOST_GUMBO_OBJ)
 	@mkdir -p $(dir $@)

@@ -22,8 +22,9 @@ Executable Breakdown by Directory
 # Project: NaviNet
 
 A from-scratch C browser for HTML 3.2 pages. M3 (Gumbo parsing, rich layout,
-link hit-testing, history) is complete; see `docs/PLAN.md` for the full
-architecture, feature scope and roadmap.
+link hit-testing, history) is complete. M4 is in progress: 4a (recursive
+block/image/form foundation + float-aware layout) is done. See `docs/PLAN.md`
+for the full architecture, feature scope and roadmap.
 
 ## Layout
 
@@ -32,8 +33,10 @@ src/main.c             app modes, navigation glue, loading/error flow
 src/platform/          fbdev, evdev, logging
 src/canvas/            clipping canvas, PPM screenshots, VGA canvas_text helper
 src/text/              UTF-8, font metrics/draw, generated Terminus data
-src/doc/               block/run document model (owns copied strings via doc_strdup_len)
-src/layout/            line breaking, alignment, pre panels, draw ops
+src/doc/               recursive block_list document tree; owns text/urls/images/forms
+src/layout/            recursive layout, float context, line breaking, OP_TEXT/RECT/HLINE/IMAGE/CONTROL
+src/image/             image struct (pixels, natural/attr size, alt, align, spacing); decode/fetch in 4b
+src/form/              form and form_control structs/options; parser/render/interaction in 4d
 src/net/               url, charset, HTTP/1.1, mbedTLS TLS, fetch-to-document loader
 src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names
 src/ui/                browser chrome/state, OSK, demo page, pointer, test pattern
@@ -49,7 +52,7 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: fonts, layout, browser/OSK, URL, charset, HTML, input, 180° blit
+make test-host         # native tests: 9 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1
 make fetch-mbedtls     # re-vendor third_party/mbedtls from pinned mbedTLS 3.6.2
@@ -117,7 +120,15 @@ dynamically; vendor everything else statically.
   Text and hrefs are copied via `doc_strdup_len`. Images are placeholders until
   M4; tables are flattened rows with cell separators until M4.
 - Document colors use `DOC_COLOR_SET | 0xRRGGBB` so explicit black differs from
-  the default. Link ops carry `href`; browser hit-tests `OP_TEXT` ops with href.
+  the default. Link ops carry `href`; browser hit-tests `OP_TEXT` and `OP_IMAGE`
+  ops with href.
+- 4a foundation: `struct block_list`/`block.children` support nested content;
+  `text_run` can carry an image or form control; `layout_ctx` holds document
+  floats (left/right image floats narrow line regions); draw ops add
+  `OP_IMAGE` (top-left y) and `OP_CONTROL`; `canvas_blit_image` does scaled
+  nearest-neighbour alpha blending. `doc->body` replaces the old top-level
+  `doc->blocks` fields. Images are placeholders and controls are non-interactive
+  until 4b/4d.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body
   cap.
 - mbedTLS/Gumbo currently use their default configurations (binary ~5 MB);

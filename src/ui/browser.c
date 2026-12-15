@@ -1,5 +1,7 @@
 #include "ui/browser.h"
 
+#include "form/form.h"
+#include "image/image.h"
 #include "text/font.h"
 #include "ui/osk.h"
 #include "ui/pointer.h"
@@ -145,15 +147,23 @@ static void browser_update_hover(struct browser *b)
     int py = b->pointer_y + b->scroll_y;
     for (int i = 0; i < b->layout.nops; i++) {
         const struct draw_op *op = &b->layout.ops[i];
-        if (op->type != OP_TEXT || op->href == NULL || op->font == NULL) {
+        if (op->href == NULL) {
             continue;
         }
-        int top = op->y - op->font->ascent;
-        int bottom = op->y + op->font->descent;
-        if (px >= op->x && px < op->x + op->w && py >= top && py < bottom) {
-            b->hover_href = op->href;
-            b->hover_op = i;
-            return;
+        if (op->type == OP_TEXT && op->font != NULL) {
+            int top = op->y - op->font->ascent;
+            int bottom = op->y + op->font->descent;
+            if (px >= op->x && px < op->x + op->w && py >= top && py < bottom) {
+                b->hover_href = op->href;
+                b->hover_op = i;
+                return;
+            }
+        } else if (op->type == OP_IMAGE) {
+            if (px >= op->x && px < op->x + op->w && py >= op->y && py < op->y + op->h) {
+                b->hover_href = op->href;
+                b->hover_op = i;
+                return;
+            }
         }
     }
 }
@@ -760,6 +770,59 @@ static void draw_top_bar(struct browser *b, struct canvas *c)
     canvas_reset_clip(c);
 }
 
+static void draw_image_placeholder(struct canvas *c, const struct draw_op *op,
+                                   int screen_y)
+{
+    canvas_fill_rect(c, op->x, screen_y, op->w, op->h, THEME_PRE_BG);
+    canvas_rect(c, op->x, screen_y, op->w, op->h, THEME_PRE_BORDER);
+    if (op->h < (&font_small)->line_height) {
+        return;
+    }
+    const char *alt = (op->image != NULL && op->image->alt != NULL && op->image->alt[0] != '\0')
+                          ? op->image->alt
+                          : "[image]";
+    font_draw_text(c, &font_small, op->x + 4, screen_y + 4 + (&font_small)->ascent,
+                   alt, -1, THEME_MUTED);
+}
+
+static void draw_control_placeholder(struct canvas *c, const struct draw_op *op,
+                                     int screen_y)
+{
+    const struct form_control *ctrl = op->control;
+    if (ctrl == NULL) {
+        return;
+    }
+    canvas_fill_rect(c, op->x, screen_y, op->w, op->h, 0x00eef1f4u);
+    canvas_rect(c, op->x, screen_y, op->w, op->h, THEME_PRE_BORDER);
+    if (ctrl->kind == FC_CHECKBOX || ctrl->kind == FC_RADIO) {
+        if (ctrl->checked) {
+            int inset = ctrl->kind == FC_RADIO ? 5 : 4;
+            if (op->w > 2 * inset && op->h > 2 * inset) {
+                canvas_fill_rect(c, op->x + inset, screen_y + inset, op->w - 2 * inset,
+                                 op->h - 2 * inset, THEME_ACCENT);
+            }
+        }
+        return;
+    }
+    const char *label = ctrl->value;
+    if (label == NULL || label[0] == '\0') {
+        switch (ctrl->kind) {
+        case FC_SUBMIT: label = "Submit"; break;
+        case FC_RESET: label = "Reset"; break;
+        case FC_BUTTON: label = "Button"; break;
+        default: label = ""; break;
+        }
+    }
+    if (label[0] != '\0') {
+        int baseline = screen_y + (op->h - (&font_small)->line_height) / 2 +
+                       (&font_small)->ascent;
+        if (baseline < screen_y + (&font_small)->ascent) {
+            baseline = screen_y + (&font_small)->ascent;
+        }
+        font_draw_text(c, &font_small, op->x + 4, baseline, label, -1, THEME_TEXT);
+    }
+}
+
 static void draw_content(struct browser *b, struct canvas *c)
 {
     int vx = b->viewport_x;
@@ -795,6 +858,22 @@ static void draw_content(struct browser *b, struct canvas *c)
                 continue;
             }
             canvas_fill_rect(c, op->x, y, op->w, 1, op->color);
+        } else if (op->type == OP_IMAGE) {
+            if (y + op->h < vy || y > vy + vh || op->image == NULL) {
+                continue;
+            }
+            if (op->image->pixels != NULL && op->image->src_width > 0 &&
+                op->image->src_height > 0) {
+                canvas_blit_image(c, op->image->pixels, op->image->src_width,
+                                  op->image->src_height, op->x, y, op->w, op->h);
+            } else {
+                draw_image_placeholder(c, op, y);
+            }
+        } else if (op->type == OP_CONTROL) {
+            if (y + op->h < vy || y > vy + vh) {
+                continue;
+            }
+            draw_control_placeholder(c, op, y);
         }
     }
 
@@ -803,6 +882,12 @@ static void draw_content(struct browser *b, struct canvas *c)
         if (op->type == OP_TEXT && op->href != NULL && op->font != NULL) {
             int top = vy + op->y - b->scroll_y - op->font->ascent - 1;
             int h = op->font->line_height + 2;
+            if (top + h >= vy && top <= vy + vh) {
+                canvas_rect(c, op->x - 1, top, op->w + 2, h, THEME_ACCENT);
+            }
+        } else if (op->type == OP_IMAGE && op->href != NULL) {
+            int top = vy + op->y - b->scroll_y - 1;
+            int h = op->h + 2;
             if (top + h >= vy && top <= vy + vh) {
                 canvas_rect(c, op->x - 1, top, op->w + 2, h, THEME_ACCENT);
             }

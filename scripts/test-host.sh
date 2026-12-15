@@ -37,3 +37,4 @@ PY
 ./build/host/test_url
 ./build/host/test_charset
 ./build/host/test_html
+./build/host/test_foundation

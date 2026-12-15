@@ -27,6 +27,11 @@ void canvas_hline(struct canvas *c, int x, int y, int w, uint32_t color);
 void canvas_vline(struct canvas *c, int x, int y, int h, uint32_t color);
 void canvas_pixel(struct canvas *c, int x, int y, uint32_t color);
 
+/* Nearest-neighbour scaled blit with 0xAARRGGBB source pixels and alpha
+ * blending over the destination. Clipped to the canvas clip rectangle. */
+void canvas_blit_image(struct canvas *c, const uint32_t *pixels, int src_w, int src_h,
+                       int x, int y, int w, int h);
+
 int canvas_text_width(const char *text, int scale);
 int canvas_text(struct canvas *c, int x, int y, const char *text, uint32_t color);
 int canvas_text_scaled(struct canvas *c, int x, int y, const char *text, int scale,

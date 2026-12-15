@@ -6,16 +6,21 @@
 
 #include <stdint.h>
 
+struct image;
+struct form_control;
+
 enum op_type {
     OP_TEXT = 0,
     OP_RECT,
     OP_HLINE,
+    OP_IMAGE,
+    OP_CONTROL,
 };
 
 struct draw_op {
     enum op_type type;
     int x;
-    int y; /* text: baseline; rect/line: top */
+    int y; /* OP_TEXT: baseline; others: top */
     int w;
     int h;
     uint32_t color;
@@ -23,6 +28,8 @@ struct draw_op {
     const char *text;
     int len;
     const char *href;
+    const struct image *image;
+    const struct form_control *control;
 };
 
 struct layout {

@@ -718,7 +718,7 @@ struct document *html_parse_document(const char *html, size_t len, const char *u
     walk_node(&builder, output->root, &initial, 0);
     finish_block(&builder);
 
-    if (doc->nblocks == 0) {
+    if (doc->body.nblocks == 0) {
         const char *empty = doc_strdup_len(doc, "(empty page)", 12);
         if (empty != NULL) {
             doc_add_text(doc, BLOCK_P, STYLE_MUTED, empty);

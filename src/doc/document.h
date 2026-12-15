@@ -11,11 +11,10 @@
 #define DOC_COLOR_RGB(c) ((c) & 0x00FFFFFFu)
 
 /*
- * Minimal block/run document model.
- *
- * This is the bridge between the future HTML tree and the layout engine. For
- * M1 the demo page is built directly with these helpers. Text is borrowed
- * (string literals now, document-owned strings later).
+ * NaviNet's document model: a tree of block lists. Top-level content lives in
+ * document->body; container blocks (and, from M4c, table cells) hold child
+ * block lists. Blocks contain inline runs of text, images or form controls.
+ * Strings are borrowed unless created via doc_strdup_len().
  */
 enum text_style {
     STYLE_BODY = 0,
@@ -35,14 +34,29 @@ enum block_kind {
     BLOCK_HR,
     BLOCK_LIST,
     BLOCK_CENTER,
+    BLOCK_CONTAINER,
 };
+
+struct image;
+struct form;
+struct form_control;
 
 struct text_run {
     const char *text;
     enum text_style style;
     const char *href; /* resolved absolute URL, or NULL */
-    uint32_t color;   /* 0 = style default, else 0xRRGGBB */
+    uint32_t color;   /* 0 = style default, else DOC_COLOR_SET|0xRRGGBB */
     bool underline;
+    const struct image *image;          /* non-NULL for image runs */
+    const struct form_control *control; /* non-NULL for form control runs */
+};
+
+struct block;
+
+struct block_list {
+    struct block *blocks;
+    int nblocks;
+    int capacity;
 };
 
 struct block {
@@ -51,12 +65,11 @@ struct block {
     int nruns;
     int capacity;
     int list_number; /* 0 = bullet */
+    struct block_list children;
 };
 
 struct document {
-    struct block *blocks;
-    int nblocks;
-    int capacity;
+    struct block_list body;
     const char *title;
     const char *url;
     char **owned;
@@ -65,6 +78,12 @@ struct document {
     uint32_t bg_color;   /* 0 = default theme */
     uint32_t text_color; /* 0 = default theme */
     uint32_t link_color; /* 0 = default theme */
+    struct image **images;
+    int nimages;
+    int images_capacity;
+    struct form **forms;
+    int nforms;
+    int forms_capacity;
 };
 
 struct document *doc_create(const char *title, const char *url);
@@ -73,11 +92,20 @@ void doc_free(struct document *doc);
 /* Copies text into memory owned by the document. Returns NULL on OOM. */
 const char *doc_strdup_len(struct document *doc, const char *text, size_t len);
 
+/* Block list construction (top-level body or nested container/cell content). */
+struct block *block_list_add(struct block_list *list, enum block_kind kind);
 struct block *doc_add_block(struct document *doc, enum block_kind kind);
+
 void block_add_run(struct block *block, const char *text, enum text_style style);
 void block_add_styled_run(struct block *block, const char *text, enum text_style style,
                           uint32_t color, bool underline, const char *href);
+void block_add_image_run(struct block *block, const struct image *image, const char *href);
+void block_add_control_run(struct block *block, const struct form_control *control);
 struct block *doc_add_text(struct document *doc, enum block_kind kind,
                            enum text_style style, const char *text);
+
+/* Images and forms referenced by runs are owned by the document. */
+struct image *doc_add_image(struct document *doc);
+struct form *doc_add_form(struct document *doc);
 
 #endif

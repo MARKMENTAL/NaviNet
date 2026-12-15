@@ -9,9 +9,9 @@
 
 static const char *find_block_text(const struct document *doc, enum block_kind kind)
 {
-    for (int i = 0; i < doc->nblocks; i++) {
-        if (doc->blocks[i].kind == kind && doc->blocks[i].nruns > 0) {
-            return doc->blocks[i].runs[0].text;
+    for (int i = 0; i < doc->body.nblocks; i++) {
+        if (doc->body.blocks[i].kind == kind && doc->body.blocks[i].nruns > 0) {
+            return doc->body.blocks[i].runs[0].text;
         }
     }
     return NULL;
@@ -20,8 +20,8 @@ static const char *find_block_text(const struct document *doc, enum block_kind k
 static int count_kind(const struct document *doc, enum block_kind kind)
 {
     int n = 0;
-    for (int i = 0; i < doc->nblocks; i++) {
-        if (doc->blocks[i].kind == kind) {
+    for (int i = 0; i < doc->body.nblocks; i++) {
+        if (doc->body.blocks[i].kind == kind) {
             n++;
         }
     }
@@ -31,8 +31,8 @@ static int count_kind(const struct document *doc, enum block_kind kind)
 static const struct text_run *find_run(const struct document *doc, const char *needle,
                                        enum text_style *style_out)
 {
-    for (int i = 0; i < doc->nblocks; i++) {
-        const struct block *b = &doc->blocks[i];
+    for (int i = 0; i < doc->body.nblocks; i++) {
+        const struct block *b = &doc->body.blocks[i];
         for (int r = 0; r < b->nruns; r++) {
             if (strstr(b->runs[r].text, needle) != NULL) {
                 if (style_out != NULL) {
@@ -52,8 +52,8 @@ static char *collect_text(const struct document *doc)
     char *all = malloc(cap);
     assert(all != NULL);
     all[0] = '\0';
-    for (int i = 0; i < doc->nblocks; i++) {
-        const struct block *b = &doc->blocks[i];
+    for (int i = 0; i < doc->body.nblocks; i++) {
+        const struct block *b = &doc->body.blocks[i];
         for (int r = 0; r < b->nruns; r++) {
             size_t rl = strlen(b->runs[r].text);
             if (len + rl + 2 >= cap) {

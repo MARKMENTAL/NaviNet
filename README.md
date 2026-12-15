@@ -20,6 +20,12 @@ forms, and presentational markup. No JavaScript, no modern CSS engine, no SDL.
 The app starts on the built-in start page; press **Y** to enter an address, or
 move the pointer onto a link and press **A**.
 
+**M4 is in progress:** 4a is done — recursive block lists, image/form run
+structures, `OP_IMAGE`/`OP_CONTROL` display ops, `canvas_blit_image`, and
+float-aware layout are in place, with existing pages unchanged. Image
+fetching/decoding (4b), tables (4c), form interaction (4d) and bookmarks/start
+page (4e) are next.
+
 What works:
 
 - **HTML parsing:** vendored Gumbo 0.10.1 (HTML5-tolerant) DOM converted into
@@ -154,8 +160,14 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
   small, code, underline, font color/size), body colors, link resolution, base
   href, title.
 - `src/html/color.*`: HTML color parsing (`#rgb`, `#rrggbb`, names).
-- `src/doc/`, `src/layout/`, `src/text/`: block/run model (with hrefs and
-  colors), line layout, draw ops, bitmap fonts.
+- `src/doc/`: recursive `block_list` document tree (blocks can hold child block
+  lists), runs for text/images/form controls, owned text/URLs/images/forms.
+- `src/layout/`: recursive block layout, float context for left/right images,
+  line breaking, draw ops (`OP_TEXT`, `OP_RECT`, `OP_HLINE`, `OP_IMAGE`,
+  `OP_CONTROL`).
+- `src/image/`, `src/form/`: image and form/control data structures (4a
+  foundation; fetch/decode and interaction arrive in 4b/4d).
+- `src/text/`: bitmap fonts and UTF-8.
 - `src/ui/osk.*`: keyboard layers and labels; `src/ui/browser.c`: chrome, OSK,
   editing, pointer/hover hit-testing, history, navigation requests.
 
