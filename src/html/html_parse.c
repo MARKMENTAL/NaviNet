@@ -31,14 +31,14 @@ struct builder {
     const char *base_url;
     enum block_kind pending_kind;
     struct block *cur;
+    struct block_list *target;
     bool in_pre;
-    bool in_cell;
 };
 
 static struct block *ensure_block(struct builder *b)
 {
     if (b->cur == NULL) {
-        b->cur = doc_add_block(b->doc, b->pending_kind);
+        b->cur = block_list_add(b->target, b->pending_kind);
         b->pending_kind = BLOCK_P;
     }
     return b->cur;
@@ -386,6 +386,265 @@ static struct image *find_or_create_image(struct document *doc, const char *url,
     return img;
 }
 
+
+static void parse_width_attr(const GumboAttribute *attr, int *px, int *pct)
+{
+    *px = 0;
+    *pct = 0;
+    if (attr == NULL || attr->value == NULL) {
+        return;
+    }
+    const char *s = attr->value;
+    while (*s == ' ' || *s == '\t') {
+        s++;
+    }
+    if (!isdigit((unsigned char)*s)) {
+        return;
+    }
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (end != NULL) {
+        while (*end == ' ' || *end == '\t') {
+            end++;
+        }
+        if (*end == '%') {
+            if (v < 1) {
+                v = 1;
+            }
+            if (v > 100) {
+                v = 100;
+            }
+            *pct = (int)v;
+            return;
+        }
+    }
+    if (v < 1) {
+        v = 1;
+    }
+    if (v > 4096) {
+        v = 4096;
+    }
+    *px = (int)v;
+}
+
+static int parse_int_attr(const GumboAttribute *attr, int defval, int lo, int hi)
+{
+    if (attr == NULL || attr->value == NULL || attr->value[0] == '\0') {
+        return defval;
+    }
+    char *end = NULL;
+    long v = strtol(attr->value, &end, 10);
+    if (end == attr->value) {
+        return defval;
+    }
+    if (v < lo) {
+        v = lo;
+    }
+    if (v > hi) {
+        v = hi;
+    }
+    return (int)v;
+}
+
+static enum h_align parse_halign_attr(const GumboAttribute *attr, enum h_align defval)
+{
+    if (attr == NULL || attr->value == NULL) {
+        return defval;
+    }
+    if (strcasecmp(attr->value, "left") == 0) {
+        return HALIGN_LEFT;
+    }
+    if (strcasecmp(attr->value, "center") == 0) {
+        return HALIGN_CENTER;
+    }
+    if (strcasecmp(attr->value, "right") == 0) {
+        return HALIGN_RIGHT;
+    }
+    return defval;
+}
+
+static enum v_align parse_valign_attr(const GumboAttribute *attr, enum v_align defval)
+{
+    if (attr == NULL || attr->value == NULL) {
+        return defval;
+    }
+    if (strcasecmp(attr->value, "top") == 0) {
+        return VALIGN_TOP;
+    }
+    if (strcasecmp(attr->value, "middle") == 0) {
+        return VALIGN_MIDDLE;
+    }
+    if (strcasecmp(attr->value, "bottom") == 0) {
+        return VALIGN_BOTTOM;
+    }
+    return defval;
+}
+
+static int parse_border_attr(const GumboAttribute *attr)
+{
+    if (attr == NULL) {
+        return 0;
+    }
+    if (attr->value == NULL || attr->value[0] == '\0') {
+        return 1;
+    }
+    int v = atoi(attr->value);
+    if (v < 0) {
+        v = 0;
+    }
+    if (v > 20) {
+        v = 20;
+    }
+    return v;
+}
+
+static void parse_caption(struct builder *b, GumboNode *node, struct table *table,
+                          const struct style_state *st, int depth)
+{
+    struct block_list *old_target = b->target;
+    struct block *old_cur = b->cur;
+    enum block_kind old_pending = b->pending_kind;
+    bool old_pre = b->in_pre;
+    b->target = &table->caption;
+    b->cur = NULL;
+    b->pending_kind = BLOCK_CENTER;
+    b->in_pre = false;
+    walk_children(b, node, st, depth + 1);
+    finish_block(b);
+    b->target = old_target;
+    b->cur = old_cur;
+    b->pending_kind = old_pending;
+    b->in_pre = old_pre;
+}
+
+static void parse_table_row(struct builder *b, GumboNode *node, struct table *table,
+                            const struct style_state *st, int depth)
+{
+    struct table_row *row = table_add_row(table);
+    if (row == NULL) {
+        return;
+    }
+    GumboElement *el = &node->v.element;
+    for (unsigned int i = 0; i < el->children.length; i++) {
+        GumboNode *child = (GumboNode *)el->children.data[i];
+        if (child == NULL || child->type != GUMBO_NODE_ELEMENT) {
+            continue;
+        }
+        GumboElement *ce = &child->v.element;
+        if (ce->tag_namespace != GUMBO_NAMESPACE_HTML) {
+            continue;
+        }
+        if (ce->tag != GUMBO_TAG_TD && ce->tag != GUMBO_TAG_TH) {
+            continue;
+        }
+        struct table_cell *cell = table_row_add_cell(row);
+        if (cell == NULL) {
+            continue;
+        }
+        cell->colspan = parse_int_attr(gumbo_get_attribute(&ce->attributes, "colspan"), 1, 1, 64);
+        cell->rowspan = parse_int_attr(gumbo_get_attribute(&ce->attributes, "rowspan"), 1, 1, 200);
+        cell->align = parse_halign_attr(gumbo_get_attribute(&ce->attributes, "align"),
+                                        ce->tag == GUMBO_TAG_TH ? HALIGN_CENTER : HALIGN_LEFT);
+        cell->valign = parse_valign_attr(gumbo_get_attribute(&ce->attributes, "valign"), VALIGN_TOP);
+        parse_width_attr(gumbo_get_attribute(&ce->attributes, "width"), &cell->width,
+                         &cell->width_pct);
+        GumboAttribute *bg = gumbo_get_attribute(&ce->attributes, "bgcolor");
+        uint32_t rgb = 0;
+        if (bg != NULL && bg->value != NULL && html_parse_color(bg->value, &rgb)) {
+            cell->bg_color = DOC_COLOR_SET | rgb;
+        }
+
+        struct block_list *old_target = b->target;
+        struct block *old_cur = b->cur;
+        enum block_kind old_pending = b->pending_kind;
+        bool old_pre = b->in_pre;
+        b->target = &cell->blocks;
+        b->cur = NULL;
+        b->pending_kind = BLOCK_P;
+        b->in_pre = false;
+        struct style_state s2 = *st;
+        if (ce->tag == GUMBO_TAG_TH) {
+            s2.bold = true;
+        }
+        walk_children(b, child, &s2, depth + 1);
+        finish_block(b);
+        b->target = old_target;
+        b->cur = old_cur;
+        b->pending_kind = old_pending;
+        b->in_pre = old_pre;
+    }
+}
+
+static void parse_table_element(struct builder *b, GumboNode *node, struct table *table,
+                                const struct style_state *st, int depth)
+{
+    if (depth > MAX_DEPTH) {
+        return;
+    }
+    GumboElement *el = &node->v.element;
+    for (unsigned int i = 0; i < el->children.length; i++) {
+        GumboNode *child = (GumboNode *)el->children.data[i];
+        if (child == NULL || child->type != GUMBO_NODE_ELEMENT) {
+            continue;
+        }
+        GumboElement *ce = &child->v.element;
+        if (ce->tag_namespace != GUMBO_NAMESPACE_HTML) {
+            continue;
+        }
+        switch (ce->tag) {
+        case GUMBO_TAG_CAPTION:
+            parse_caption(b, child, table, st, depth + 1);
+            break;
+        case GUMBO_TAG_THEAD:
+        case GUMBO_TAG_TBODY:
+        case GUMBO_TAG_TFOOT:
+            parse_table_element(b, child, table, st, depth + 1);
+            break;
+        case GUMBO_TAG_TR:
+            parse_table_row(b, child, table, st, depth + 1);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+static void parse_table(struct builder *b, GumboNode *node, const struct style_state *st,
+                        int depth)
+{
+    finish_block(b);
+    struct block *tb = block_list_add(b->target, BLOCK_TABLE);
+    if (tb == NULL) {
+        return;
+    }
+    struct table *table = table_create();
+    if (table == NULL) {
+        return;
+    }
+    tb->table = table;
+    GumboElement *el = &node->v.element;
+    table->border = parse_border_attr(gumbo_get_attribute(&el->attributes, "border"));
+    if (gumbo_get_attribute(&el->attributes, "cellpadding") != NULL) {
+        table->cellpadding = parse_int_attr(
+            gumbo_get_attribute(&el->attributes, "cellpadding"), 1, 0, 64);
+    }
+    if (gumbo_get_attribute(&el->attributes, "cellspacing") != NULL) {
+        table->cellspacing = parse_int_attr(
+            gumbo_get_attribute(&el->attributes, "cellspacing"), 2, 0, 64);
+    }
+    parse_width_attr(gumbo_get_attribute(&el->attributes, "width"), &table->width,
+                     &table->width_pct);
+    table->align = parse_halign_attr(gumbo_get_attribute(&el->attributes, "align"),
+                                     HALIGN_LEFT);
+    GumboAttribute *bg = gumbo_get_attribute(&el->attributes, "bgcolor");
+    uint32_t rgb = 0;
+    if (bg != NULL && bg->value != NULL && html_parse_color(bg->value, &rgb)) {
+        table->bg_color = DOC_COLOR_SET | rgb;
+    }
+    parse_table_element(b, node, table, st, depth + 1);
+    finish_block(b);
+}
+
 static void walk_element(struct builder *b, GumboNode *node, const struct style_state *st,
                          int depth)
 {
@@ -430,18 +689,12 @@ static void walk_element(struct builder *b, GumboNode *node, const struct style_
         break;
     }
 
-    if (tag == GUMBO_TAG_TABLE || tag == GUMBO_TAG_THEAD ||
-        tag == GUMBO_TAG_TBODY || tag == GUMBO_TAG_TFOOT) {
-        finish_block(b);
-        bool old_cell = b->in_cell;
-        b->in_cell = false;
-        walk_children(b, node, st, depth);
-        b->in_cell = old_cell;
-        finish_block(b);
+    if (tag == GUMBO_TAG_TABLE) {
+        parse_table(b, node, st, depth);
         return;
     }
 
-    if (is_block_tag(tag) && !b->in_cell) {
+    if (is_block_tag(tag)) {
         switch (tag) {
         case GUMBO_TAG_H1:
         case GUMBO_TAG_H2:
@@ -482,7 +735,7 @@ static void walk_element(struct builder *b, GumboNode *node, const struct style_
         }
         case GUMBO_TAG_HR:
             finish_block(b);
-            doc_add_block(b->doc, BLOCK_HR);
+            block_list_add(b->target, BLOCK_HR);
             return;
         case GUMBO_TAG_UL:
         case GUMBO_TAG_OL:
@@ -498,35 +751,6 @@ static void walk_element(struct builder *b, GumboNode *node, const struct style_
             walk_children(b, node, st, depth);
             finish_block(b);
             return;
-        case GUMBO_TAG_CAPTION:
-            finish_block(b);
-            b->pending_kind = BLOCK_H3;
-            walk_children(b, node, st, depth);
-            finish_block(b);
-            return;
-        case GUMBO_TAG_TR:
-            finish_block(b);
-            walk_children(b, node, st, depth);
-            finish_block(b);
-            return;
-        case GUMBO_TAG_TD:
-        case GUMBO_TAG_TH: {
-            if (b->cur == NULL) {
-                b->pending_kind = BLOCK_P;
-                ensure_block(b);
-            } else if (b->cur->nruns > 0) {
-                block_add_styled_run(b->cur, "  ", STYLE_BODY, 0, false, NULL);
-            }
-            struct style_state s2 = *st;
-            if (tag == GUMBO_TAG_TH) {
-                s2.bold = true;
-            }
-            bool old_cell = b->in_cell;
-            b->in_cell = true;
-            walk_children(b, node, &s2, depth);
-            b->in_cell = old_cell;
-            return;
-        }
         case GUMBO_TAG_P:
         case GUMBO_TAG_DIV:
         case GUMBO_TAG_BLOCKQUOTE:
@@ -855,6 +1079,7 @@ struct document *html_parse_document(const char *html, size_t len, const char *u
     builder.doc = doc;
     builder.base_url = base_buf;
     builder.pending_kind = BLOCK_P;
+    builder.target = &doc->body;
 
     struct style_state initial;
     memset(&initial, 0, sizeof(initial));

@@ -21,13 +21,15 @@ The app starts on the built-in start page; press **Y** to enter an address, or
 move the pointer onto a link and press **A**.
 
 **M4 is in progress:** 4a (recursive block lists, image/form runs, float-aware
-layout) and 4b (real image loading) are done. Images are fetched and decoded
-with stb_image (PNG/GIF/JPEG/BMP), laid out inline or as left/right floats
-with text wrapping, support `width`/`height`/`hspace`/`vspace`/`border`/
-`align`, link-click images, and fall back to `[alt]`/`[image]` text when
-missing, failed, oversized, or disabled (**SELECT+X** toggles images and
-reloads; persisted in `data/settings.txt`). Tables (4c), forms (4d) and
-bookmarks/start page (4e) are next.
+layout), 4b (real image loading) and 4c (real table layout) are done.
+Images are fetched and decoded with stb_image (PNG/GIF/JPEG/BMP), laid out
+inline or as left/right floats with text wrapping, support `width`/`height`/
+`hspace`/`vspace`/`border`/`align`, link-click images, and fall back to
+`[alt]`/`[image]` text when missing, failed, oversized, or disabled
+(**SELECT+X** toggles images and reloads; persisted in `data/settings.txt`).
+Tables now use a real grid layout with `colspan`/`rowspan`, captions,
+borders, padding/spacing, alignment, table/cell backgrounds, width attributes
+and nested tables. Forms (4d) and bookmarks/start page (4e) are next.
 
 What works:
 
@@ -57,22 +59,31 @@ What works:
   images are baseline aligned; `align=left/right` floats wrap text; `width`/
   `height` scale (fit-to-width for oversized images), `border` draws a 1 px
   frame, `alt` shows when an image cannot be loaded or is disabled.
+- **Tables:** real table layout with `colspan`/`rowspan` (clamped), captions,
+  `border` (1 px grid when > 0), `cellpadding` (default 1), `cellspacing`
+  (default 2), `width` in pixels or percent clamped to the content width,
+  table/cell `align` and `bgcolor`, cell `valign`, and nested tables. Cell
+  content is a full block list (paragraphs, lists, pre, images, nested
+  tables). Column widths use min/max content measurement; rows account for
+  rowspans; cells without colour inherit the table background.
 - **On-screen keyboard:** 10-column D-pad keyboard with a QWERTY letter layer,
   symbols layer, one-shot shift, caret movement, backspace, shortcut keys,
   and a horizontal-scrolling address field.
 - **Rendering:** wrapping viewport, scrollbar, pointer acceleration, edge
   scrolling, idle redraw suppression, body/font colors, hover outlines.
 
-Still to come: **M4c** real table layout, **M4d** forms and GET submission,
-**M4e** bookmarks and a generated start page. **M5** performance (dirty rects /
-partial redraw), a smaller mbedTLS configuration, packaging polish.
+Still to come: **M4d** forms and GET submission, **M4e** bookmarks and a
+generated start page. **M5** performance (dirty rects / partial redraw), a
+smaller mbedTLS configuration, packaging polish.
 
-Known limits: no JavaScript or author CSS; tables are flattened into text rows
-with cell separators; inline forms controls are rendered as placeholders and
-are not interactive yet; images have no SVG or animated GIF support; only
-Latin-1 glyphs are in the bitmap fonts (other Unicode shows `?`); gzip
-responses, cookies and POST are not implemented; link clicks for
-`mailto:`/`javascript:` and other unsupported schemes are non-clickable.
+Known limits: no JavaScript or author CSS; table `border` thickness is drawn
+as a 1 px grid, table/cell `nowrap` and row-level align attributes are not
+implemented, and table layout uses an intrinsic-width estimator; inline form
+controls are rendered as placeholders and are not interactive yet; images
+have no SVG or animated GIF support; only Latin-1 glyphs are in the bitmap
+fonts (other Unicode shows `?`); gzip responses, cookies and POST are not
+implemented; link clicks for `mailto:`/`javascript:` and other unsupported
+schemes are non-clickable.
 
 The roadmap is in [`docs/PLAN.md`](docs/PLAN.md); device quirks are in
 [`docs/DEVICE.md`](docs/DEVICE.md).
@@ -174,10 +185,11 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
   href, title.
 - `src/html/color.*`: HTML color parsing (`#rgb`, `#rrggbb`, names).
 - `src/doc/`: recursive `block_list` document tree (blocks can hold child block
-  lists), runs for text/images/form controls, owned text/URLs/images/forms.
-- `src/layout/`: recursive block layout, float context for left/right images,
-  line breaking, draw ops (`OP_TEXT`, `OP_RECT`, `OP_HLINE`, `OP_IMAGE`,
-  `OP_CONTROL`).
+  lists), runs for text/images/form controls, table/row/cell models, owned
+  text/URLs/images/forms.
+- `src/layout/`: recursive block layout, table grid/column/row layout, float
+  context for left/right images, line breaking, draw ops (`OP_TEXT`, `OP_RECT`,
+  `OP_HLINE`, `OP_IMAGE`, `OP_CONTROL`).
 - `src/image/`: image data model, stb_image wrapper (`image_probe`/
   `image_decode`, 4096 max dimension, 1.5 MP cap), and loader-side fetching.
 - `src/form/`: form/control data structures (4a foundation; interaction
@@ -194,10 +206,11 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
   SELECT=rightctrl, START=enter, MENU=esc). `keymon` keeps working.
 - Apps live in `/mnt/SDCARD/App/<name>/`; NaviNet ships `res/cacert.pem` and
   `licenses/` inside its folder.
-- Device measurements (M4b): example.com / info.cern.ch fetch in ~1 s including
+- Device measurements (M4c): example.com / info.cern.ch fetch in ~1 s including
   startup; Hacker News loads via Gumbo with ~4.1 MB RSS while idle and ~0 CPU
-  when idle. Local image fixture page renders inline/floated images, borders
-  and alt fallback on device. Binary ~4.7 MB (default mbedTLS + Gumbo + stb_image).
+  when idle. Local image and table fixture pages render correctly on device
+  (floats, alt fallback, borders, colspan/rowspan, nested tables). Binary
+  ~4.8 MB (default mbedTLS + Gumbo + stb_image).
 
 ## Third-party
 

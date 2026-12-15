@@ -23,9 +23,10 @@ Executable Breakdown by Directory
 
 A from-scratch C browser for HTML 3.2 pages. M3 (Gumbo parsing, rich layout,
 link hit-testing, history) is complete. M4 is in progress: 4a (recursive
-block/image/form foundation + float-aware layout) and 4b (image fetching,
-stb_image decoding, floats/alt fallback, SELECT+X image toggle) are done. See
-`docs/PLAN.md` for the full architecture, feature scope and roadmap.
+block/image/form foundation + float-aware layout), 4b (image fetching,
+stb_image decoding, floats/alt fallback, SELECT+X image toggle) and 4c (real
+table layout) are done. See `docs/PLAN.md` for the full architecture, feature
+scope and roadmap.
 
 ## Layout
 
@@ -54,7 +55,7 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 10 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, input, 180° blit)
+make test-host         # native tests: 11 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1
 make fetch-mbedtls     # re-vendor third_party/mbedtls from pinned mbedTLS 3.6.2
@@ -141,6 +142,21 @@ dynamically; vendor everything else statically.
   `src/ui/settings.*` stores `images=0/1` in `<NAVINET_DATA_DIR or data>/settings.txt`;
   browser_init reads it, SELECT+X toggles and requests a reload.
   Controls are still non-interactive placeholders until 4d.
+- 4c tables: parser builds `BLOCK_TABLE` blocks with `struct table` (rows,
+  cells, caption block list, border/cellpadding/cellspacing/width/align/bgcolor);
+  cells hold a `block_list` (nested content, nested tables). Cell defaults:
+  colspan/rowspan=1, th centered bold, td left, valign top; colspan clamped
+  1..64, rowspan 1..200. Gumbo's tbody/thead/tfoot are transparent containers.
+  Layout (`layout_table` in `src/layout/layout.c`): occupancy grid with spans
+  (max 64 columns), intrinsic min/max measurement for column allocation
+  (`measure_block_list_minmax`/`measure_table_minmax`), fit-to-width px/%
+  widths, row heights with rowspan minimums, cellpadding/cellspacing, cell and
+  table backgrounds, 1 px border grid when `border > 0`, caption laid out above,
+  cell content laid out recursively with isolated float contexts and optional
+  center/right alignment override. Budgets/limits: table depth 8, cell counts
+  not hard-capped beyond parser spans.
+- A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
+  frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body
   cap.
 - mbedTLS/Gumbo currently use their default configurations (binary ~5 MB);

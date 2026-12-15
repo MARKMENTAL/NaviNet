@@ -80,7 +80,7 @@ cookies, HTTP/2, authentication, downloads, media, tabs, SVG.
 | 1 | done | Terminus bitmap font pipeline, text, wrapping, clipping, scrolling viewport, chrome, pointer |
 | 2 | done | URL/HTTP/TLS (mbedTLS 3.6.2 + CA bundle), error/loading pages, OSK, HTML-to-text view |
 | 3 | done | Gumbo HTML5 parser, block/run style resolution (colors, links, headings/lists/pre/hr), pointer hit-testing, history |
-| 4 | in progress | Images with floats/alt, tables with spans, forms + GET submission, bookmarks, start page — 4a foundation + 4b images done |
+| 4 | in progress | Images with floats/alt, tables with spans, forms + GET submission, bookmarks, start page — 4a foundation + 4b images + 4c tables done |
 | 5 | planned | Performance/memory tuning, smaller TLS build, text sizes, fit-to-width, packaging, device soak |
 | 6 | optional | Minimal CSS subset, gzip, cookies, POST, meta-refresh, downloads |
 

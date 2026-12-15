@@ -35,11 +35,25 @@ enum block_kind {
     BLOCK_LIST,
     BLOCK_CENTER,
     BLOCK_CONTAINER,
+    BLOCK_TABLE,
+};
+
+enum h_align {
+    HALIGN_LEFT = 0,
+    HALIGN_CENTER,
+    HALIGN_RIGHT,
+};
+
+enum v_align {
+    VALIGN_TOP = 0,
+    VALIGN_MIDDLE,
+    VALIGN_BOTTOM,
 };
 
 struct image;
 struct form;
 struct form_control;
+struct table;
 
 struct text_run {
     const char *text;
@@ -66,6 +80,38 @@ struct block {
     int capacity;
     int list_number; /* 0 = bullet */
     struct block_list children;
+    struct table *table; /* non-NULL for BLOCK_TABLE */
+};
+
+struct table_cell {
+    int colspan;
+    int rowspan;
+    enum h_align align;
+    enum v_align valign;
+    int width;     /* px attribute, 0 when absent */
+    int width_pct; /* percent attribute, 0 when absent */
+    uint32_t bg_color;
+    struct block_list blocks;
+};
+
+struct table_row {
+    struct table_cell *cells;
+    int ncells;
+    int capacity;
+};
+
+struct table {
+    struct table_row *rows;
+    int nrows;
+    int capacity;
+    int border;
+    int cellpadding;
+    int cellspacing;
+    int width;
+    int width_pct;
+    enum h_align align;
+    uint32_t bg_color;
+    struct block_list caption;
 };
 
 struct document {
@@ -107,5 +153,10 @@ struct block *doc_add_text(struct document *doc, enum block_kind kind,
 /* Images and forms referenced by runs are owned by the document. */
 struct image *doc_add_image(struct document *doc);
 struct form *doc_add_form(struct document *doc);
+
+/* Table construction helpers. The table is owned by the BLOCK_TABLE block. */
+struct table *table_create(void);
+struct table_row *table_add_row(struct table *table);
+struct table_cell *table_row_add_cell(struct table_row *row);
 
 #endif

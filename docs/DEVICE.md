@@ -114,7 +114,10 @@ statically linked; only libc/libm/libpthread should be dynamic.
   startup; Hacker News loads via Gumbo and uses ~4.1 MB RSS while idle.
 - M4b device test: the local image fixture page rendered on device with
   floated/inline images, border, linked image and alt fallback.
-- Binary is ~4.7 MB with the default mbedTLS 3.6.2, Gumbo 0.10.1 and
+- M4c device test: the local table fixture page rendered on device with
+  border grid, caption, colspan/rowspan, cell background colours and nested
+  tables.
+- Binary is ~4.8 MB with the default mbedTLS 3.6.2, Gumbo 0.10.1 and
   stb_image v2.34 configurations (static, `--gc-sections`); trimming unused
   TLS/PSA modules is a planned M5 task.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).

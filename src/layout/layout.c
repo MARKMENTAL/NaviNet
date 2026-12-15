@@ -15,6 +15,7 @@
 #define PAGE_PAD_TOP 8
 #define PAGE_PAD_BOTTOM 8
 #define TEXT_LEADING 3
+#define MAX_TABLE_COLS 64
 
 enum align {
     ALIGN_LEFT = 0,
@@ -71,7 +72,31 @@ struct layout_ctx {
     const struct document *doc;
     struct layout *out;
     struct layout_float floats[LAYOUT_MAX_FLOATS];
+    int align_override;
+    int table_depth;
 };
+
+struct table_ref {
+    struct table_cell *cell;
+    int row;
+    int col;
+    int colspan;
+    int rowspan;
+    int outer_w;
+    int content_w;
+    int content_h;
+};
+
+static int layout_block_list(struct layout_ctx *ctx, const struct block_list *list,
+                             int x, int y, int width);
+static void layout_table(struct layout_ctx *ctx, const struct table *table, int x, int y,
+                         int width, int *line_top);
+static int measure_block_list_height(const struct layout_ctx *ctx,
+                                     const struct block_list *list, int width);
+static void measure_block_list_minmax(const struct block_list *list, int *min_w,
+                                      int *max_w, int depth);
+static void measure_table_minmax(const struct table *table, int *min_w, int *max_w,
+                                 int depth);
 
 struct line_region {
     int x;
@@ -145,6 +170,18 @@ static void layout_hline(struct layout *out, int x, int y, int w, uint32_t color
     op->w = w;
     op->h = 1;
     op->color = color;
+}
+
+static void layout_border_rect(struct layout *out, int x, int y, int w, int h,
+                               uint32_t color)
+{
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    layout_hline(out, x, y, w, color);
+    layout_hline(out, x, y + h - 1, w, color);
+    layout_rect(out, x, y, 1, h, color);
+    layout_rect(out, x + w - 1, y, 1, h, color);
 }
 
 static void layout_image(struct layout *out, const struct image *image, int x, int y,
@@ -361,6 +398,11 @@ static void block_style_for(enum block_kind kind, struct block_style *bs)
         bs->margin_top = 4;
         bs->margin_bottom = 8;
         bs->indent = 12;
+        break;
+    case BLOCK_TABLE:
+        bs->leading = TEXT_LEADING;
+        bs->margin_top = 6;
+        bs->margin_bottom = 6;
         break;
     case BLOCK_P:
     default:
@@ -880,6 +922,757 @@ static void layout_pre(struct layout_ctx *ctx, const struct block *block,
     *line_top += block_h;
 }
 
+
+/* ---- tables ------------------------------------------------------------- */
+
+static void measure_text_minmax(const char *text, const struct font *font, bool pre,
+                                int *out_min, int *out_max)
+{
+    *out_min = 0;
+    *out_max = 0;
+    if (text == NULL || font == NULL) {
+        return;
+    }
+    int min_w = 0;
+    int max_w = 0;
+    int line_w = 0;
+    int space_w = font_advance(font, ' ');
+    const char *p = text;
+    while (*p != '\0') {
+        if (*p == '\n') {
+            if (line_w > max_w) {
+                max_w = line_w;
+            }
+            line_w = 0;
+            p++;
+            continue;
+        }
+        if (*p == ' ' || *p == '\t') {
+            line_w += space_w;
+            p++;
+            continue;
+        }
+        const char *w = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\n') {
+            const char *next = p;
+            utf8_decode(&next);
+            p = next;
+        }
+        int ww = font_text_width(font, w, (int)(p - w));
+        if (ww > min_w) {
+            min_w = ww;
+        }
+        line_w += ww;
+    }
+    if (line_w > max_w) {
+        max_w = line_w;
+    }
+    if (pre) {
+        min_w = max_w;
+    }
+    if (min_w > 4096) {
+        min_w = 4096;
+    }
+    if (max_w > 4096) {
+        max_w = 4096;
+    }
+    if (max_w < min_w) {
+        max_w = min_w;
+    }
+    *out_min = min_w;
+    *out_max = max_w;
+}
+
+static void measure_table_minmax(const struct table *table, int *min_w, int *max_w,
+                                 int depth)
+{
+    *min_w = 0;
+    *max_w = 0;
+    if (table == NULL || depth > 8) {
+        return;
+    }
+    int spacing = table->cellspacing > 0 ? table->cellspacing : 0;
+    if (spacing > 64) {
+        spacing = 64;
+    }
+    int pad = table->cellpadding > 0 ? table->cellpadding : 0;
+    if (pad > 64) {
+        pad = 64;
+    }
+    int tbl_min = 0;
+    int tbl_max = 0;
+    for (int r = 0; r < table->nrows; r++) {
+        const struct table_row *row = &table->rows[r];
+        int row_min = spacing;
+        int row_max = spacing;
+        for (int c = 0; c < row->ncells; c++) {
+            const struct table_cell *cell = &row->cells[c];
+            int cmin = 0;
+            int cmax = 0;
+            measure_block_list_minmax(&cell->blocks, &cmin, &cmax, depth + 1);
+            cmin += 2 * pad;
+            cmax += 2 * pad;
+            if (cell->width > 0) {
+                if (cell->width > cmax) {
+                    cmax = cell->width;
+                }
+                if (cell->width > cmin) {
+                    cmin = cell->width;
+                }
+            }
+            if (cmin + spacing > row_min) {
+                row_min = cmin + spacing;
+            }
+            row_max += cmax + spacing;
+        }
+        if (row_min > tbl_min) {
+            tbl_min = row_min;
+        }
+        if (row_max > tbl_max) {
+            tbl_max = row_max;
+        }
+    }
+    if (table->caption.nblocks > 0) {
+        int capmin = 0;
+        int capmax = 0;
+        measure_block_list_minmax(&table->caption, &capmin, &capmax, depth + 1);
+        if (capmin > tbl_min) {
+            tbl_min = capmin;
+        }
+        if (capmax > tbl_max) {
+            tbl_max = capmax;
+        }
+    }
+    if (tbl_min < 1) {
+        tbl_min = 1;
+    }
+    if (tbl_max < tbl_min) {
+        tbl_max = tbl_min;
+    }
+    if (tbl_max > 4096) {
+        tbl_max = 4096;
+    }
+    *min_w = tbl_min;
+    *max_w = tbl_max;
+}
+
+static void measure_block_list_minmax(const struct block_list *list, int *min_w,
+                                      int *max_w, int depth)
+{
+    *min_w = 0;
+    *max_w = 0;
+    if (list == NULL || depth > 10) {
+        return;
+    }
+    for (int i = 0; i < list->nblocks; i++) {
+        const struct block *block = &list->blocks[i];
+        if (block->kind == BLOCK_HR) {
+            continue;
+        }
+        struct block_style bs;
+        block_style_for(block->kind, &bs);
+        int bmin = 0;
+        int bmax = 0;
+        if (block->kind == BLOCK_TABLE && block->table != NULL) {
+            measure_table_minmax(block->table, &bmin, &bmax, depth + 1);
+        } else if (block->kind == BLOCK_CONTAINER) {
+            measure_block_list_minmax(&block->children, &bmin, &bmax, depth + 1);
+            bmin += bs.indent;
+            bmax += bs.indent;
+        } else {
+            bool pre = block->kind == BLOCK_PRE;
+            for (int r = 0; r < block->nruns; r++) {
+                const struct text_run *run = &block->runs[r];
+                const struct font *font = run_font(&bs, block->kind, run->style);
+                if (run->image != NULL) {
+                    const struct image *img = run->image;
+                    if (img->loaded && img->pixels != NULL && img->src_width > 0 &&
+                        img->src_height > 0) {
+                        int iw = 0;
+                        int ih = 0;
+                        image_display_size(img, 0, &iw, &ih);
+                        if (iw > bmin) {
+                            bmin = iw;
+                        }
+                        bmax += iw;
+                    } else {
+                        const char *fb = (img->fallback != NULL && img->fallback[0] != '\0')
+                                             ? img->fallback
+                                             : "[image]";
+                        int rmin = 0;
+                        int rmax = 0;
+                        measure_text_minmax(fb, font, false, &rmin, &rmax);
+                        if (rmin > bmin) {
+                            bmin = rmin;
+                        }
+                        bmax += rmax;
+                    }
+                } else if (run->control != NULL) {
+                    int cw = 0;
+                    int ch = 0;
+                    control_display_size(run->control, 0, &cw, &ch);
+                    if (cw > bmin) {
+                        bmin = cw;
+                    }
+                    bmax += cw;
+                } else if (run->text != NULL) {
+                    int rmin = 0;
+                    int rmax = 0;
+                    measure_text_minmax(run->text, font, pre, &rmin, &rmax);
+                    if (rmin > bmin) {
+                        bmin = rmin;
+                    }
+                    if (pre) {
+                        if (rmax > bmax) {
+                            bmax = rmax;
+                        }
+                    } else {
+                        bmax += rmax;
+                    }
+                }
+            }
+            bmin += bs.indent;
+            bmax += bs.indent;
+            if (bmin > 4096) {
+                bmin = 4096;
+            }
+            if (bmax > 4096) {
+                bmax = 4096;
+            }
+        }
+        if (bmin > *min_w) {
+            *min_w = bmin;
+        }
+        if (bmax > *max_w) {
+            *max_w = bmax;
+        }
+    }
+    if (*max_w > 4096) {
+        *max_w = 4096;
+    }
+    if (*min_w > *max_w) {
+        *min_w = *max_w;
+    }
+}
+
+static void allocate_columns(int ncols, const int *col_min, const int *col_max,
+                             int col_avail, int *col_w)
+{
+    long long sum_min = 0;
+    long long sum_max = 0;
+    for (int c = 0; c < ncols; c++) {
+        sum_min += col_min[c];
+        sum_max += col_max[c];
+    }
+    if (col_avail < ncols) {
+        col_avail = ncols;
+    }
+    if (sum_min <= 0) {
+        for (int c = 0; c < ncols; c++) {
+            col_w[c] = 1;
+        }
+        int extra = col_avail - ncols;
+        for (int c = 0; c < ncols && extra > 0; c++, extra--) {
+            col_w[c]++;
+        }
+        return;
+    }
+    if (col_avail <= sum_min) {
+        for (int c = 0; c < ncols; c++) {
+            col_w[c] = (int)((long long)col_min[c] * col_avail / sum_min);
+            if (col_w[c] < 1) {
+                col_w[c] = 1;
+            }
+        }
+        int sum = 0;
+        for (int c = 0; c < ncols; c++) {
+            sum += col_w[c];
+        }
+        int diff = col_avail - sum;
+        while (diff > 0) {
+            for (int c = 0; c < ncols && diff > 0; c++) {
+                col_w[c]++;
+                diff--;
+            }
+        }
+        while (diff < 0) {
+            bool changed = false;
+            for (int c = ncols - 1; c >= 0 && diff < 0; c--) {
+                if (col_w[c] > 1) {
+                    col_w[c]--;
+                    diff++;
+                    changed = true;
+                }
+            }
+            if (!changed) {
+                break;
+            }
+        }
+        return;
+    }
+
+    for (int c = 0; c < ncols; c++) {
+        col_w[c] = col_min[c];
+    }
+    long long remaining = col_avail - sum_min;
+    long long grow = sum_max - sum_min;
+    if (remaining <= grow && grow > 0) {
+        long long used = 0;
+        for (int c = 0; c < ncols; c++) {
+            int weight = col_max[c] - col_min[c];
+            if (weight > 0) {
+                int add = (int)(remaining * weight / grow);
+                col_w[c] += add;
+                used += add;
+            }
+        }
+        long long left = remaining - used;
+        for (int c = 0; c < ncols && left > 0; c++) {
+            if (col_w[c] < col_max[c]) {
+                col_w[c]++;
+                left--;
+            }
+        }
+        while (left > 0) {
+            for (int c = 0; c < ncols && left > 0; c++) {
+                col_w[c]++;
+                left--;
+            }
+        }
+        return;
+    }
+
+    for (int c = 0; c < ncols; c++) {
+        col_w[c] = col_max[c];
+    }
+    remaining -= grow;
+    if (remaining > 0) {
+        long long base = sum_max > 0 ? sum_max : ncols;
+        long long used = 0;
+        for (int c = 0; c < ncols; c++) {
+            long long weight = sum_max > 0 ? col_max[c] : 1;
+            int add = (int)(remaining * weight / base);
+            col_w[c] += add;
+            used += add;
+        }
+        long long left = remaining - used;
+        for (int c = 0; c < ncols && left > 0; c++, left--) {
+            col_w[c]++;
+        }
+        while (left > 0) {
+            for (int c = 0; c < ncols && left > 0; c++) {
+                col_w[c]++;
+                left--;
+            }
+        }
+    }
+}
+
+static int measure_block_list_height(const struct layout_ctx *ctx,
+                                     const struct block_list *list, int width)
+{
+    struct layout tmp;
+    layout_init(&tmp);
+    struct layout_ctx mctx;
+    memset(&mctx, 0, sizeof(mctx));
+    mctx.doc = ctx->doc;
+    mctx.out = &tmp;
+    mctx.align_override = ctx->align_override;
+    mctx.table_depth = ctx->table_depth;
+    int bottom = layout_block_list(&mctx, list, 0, 0, width);
+    int fb = floats_bottom(&mctx);
+    if (fb > bottom) {
+        bottom = fb;
+    }
+    layout_free(&tmp);
+    return bottom;
+}
+
+static void layout_table(struct layout_ctx *ctx, const struct table *table, int x, int y,
+                         int width, int *line_top)
+{
+    if (table == NULL || ctx == NULL) {
+        return;
+    }
+    if (ctx->table_depth > 8 || table->nrows <= 0) {
+        return;
+    }
+    int depth = ctx->table_depth;
+    ctx->table_depth = depth + 1;
+
+    int nrows = table->nrows;
+    int ncols = 0;
+    int spacing = table->cellspacing > 0 ? table->cellspacing : 0;
+    if (spacing > 64) {
+        spacing = 64;
+    }
+    int pad = table->cellpadding > 0 ? table->cellpadding : 0;
+    if (pad > 64) {
+        pad = 64;
+    }
+
+    struct table_ref **row_refs = calloc((size_t)nrows, sizeof(*row_refs));
+    unsigned char *occ = calloc((size_t)nrows * MAX_TABLE_COLS, 1);
+    if (row_refs == NULL || occ == NULL) {
+        free(row_refs);
+        free(occ);
+        ctx->table_depth = depth;
+        return;
+    }
+    for (int r = 0; r < nrows; r++) {
+        struct table_row *row = &table->rows[r];
+        if (row->ncells <= 0) {
+            continue;
+        }
+        row_refs[r] = calloc((size_t)row->ncells, sizeof(struct table_ref));
+        if (row_refs[r] == NULL) {
+            continue;
+        }
+        int next_col = 0;
+        for (int c = 0; c < row->ncells; c++) {
+            struct table_cell *cell = &row->cells[c];
+            struct table_ref *ref = &row_refs[r][c];
+            ref->cell = cell;
+            ref->row = r;
+            int col = next_col;
+            while (col < MAX_TABLE_COLS && occ[(size_t)r * MAX_TABLE_COLS + col]) {
+                col++;
+            }
+            if (col >= MAX_TABLE_COLS) {
+                ref->col = -1;
+                continue;
+            }
+            int cs = cell->colspan < 1 ? 1 : cell->colspan;
+            if (cs > MAX_TABLE_COLS - col) {
+                cs = MAX_TABLE_COLS - col;
+            }
+            int rs = cell->rowspan < 1 ? 1 : cell->rowspan;
+            if (rs > nrows - r) {
+                rs = nrows - r;
+            }
+            ref->col = col;
+            ref->colspan = cs;
+            ref->rowspan = rs;
+            for (int rr = r; rr < r + rs; rr++) {
+                for (int cc = col; cc < col + cs; cc++) {
+                    occ[(size_t)rr * MAX_TABLE_COLS + cc] = 1;
+                }
+            }
+            if (col + cs > ncols) {
+                ncols = col + cs;
+            }
+            next_col = col + cs;
+        }
+    }
+    if (ncols <= 0) {
+        for (int r = 0; r < nrows; r++) {
+            free(row_refs[r]);
+        }
+        free(row_refs);
+        free(occ);
+        ctx->table_depth = depth;
+        return;
+    }
+
+    int *col_min = calloc((size_t)ncols, sizeof(int));
+    int *col_max = calloc((size_t)ncols, sizeof(int));
+    int *col_w = calloc((size_t)ncols, sizeof(int));
+    int *col_x = calloc((size_t)ncols, sizeof(int));
+    int *row_h = calloc((size_t)nrows, sizeof(int));
+    int *row_y = calloc((size_t)nrows, sizeof(int));
+    if (col_min == NULL || col_max == NULL || col_w == NULL || col_x == NULL ||
+        row_h == NULL || row_y == NULL) {
+        free(col_min);
+        free(col_max);
+        free(col_w);
+        free(col_x);
+        free(row_h);
+        free(row_y);
+        for (int r = 0; r < nrows; r++) {
+            free(row_refs[r]);
+        }
+        free(row_refs);
+        free(occ);
+        ctx->table_depth = depth;
+        return;
+    }
+
+    for (int r = 0; r < nrows; r++) {
+        if (row_refs[r] == NULL) {
+            continue;
+        }
+        for (int c = 0; c < table->rows[r].ncells; c++) {
+            struct table_ref *ref = &row_refs[r][c];
+            if (ref->col < 0) {
+                continue;
+            }
+            int cmin = 0;
+            int cmax = 0;
+            measure_block_list_minmax(&ref->cell->blocks, &cmin, &cmax, 0);
+            int extra = 0;
+            if (ref->cell->width > 0) {
+                extra = ref->cell->width;
+            } else if (ref->cell->width_pct > 0) {
+                extra = (int)((long long)width * ref->cell->width_pct / 100);
+            }
+            if (extra > 0) {
+                int d = extra - 2 * pad;
+                if (d < 0) {
+                    d = 0;
+                }
+                if (d > cmax) {
+                    cmax = d;
+                }
+                if (d > cmin) {
+                    cmin = d;
+                }
+            }
+            int cs = ref->colspan;
+            int req_min = (cmin + 2 * pad + cs - 1) / cs;
+            int req_max = (cmax + 2 * pad + cs - 1) / cs;
+            for (int k = 0; k < cs && ref->col + k < ncols; k++) {
+                int ci = ref->col + k;
+                if (req_min > col_min[ci]) {
+                    col_min[ci] = req_min;
+                }
+                if (req_max > col_max[ci]) {
+                    col_max[ci] = req_max;
+                }
+            }
+        }
+    }
+    for (int c = 0; c < ncols; c++) {
+        if (col_min[c] < 1) {
+            col_min[c] = 1;
+        }
+        if (col_max[c] < col_min[c]) {
+            col_max[c] = col_min[c];
+        }
+    }
+
+    long long sum_min = 0;
+    long long sum_max = 0;
+    for (int c = 0; c < ncols; c++) {
+        sum_min += col_min[c];
+        sum_max += col_max[c];
+    }
+    long long min_total = (long long)spacing * (ncols + 1) + sum_min;
+    long long nat_total = (long long)spacing * (ncols + 1) + sum_max;
+    int avail = width > 0 ? width : 1;
+    long long target;
+    if (table->width_pct > 0) {
+        target = (long long)avail * table->width_pct / 100;
+    } else if (table->width > 0) {
+        target = table->width;
+    } else {
+        target = nat_total;
+    }
+    if (target > avail) {
+        target = avail;
+    }
+    if (target < min_total && min_total <= avail) {
+        target = min_total;
+    }
+    if (target < 1) {
+        target = 1;
+    }
+    int col_avail = (int)(target - (long long)spacing * (ncols + 1));
+    if (col_avail < ncols) {
+        col_avail = ncols;
+    }
+    allocate_columns(ncols, col_min, col_max, col_avail, col_w);
+
+    int table_total_w = spacing * (ncols + 1);
+    for (int c = 0; c < ncols; c++) {
+        table_total_w += col_w[c];
+    }
+    int table_x = x;
+    if (table_total_w < width) {
+        if (table->align == HALIGN_CENTER) {
+            table_x = x + (width - table_total_w) / 2;
+        } else if (table->align == HALIGN_RIGHT) {
+            table_x = x + width - table_total_w;
+        }
+    }
+    if (table_x < x) {
+        table_x = x;
+    }
+    col_x[0] = table_x + spacing;
+    for (int c = 1; c < ncols; c++) {
+        col_x[c] = col_x[c - 1] + col_w[c - 1] + spacing;
+    }
+
+    int table_top = *line_top;
+    if (table->caption.nblocks > 0) {
+        struct layout_ctx cap_ctx = *ctx;
+        memset(cap_ctx.floats, 0, sizeof(cap_ctx.floats));
+        int after = layout_block_list(&cap_ctx, &table->caption, table_x, table_top,
+                                      table_total_w);
+        table_top = after + 4;
+    }
+
+    for (int r = 0; r < nrows; r++) {
+        if (row_refs[r] == NULL) {
+            continue;
+        }
+        for (int c = 0; c < table->rows[r].ncells; c++) {
+            struct table_ref *ref = &row_refs[r][c];
+            if (ref->col < 0) {
+                continue;
+            }
+            int outer_w = spacing * (ref->colspan - 1);
+            for (int k = 0; k < ref->colspan && ref->col + k < ncols; k++) {
+                outer_w += col_w[ref->col + k];
+            }
+            ref->outer_w = outer_w;
+            int content_w = outer_w - 2 * pad;
+            if (content_w < 1) {
+                content_w = 1;
+            }
+            ref->content_w = content_w;
+            ref->content_h = measure_block_list_height(ctx, &ref->cell->blocks, content_w);
+        }
+    }
+
+    for (int r = 0; r < nrows; r++) {
+        if (row_refs[r] == NULL) {
+            continue;
+        }
+        for (int c = 0; c < table->rows[r].ncells; c++) {
+            struct table_ref *ref = &row_refs[r][c];
+            if (ref->col < 0 || ref->rowspan != 1) {
+                continue;
+            }
+            int need = ref->content_h + 2 * pad;
+            if (need > row_h[r]) {
+                row_h[r] = need;
+            }
+        }
+    }
+    for (int r = 0; r < nrows; r++) {
+        if (row_refs[r] == NULL) {
+            continue;
+        }
+        for (int c = 0; c < table->rows[r].ncells; c++) {
+            struct table_ref *ref = &row_refs[r][c];
+            if (ref->col < 0 || ref->rowspan <= 1) {
+                continue;
+            }
+            int need = ref->content_h + 2 * pad;
+            int avail_h = spacing * (ref->rowspan - 1);
+            for (int k = 0; k < ref->rowspan; k++) {
+                avail_h += row_h[r + k];
+            }
+            if (need > avail_h) {
+                row_h[r + ref->rowspan - 1] += need - avail_h;
+            }
+        }
+    }
+
+    row_y[0] = table_top + spacing;
+    for (int r = 1; r < nrows; r++) {
+        row_y[r] = row_y[r - 1] + row_h[r - 1] + spacing;
+    }
+    int table_total_h = spacing * (nrows + 1);
+    for (int r = 0; r < nrows; r++) {
+        table_total_h += row_h[r];
+    }
+
+    struct layout *out = ctx->out;
+    if (table->bg_color & DOC_COLOR_SET) {
+        layout_rect(out, table_x, table_top, table_total_w, table_total_h,
+                    DOC_COLOR_RGB(table->bg_color));
+    }
+    for (int r = 0; r < nrows; r++) {
+        if (row_refs[r] == NULL) {
+            continue;
+        }
+        for (int c = 0; c < table->rows[r].ncells; c++) {
+            struct table_ref *ref = &row_refs[r][c];
+            if (ref->col < 0) {
+                continue;
+            }
+            int outer_h = spacing * (ref->rowspan - 1);
+            for (int k = 0; k < ref->rowspan; k++) {
+                outer_h += row_h[r + k];
+            }
+            if (ref->cell->bg_color & DOC_COLOR_SET) {
+                layout_rect(out, col_x[ref->col], row_y[r], ref->outer_w, outer_h,
+                            DOC_COLOR_RGB(ref->cell->bg_color));
+            }
+        }
+    }
+    if (table->border > 0) {
+        layout_border_rect(out, table_x, table_top, table_total_w, table_total_h,
+                           THEME_RULE);
+        for (int r = 0; r < nrows; r++) {
+            if (row_refs[r] == NULL) {
+                continue;
+            }
+            for (int c = 0; c < table->rows[r].ncells; c++) {
+                struct table_ref *ref = &row_refs[r][c];
+                if (ref->col < 0) {
+                    continue;
+                }
+                int outer_h = spacing * (ref->rowspan - 1);
+                for (int k = 0; k < ref->rowspan; k++) {
+                    outer_h += row_h[r + k];
+                }
+                layout_border_rect(out, col_x[ref->col], row_y[r], ref->outer_w,
+                                   outer_h, THEME_RULE);
+            }
+        }
+    }
+    for (int r = 0; r < nrows; r++) {
+        if (row_refs[r] == NULL) {
+            continue;
+        }
+        for (int c = 0; c < table->rows[r].ncells; c++) {
+            struct table_ref *ref = &row_refs[r][c];
+            if (ref->col < 0) {
+                continue;
+            }
+            int outer_h = spacing * (ref->rowspan - 1);
+            for (int k = 0; k < ref->rowspan; k++) {
+                outer_h += row_h[r + k];
+            }
+            int extra = outer_h - 2 * pad - ref->content_h;
+            int voff = 0;
+            if (ref->cell->valign == VALIGN_MIDDLE && extra > 0) {
+                voff = extra / 2;
+            } else if (ref->cell->valign == VALIGN_BOTTOM && extra > 0) {
+                voff = extra;
+            }
+            struct layout_ctx cell_ctx = *ctx;
+            memset(cell_ctx.floats, 0, sizeof(cell_ctx.floats));
+            if (ref->cell->align == HALIGN_CENTER) {
+                cell_ctx.align_override = HALIGN_CENTER;
+            } else if (ref->cell->align == HALIGN_RIGHT) {
+                cell_ctx.align_override = HALIGN_RIGHT;
+            } else {
+                cell_ctx.align_override = 0;
+            }
+            layout_block_list(&cell_ctx, &ref->cell->blocks, col_x[ref->col] + pad,
+                              row_y[r] + pad + voff, ref->content_w);
+        }
+    }
+
+    *line_top = table_top + table_total_h;
+
+    free(col_min);
+    free(col_max);
+    free(col_w);
+    free(col_x);
+    free(row_h);
+    free(row_y);
+    for (int r = 0; r < nrows; r++) {
+        free(row_refs[r]);
+    }
+    free(row_refs);
+    free(occ);
+    ctx->table_depth = depth;
+}
+
 /* ---- block lists -------------------------------------------------------- */
 
 static int layout_block_list(struct layout_ctx *ctx, const struct block_list *list,
@@ -890,6 +1683,11 @@ static int layout_block_list(struct layout_ctx *ctx, const struct block_list *li
         const struct block *block = &list->blocks[i];
         struct block_style bs;
         block_style_for(block->kind, &bs);
+        if (ctx->align_override == HALIGN_CENTER) {
+            bs.align = ALIGN_CENTER;
+        } else if (ctx->align_override == HALIGN_RIGHT) {
+            bs.align = ALIGN_RIGHT;
+        }
 
         if (block->kind == BLOCK_HR) {
             line_top += 8;
@@ -900,7 +1698,9 @@ static int layout_block_list(struct layout_ctx *ctx, const struct block_list *li
 
         line_top += bs.margin_top;
 
-        if (block->kind == BLOCK_CONTAINER) {
+        if (block->kind == BLOCK_TABLE && block->table != NULL) {
+            layout_table(ctx, block->table, x, line_top, width, &line_top);
+        } else if (block->kind == BLOCK_CONTAINER) {
             int cx = x + bs.indent;
             int cw = width - bs.indent;
             if (cw < 1) {

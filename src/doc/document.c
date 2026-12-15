@@ -32,6 +32,9 @@ struct document *doc_create(const char *title, const char *url)
     return doc;
 }
 
+static void block_list_free(struct block_list *list);
+static void table_free(struct table *table);
+
 static void block_list_free(struct block_list *list)
 {
     if (list == NULL) {
@@ -40,11 +43,83 @@ static void block_list_free(struct block_list *list)
     for (int i = 0; i < list->nblocks; i++) {
         free(list->blocks[i].runs);
         block_list_free(&list->blocks[i].children);
+        table_free(list->blocks[i].table);
     }
     free(list->blocks);
     list->blocks = NULL;
     list->nblocks = 0;
     list->capacity = 0;
+}
+
+static void table_free(struct table *table)
+{
+    if (table == NULL) {
+        return;
+    }
+    for (int r = 0; r < table->nrows; r++) {
+        struct table_row *row = &table->rows[r];
+        for (int c = 0; c < row->ncells; c++) {
+            block_list_free(&row->cells[c].blocks);
+        }
+        free(row->cells);
+    }
+    free(table->rows);
+    block_list_free(&table->caption);
+    free(table);
+}
+
+struct table *table_create(void)
+{
+    struct table *table = calloc(1, sizeof(*table));
+    if (table == NULL) {
+        return NULL;
+    }
+    table->cellpadding = 1;
+    table->cellspacing = 2;
+    table->align = HALIGN_LEFT;
+    return table;
+}
+
+struct table_row *table_add_row(struct table *table)
+{
+    if (table == NULL) {
+        return NULL;
+    }
+    if (table->nrows >= table->capacity) {
+        int cap = table->capacity == 0 ? 4 : table->capacity * 2;
+        struct table_row *p = realloc(table->rows, (size_t)cap * sizeof(*p));
+        if (p == NULL) {
+            return NULL;
+        }
+        table->rows = p;
+        table->capacity = cap;
+    }
+    struct table_row *row = &table->rows[table->nrows++];
+    memset(row, 0, sizeof(*row));
+    return row;
+}
+
+struct table_cell *table_row_add_cell(struct table_row *row)
+{
+    if (row == NULL) {
+        return NULL;
+    }
+    if (row->ncells >= row->capacity) {
+        int cap = row->capacity == 0 ? 4 : row->capacity * 2;
+        struct table_cell *p = realloc(row->cells, (size_t)cap * sizeof(*p));
+        if (p == NULL) {
+            return NULL;
+        }
+        row->cells = p;
+        row->capacity = cap;
+    }
+    struct table_cell *cell = &row->cells[row->ncells++];
+    memset(cell, 0, sizeof(*cell));
+    cell->colspan = 1;
+    cell->rowspan = 1;
+    cell->align = HALIGN_LEFT;
+    cell->valign = VALIGN_TOP;
+    return cell;
 }
 
 void doc_free(struct document *doc)

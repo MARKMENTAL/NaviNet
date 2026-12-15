@@ -1,0 +1,16 @@
+<!doctype html><html><head><title>Table test</title></head><body style="background:white">
+<h1>Table layout test</h1>
+<table border="1" cellpadding="4" cellspacing="0" width="100%">
+<caption>Colspan and rowspan</caption>
+<tr><th colspan="2">Header across two columns</th></tr>
+<tr><td rowspan="2" bgcolor="#ffe0e0" width="40%">This cell spans two rows and wraps its text inside a fairly narrow column.</td><td bgcolor="#e0ffe0">Top right cell</td></tr>
+<tr><td bgcolor="#e0e0ff">Bottom right cell</td></tr>
+</table>
+<p>Paragraph after the table.</p>
+<table border="0" cellpadding="3" cellspacing="2" width="100%" bgcolor="#f0f0e8">
+<tr><td width="50%">Left column text with more words to wrap around inside the cell.</td><td>Right column</td></tr>
+<tr><td colspan="2" align="center">Centered footer spanning both columns</td></tr>
+</table>
+<p>Nested table below:</p>
+<table border="1" cellpadding="2"><tr><td>Outer cell<table border="1" cellpadding="1"><tr><td>Inner A</td><td>Inner B</td></tr></table></td><td>Outer right</td></tr></table>
+</body></html>

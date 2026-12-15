@@ -45,6 +45,47 @@ static const struct text_run *find_run(const struct document *doc, const char *n
     return NULL;
 }
 
+static void collect_append(char **all, size_t *len, size_t *cap, const char *text)
+{
+    if (text == NULL) {
+        return;
+    }
+    size_t rl = strlen(text);
+    if (*len + rl + 2 >= *cap) {
+        *cap *= 2;
+        *all = realloc(*all, *cap);
+        assert(*all != NULL);
+    }
+    memcpy(*all + *len, text, rl);
+    *len += rl;
+    (*all)[(*len)++] = '\n';
+    (*all)[*len] = '\0';
+}
+
+static void collect_block_list(const struct block_list *list, char **all, size_t *len,
+                               size_t *cap, int depth)
+{
+    if (depth > 16) {
+        return;
+    }
+    for (int i = 0; i < list->nblocks; i++) {
+        const struct block *b = &list->blocks[i];
+        for (int r = 0; r < b->nruns; r++) {
+            collect_append(all, len, cap, b->runs[r].text);
+        }
+        collect_block_list(&b->children, all, len, cap, depth + 1);
+        if (b->table != NULL) {
+            collect_block_list(&b->table->caption, all, len, cap, depth + 1);
+            for (int tr = 0; tr < b->table->nrows; tr++) {
+                const struct table_row *row = &b->table->rows[tr];
+                for (int tc = 0; tc < row->ncells; tc++) {
+                    collect_block_list(&row->cells[tc].blocks, all, len, cap, depth + 1);
+                }
+            }
+        }
+    }
+}
+
 static char *collect_text(const struct document *doc)
 {
     size_t cap = 4096;
@@ -52,24 +93,9 @@ static char *collect_text(const struct document *doc)
     char *all = malloc(cap);
     assert(all != NULL);
     all[0] = '\0';
-    for (int i = 0; i < doc->body.nblocks; i++) {
-        const struct block *b = &doc->body.blocks[i];
-        for (int r = 0; r < b->nruns; r++) {
-            size_t rl = strlen(b->runs[r].text);
-            if (len + rl + 2 >= cap) {
-                cap *= 2;
-                all = realloc(all, cap);
-                assert(all != NULL);
-            }
-            memcpy(all + len, b->runs[r].text, rl);
-            len += rl;
-            all[len++] = '\n';
-            all[len] = '\0';
-        }
-    }
+    collect_block_list(&doc->body, &all, &len, &cap, 0);
     return all;
 }
-
 int main(void)
 {
     const char *html =
