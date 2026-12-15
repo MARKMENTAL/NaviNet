@@ -1,5 +1,5 @@
 #!/bin/sh
-# OnionOS launcher for NaviNet.
+# OnionOS launcher for NaviNet — a Pocket PC-spirited retro web browser.
 #
 # Everything NaviNet writes (logs, screenshots, bookmarks, settings) lives
 # in ./data so the app folder stays self-contained. OnionOS suspends MainUI

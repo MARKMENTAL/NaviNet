@@ -223,7 +223,7 @@ struct document *start_page_document(void)
 
     add_text(doc, BLOCK_H1, STYLE_BODY, "NaviNet");
     add_text(doc, BLOCK_CENTER, STYLE_MUTED,
-             "A small HTML 3.2 browser for the Miyoo Mini Plus");
+             "A Pocket PC-spirited browser for the retro web");
     doc_add_block(doc, BLOCK_HR);
 
     add_text(doc, BLOCK_H2, STYLE_BODY, "Search");
