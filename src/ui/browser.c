@@ -167,8 +167,8 @@ static void note_scroll_change(struct browser *b, int old_scroll)
         return;
     }
     int delta = b->scroll_y - old_scroll;
-    bool can_shift = b->rendered_valid && !b->editing && delta != 0 &&
-                     delta > -b->viewport_h && delta < b->viewport_h &&
+    bool can_shift = b->rendered_valid && !b->editing && !b->find_active &&
+                     delta != 0 && delta > -b->viewport_h && delta < b->viewport_h &&
                      b->viewport_w > 0 && b->viewport_h > 0;
     if (can_shift) {
         b->scroll_shift_pending = true;
@@ -654,8 +654,582 @@ static void browser_update_hover(struct browser *b)
     }
 }
 
+static void find_clear_results(struct browser *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    if (b->find_matches != NULL) {
+        for (int i = 0; i < b->nfind_matches; i++) {
+            free(b->find_matches[i].spans);
+        }
+        free(b->find_matches);
+    }
+    b->find_matches = NULL;
+    b->nfind_matches = 0;
+    b->find_capacity = 0;
+    b->find_current = 0;
+    b->find_truncated = false;
+}
+
+static void find_reset(struct browser *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    find_clear_results(b);
+    b->find_active = false;
+    b->find_editing = false;
+    b->find_query[0] = '\0';
+}
+
+static struct find_match *find_new_match(struct browser *b)
+{
+    if (b->nfind_matches >= b->find_capacity) {
+        int cap = b->find_capacity == 0 ? 16 : b->find_capacity * 2;
+        if (cap > BROWSER_FIND_LIMIT) {
+            cap = BROWSER_FIND_LIMIT;
+        }
+        struct find_match *matches =
+            realloc(b->find_matches, (size_t)cap * sizeof(*matches));
+        if (matches == NULL) {
+            return NULL;
+        }
+        b->find_matches = matches;
+        b->find_capacity = cap;
+    }
+    struct find_match *m = &b->find_matches[b->nfind_matches++];
+    memset(m, 0, sizeof(*m));
+    return m;
+}
+
+static int find_add_span(struct find_match *m, const struct draw_op *op,
+                         int byte_start, int byte_len)
+{
+    if (m->nspans >= m->capacity) {
+        int cap = m->capacity == 0 ? 4 : m->capacity * 2;
+        struct find_span *spans = realloc(m->spans, (size_t)cap * sizeof(*spans));
+        if (spans == NULL) {
+            return -1;
+        }
+        m->spans = spans;
+        m->capacity = cap;
+    }
+    struct find_span *sp = &m->spans[m->nspans++];
+    memset(sp, 0, sizeof(*sp));
+    sp->op = op;
+    sp->byte_start = byte_start;
+    sp->byte_len = byte_len;
+    int prefix_w = font_text_width(op->font, op->text, byte_start);
+    int span_w = font_text_width(op->font, op->text + byte_start, byte_len);
+    if (span_w < 1) {
+        span_w = 1;
+    }
+    sp->rect.x = op->x + prefix_w;
+    sp->rect.y = op->y - op->font->ascent - 1;
+    sp->rect.w = span_w;
+    sp->rect.h = op->font->line_height + 2;
+    return 0;
+}
+
+static bool find_match_bounds(const struct find_match *m, int *x, int *y, int *w, int *h)
+{
+    if (m == NULL || m->nspans <= 0) {
+        return false;
+    }
+    int min_x = m->spans[0].rect.x;
+    int min_y = m->spans[0].rect.y;
+    int max_x = min_x + m->spans[0].rect.w;
+    int max_y = min_y + m->spans[0].rect.h;
+    for (int i = 1; i < m->nspans; i++) {
+        const struct browser_rect *r = &m->spans[i].rect;
+        if (r->x < min_x) {
+            min_x = r->x;
+        }
+        if (r->y < min_y) {
+            min_y = r->y;
+        }
+        if (r->x + r->w > max_x) {
+            max_x = r->x + r->w;
+        }
+        if (r->y + r->h > max_y) {
+            max_y = r->y + r->h;
+        }
+    }
+    if (x != NULL) {
+        *x = min_x;
+    }
+    if (y != NULL) {
+        *y = min_y;
+    }
+    if (w != NULL) {
+        *w = max_x - min_x;
+    }
+    if (h != NULL) {
+        *h = max_y - min_y;
+    }
+    return true;
+}
+
+static void damage_match_spans(struct browser *b, int index)
+{
+    if (b == NULL || index < 0 || index >= b->nfind_matches) {
+        return;
+    }
+    const struct find_match *m = &b->find_matches[index];
+    for (int i = 0; i < m->nspans; i++) {
+        const struct browser_rect *r = &m->spans[i].rect;
+        int sx = r->x;
+        int sy = b->viewport_y + r->y - b->scroll_y;
+        damage_viewport_rect(b, sx - 1, sy - 1, r->w + 2, r->h + 2);
+    }
+}
+
+static void find_box_text(const struct browser *b, char *out, size_t cap)
+{
+    if (out == NULL || cap == 0) {
+        return;
+    }
+    if (b == NULL) {
+        out[0] = '\0';
+        return;
+    }
+    if (b->find_editing) {
+        int limit = BROWSER_FIND_MAX - 1;
+        snprintf(out, cap, "Find: %.*s", limit, b->edit_url);
+    } else if (b->nfind_matches <= 0) {
+        snprintf(out, cap, "Find: %s  No matches", b->find_query);
+    } else {
+        snprintf(out, cap, "Find: %s  %d/%d%s", b->find_query, b->find_current + 1,
+                 b->nfind_matches, b->find_truncated ? "+" : "");
+    }
+}
+
+static struct browser_rect find_box_bounds(const struct browser *b)
+{
+    struct browser_rect r = { 0, 0, 0, 0 };
+    if (b == NULL || !b->find_active) {
+        return r;
+    }
+    char text[BROWSER_FIND_MAX + 64];
+    find_box_text(b, text, sizeof(text));
+    int w = font_text_width(&font_small, text, -1) + 24;
+    if (w < 160) {
+        w = 160;
+    }
+    if (w > b->screen_w - 16) {
+        w = b->screen_w - 16;
+    }
+    if (w < 0) {
+        w = 0;
+    }
+    int h = 26;
+    r.x = b->screen_w - w - 8;
+    if (r.x < 0) {
+        r.x = 0;
+    }
+    if (b->find_editing) {
+        int osk_y = b->screen_h - STATUS_H - OSK_PANEL_H;
+        r.y = osk_y - h - 6;
+    } else {
+        r.y = b->screen_h - STATUS_H - h - 6;
+    }
+    if (r.y < b->viewport_y) {
+        r.y = b->viewport_y;
+    }
+    if (r.y < 0) {
+        r.y = 0;
+    }
+    r.w = w;
+    r.h = h;
+    return r;
+}
+
+static void damage_find_box(struct browser *b)
+{
+    if (b == NULL || !b->find_active) {
+        return;
+    }
+    struct browser_rect r = find_box_bounds(b);
+    damage_add(b, r.x, r.y, r.w, r.h);
+}
+
+struct find_segment {
+    int start;
+    int len;
+    int op_index;
+};
+
+struct find_stream {
+    char *text;
+    int len;
+    int capacity;
+    struct find_segment *segs;
+    int nsegs;
+    int seg_capacity;
+};
+
+static int find_stream_reserve(struct find_stream *st, int add)
+{
+    if (st->len + add + 1 <= st->capacity) {
+        return 0;
+    }
+    int cap = st->capacity == 0 ? 256 : st->capacity;
+    while (cap < st->len + add + 1) {
+        cap *= 2;
+    }
+    char *text = realloc(st->text, (size_t)cap);
+    if (text == NULL) {
+        return -1;
+    }
+    st->text = text;
+    st->capacity = cap;
+    return 0;
+}
+
+static int find_stream_append_space(struct find_stream *st)
+{
+    if (find_stream_reserve(st, 1) != 0) {
+        return -1;
+    }
+    st->text[st->len++] = ' ';
+    st->text[st->len] = '\0';
+    return 0;
+}
+
+static int find_stream_append_op(struct find_stream *st, const struct draw_op *op,
+                                 int len, int op_index)
+{
+    if (find_stream_reserve(st, len) != 0) {
+        return -1;
+    }
+    if (st->nsegs >= st->seg_capacity) {
+        int cap = st->seg_capacity == 0 ? 64 : st->seg_capacity * 2;
+        struct find_segment *segs =
+            realloc(st->segs, (size_t)cap * sizeof(*segs));
+        if (segs == NULL) {
+            return -1;
+        }
+        st->segs = segs;
+        st->seg_capacity = cap;
+    }
+    struct find_segment *seg = &st->segs[st->nsegs++];
+    seg->start = st->len;
+    seg->len = len;
+    seg->op_index = op_index;
+    for (int i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)op->text[i];
+        if (c >= 'A' && c <= 'Z') {
+            c = (unsigned char)(c - 'A' + 'a');
+        }
+        st->text[st->len + i] = (char)c;
+    }
+    st->len += len;
+    st->text[st->len] = '\0';
+    return 0;
+}
+
+static void find_search(struct browser *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    find_clear_results(b);
+    if (b->find_query[0] == '\0') {
+        return;
+    }
+
+    char query[BROWSER_FIND_MAX];
+    size_t qlen_size = strlen(b->find_query);
+    if (qlen_size >= sizeof(query)) {
+        qlen_size = sizeof(query) - 1;
+    }
+    for (size_t i = 0; i < qlen_size; i++) {
+        unsigned char c = (unsigned char)b->find_query[i];
+        if (c >= 'A' && c <= 'Z') {
+            c = (unsigned char)(c - 'A' + 'a');
+        }
+        query[i] = (char)c;
+    }
+    query[qlen_size] = '\0';
+    int qlen = (int)qlen_size;
+
+    struct find_stream st;
+    memset(&st, 0, sizeof(st));
+    bool failed = false;
+    bool have_prev = false;
+    int prev_y = 0;
+    int prev_x_end = 0;
+    for (int i = 0; i < b->layout.nops; i++) {
+        const struct draw_op *op = &b->layout.ops[i];
+        if (op->type != OP_TEXT || op->text == NULL || op->font == NULL) {
+            continue;
+        }
+        int len = op->len;
+        if (len < 0) {
+            len = (int)strlen(op->text);
+        }
+        if (len <= 0) {
+            continue;
+        }
+        if (have_prev) {
+            bool new_group = op->y != prev_y || op->x != prev_x_end;
+            if (new_group) {
+                bool prev_space = st.len > 0 && st.text[st.len - 1] == ' ';
+                bool next_space = op->text[0] == ' ';
+                if (!prev_space && !next_space &&
+                    find_stream_append_space(&st) != 0) {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if (find_stream_append_op(&st, op, len, i) != 0) {
+            failed = true;
+            break;
+        }
+        prev_y = op->y;
+        prev_x_end = op->x + op->w;
+        have_prev = true;
+    }
+
+    if (!failed && qlen > 0 && st.len >= qlen) {
+        int pos = 0;
+        while (pos <= st.len - qlen) {
+            char *hit = strstr(st.text + pos, query);
+            if (hit == NULL) {
+                break;
+            }
+            int start = (int)(hit - st.text);
+            int end = start + qlen;
+            int span_count = 0;
+            for (int s = 0; s < st.nsegs; s++) {
+                const struct find_segment *seg = &st.segs[s];
+                if (seg->start < end && seg->start + seg->len > start) {
+                    span_count++;
+                }
+            }
+            if (span_count > 0) {
+                if (b->nfind_matches >= BROWSER_FIND_LIMIT) {
+                    b->find_truncated = true;
+                    break;
+                }
+                struct find_match *m = find_new_match(b);
+                if (m == NULL) {
+                    failed = true;
+                    break;
+                }
+                for (int s = 0; s < st.nsegs; s++) {
+                    const struct find_segment *seg = &st.segs[s];
+                    int ov_start = seg->start > start ? seg->start : start;
+                    int seg_end = seg->start + seg->len;
+                    int ov_end = seg_end < end ? seg_end : end;
+                    if (ov_end <= ov_start) {
+                        continue;
+                    }
+                    const struct draw_op *op = &b->layout.ops[seg->op_index];
+                    int byte_start = ov_start - seg->start;
+                    int byte_len = ov_end - ov_start;
+                    if (find_add_span(m, op, byte_start, byte_len) != 0) {
+                        failed = true;
+                        break;
+                    }
+                }
+                if (failed) {
+                    break;
+                }
+            }
+            pos = end;
+        }
+    }
+    free(st.text);
+    free(st.segs);
+    if (failed) {
+        find_clear_results(b);
+        return;
+    }
+
+    if (b->nfind_matches > 0) {
+        b->find_current = 0;
+        for (int i = 0; i < b->nfind_matches; i++) {
+            int x, y, w, h;
+            if (find_match_bounds(&b->find_matches[i], &x, &y, &w, &h) &&
+                y + h > b->scroll_y) {
+                b->find_current = i;
+                break;
+            }
+        }
+    }
+}
+
+static void find_scroll_to_current(struct browser *b)
+{
+    if (b == NULL || !b->find_active || b->find_current < 0 ||
+        b->find_current >= b->nfind_matches) {
+        return;
+    }
+    int x, y, w, h;
+    if (!find_match_bounds(&b->find_matches[b->find_current], &x, &y, &w, &h)) {
+        return;
+    }
+    int view_top = b->scroll_y;
+    int view_bottom = b->scroll_y + b->viewport_h;
+    int target = b->scroll_y;
+    if (y < view_top + 8) {
+        target = y - 32;
+    } else if (y + h > view_bottom - 8) {
+        target = y + h - b->viewport_h + 32;
+    }
+    if (target != b->scroll_y) {
+        browser_set_scroll(b, target);
+    }
+}
+
+static void find_open_editor(struct browser *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    bool had_box = b->find_active;
+    bool had_matches = b->nfind_matches > 0;
+    if (had_box) {
+        damage_find_box(b);
+    }
+    if (had_matches) {
+        damage_viewport(b);
+    }
+    find_clear_results(b);
+    b->find_active = true;
+    b->find_editing = true;
+    b->editing = true;
+    b->edit_control = NULL;
+    snprintf(b->edit_url, sizeof(b->edit_url), "%s", b->find_query);
+    b->edit_cursor = (int)strlen(b->edit_url);
+    b->osk_row = 0;
+    b->osk_col = 0;
+    b->osk_layer = 0;
+    b->osk_shift = false;
+    b->status[0] = '\0';
+    b->status_until = 0.0;
+    clear_held(b);
+    browser_update_hover(b);
+    damage_pointer_redraw(b);
+    damage_find_box(b);
+    damage_osk_panel(b);
+    damage_status_bar(b);
+}
+
+static void find_execute(struct browser *b, double now)
+{
+    if (b == NULL || b->edit_url[0] == '\0') {
+        return;
+    }
+    damage_find_box(b);
+    size_t qlen = strlen(b->edit_url);
+    if (qlen >= sizeof(b->find_query)) {
+        qlen = sizeof(b->find_query) - 1;
+    }
+    memcpy(b->find_query, b->edit_url, qlen);
+    b->find_query[qlen] = '\0';
+    b->find_editing = false;
+    b->editing = false;
+    b->edit_control = NULL;
+    b->edit_url[0] = '\0';
+    b->edit_cursor = 0;
+    b->osk_shift = false;
+    b->status[0] = '\0';
+    b->status_until = 0.0;
+    find_clear_results(b);
+    find_search(b);
+    if (b->nfind_matches > 0) {
+        find_scroll_to_current(b);
+    }
+    damage_osk_panel(b);
+    damage_viewport(b);
+    damage_find_box(b);
+    damage_status_bar(b);
+    damage_pointer_redraw(b);
+    browser_update_hover(b);
+    (void)now;
+}
+
+static void find_cycle(struct browser *b, double now)
+{
+    if (b == NULL || !b->find_active || b->nfind_matches <= 0) {
+        return;
+    }
+    struct browser_rect old_box = find_box_bounds(b);
+    int old_current = b->find_current;
+    damage_match_spans(b, old_current);
+    b->find_current = (old_current + 1) % b->nfind_matches;
+    damage_match_spans(b, b->find_current);
+    damage_add(b, old_box.x, old_box.y, old_box.w, old_box.h);
+    damage_find_box(b);
+    find_scroll_to_current(b);
+    (void)now;
+}
+
+static void find_close_results(struct browser *b, double now)
+{
+    if (b == NULL || !b->find_active) {
+        return;
+    }
+    damage_find_box(b);
+    b->find_active = false;
+    b->find_editing = false;
+    b->editing = false;
+    b->edit_control = NULL;
+    b->edit_url[0] = '\0';
+    b->edit_cursor = 0;
+    find_clear_results(b);
+    b->status[0] = '\0';
+    b->status_until = 0.0;
+    damage_viewport(b);
+    damage_status_bar(b);
+    browser_update_hover(b);
+    (void)now;
+}
+
+static void find_cancel_edit(struct browser *b, double now)
+{
+    if (b == NULL) {
+        return;
+    }
+    if (b->find_active) {
+        damage_find_box(b);
+    }
+    b->find_editing = false;
+    b->editing = false;
+    b->edit_control = NULL;
+    b->find_active = false;
+    b->edit_url[0] = '\0';
+    b->edit_cursor = 0;
+    b->osk_shift = false;
+    find_clear_results(b);
+    damage_osk_panel(b);
+    damage_viewport(b);
+    damage_pointer_redraw(b);
+    browser_update_hover(b);
+    set_status(b, now, "Find cancelled");
+}
+
+static void find_abort_for_editor(struct browser *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    if (b->find_active || b->find_editing || b->nfind_matches > 0) {
+        if (b->find_active) {
+            damage_find_box(b);
+        }
+        damage_viewport(b);
+    }
+    find_reset(b);
+}
+
 static void browser_relayout(struct browser *b)
 {
+    find_reset(b);
     layout_free(&b->layout);
     layout_init(&b->layout);
     int content_w = b->screen_w - 16;
@@ -714,6 +1288,7 @@ void browser_free(struct browser *b)
     if (b == NULL) {
         return;
     }
+    find_reset(b);
     history_clear(b);
     layout_free(&b->layout);
     doc_free(b->doc);
@@ -739,6 +1314,7 @@ void browser_load_document(struct browser *b, struct document *doc)
     }
     b->hover_href = NULL;
     b->hover_op = -1;
+    find_reset(b);
     layout_free(&b->layout);
     doc_free(b->doc);
     b->doc = doc;
@@ -812,6 +1388,7 @@ bool browser_take_pending(struct browser *b, char *out, size_t outlen)
 
 static void open_editor(struct browser *b)
 {
+    find_abort_for_editor(b);
     b->editing = true;
     b->edit_control = NULL;
     b->edit_url[0] = '\0';
@@ -835,6 +1412,7 @@ static void open_control_edit(struct browser *b, struct form_control *control)
     if (b == NULL || control == NULL) {
         return;
     }
+    find_abort_for_editor(b);
     b->editing = true;
     b->edit_control = control;
     snprintf(b->edit_url, sizeof(b->edit_url), "%s",
@@ -876,7 +1454,8 @@ static void edit_insert(struct browser *b, const char *text, size_t len)
     if (b->edit_cursor > (int)cur_len) {
         b->edit_cursor = (int)cur_len;
     }
-    if ((size_t)b->edit_cursor + len >= sizeof(b->edit_url)) {
+    size_t cap = b->find_editing ? BROWSER_FIND_MAX : sizeof(b->edit_url);
+    if ((size_t)b->edit_cursor + len >= cap) {
         return;
     }
     memmove(b->edit_url + b->edit_cursor + (int)len,
@@ -950,11 +1529,29 @@ static void handle_editing_key(struct browser *b, const struct key_event *ev, do
     if (!ev->pressed) {
         return;
     }
+    if (b->find_editing) {
+        if (ev->key == NK_START) {
+            if (b->edit_url[0] != '\0') {
+                find_execute(b, now);
+            } else {
+                set_status(b, now, "Enter find text");
+            }
+            return;
+        }
+        if (ev->key == NK_X || ev->key == NK_MENU) {
+            find_cancel_edit(b, now);
+            return;
+        }
+    }
     int old_row = b->osk_row;
     int old_col = b->osk_col;
     int old_layer = b->osk_layer;
     bool old_shift = b->osk_shift;
     struct form_control *edit_ctrl_before = b->edit_control;
+    struct browser_rect find_box_before = { 0, 0, 0, 0 };
+    if (b->find_editing) {
+        find_box_before = find_box_bounds(b);
+    }
     switch (ev->key) {
     case NK_UP:
         b->osk_row = (b->osk_row + OSK_ROWS - 1) % OSK_ROWS;
@@ -1022,6 +1619,19 @@ static void handle_editing_key(struct browser *b, const struct key_event *ev, do
         break;
     }
 
+    if (b->find_editing) {
+        damage_add(b, find_box_before.x, find_box_before.y, find_box_before.w,
+                   find_box_before.h);
+        damage_find_box(b);
+        damage_status_bar(b);
+        if (old_layer != b->osk_layer || old_shift != b->osk_shift) {
+            damage_osk_panel(b);
+        } else if (old_row != b->osk_row || old_col != b->osk_col) {
+            damage_osk_key(b, old_row, old_col);
+            damage_osk_key(b, b->osk_row, b->osk_col);
+        }
+        return;
+    }
     damage_top_bar(b);
     if (!b->editing) {
         damage_osk_panel(b);
@@ -1337,6 +1947,10 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         }
         break;
     case NK_B:
+        if (b->find_active && !b->select_held) {
+            find_close_results(b, now);
+            break;
+        }
         if (b->select_held) {
             if (b->history_index + 1 >= b->history_count) {
                 set_status(b, now, "No next page");
@@ -1362,13 +1976,17 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
             }
             set_status(b, now, b->images_enabled ? "Images on" : "Images off");
         } else {
-            open_editor(b);
+            find_open_editor(b);
         }
         break;
     case NK_Y:
         open_editor(b);
         break;
     case NK_START:
+        if (b->find_active) {
+            find_cycle(b, now);
+            break;
+        }
         if (b->doc != NULL && b->doc->url != NULL && b->doc->url[0] != '\0') {
             request_navigation(b, b->doc->url, NAV_RELOAD);
             set_status(b, now, "Reloading...");
@@ -1547,15 +2165,16 @@ static void draw_top_bar(struct browser *b, struct canvas *c)
     int fy = 4;
     int fw = w - fx - 8;
     int fh = 22;
+    bool editing_field = b->editing && !b->find_editing;
     canvas_fill_rect(c, fx, fy, fw, fh, theme->field_bg);
-    canvas_rect(c, fx, fy, fw, fh, b->editing ? theme->chrome_accent : theme->field_border);
+    canvas_rect(c, fx, fy, fw, fh, editing_field ? theme->chrome_accent : theme->field_border);
 
     int inner_x = fx + 8;
     int inner_w = fw - 16;
     int text_baseline = 7 + (&font_small)->ascent;
     canvas_intersect_clip(c, fx + 1, fy + 1, fw - 2, fh - 2);
 
-    if (!b->editing) {
+    if (!editing_field) {
         const char *url = (b->doc != NULL && b->doc->url != NULL) ? b->doc->url : "";
         font_draw_text(c, &font_small, inner_x, text_baseline, url, -1, theme->chrome_text);
     } else {
@@ -1805,6 +2424,31 @@ static void draw_content(struct browser *b, struct canvas *c)
         }
     }
 
+    if (b->find_active && b->nfind_matches > 0) {
+        for (int mi = 0; mi < b->nfind_matches; mi++) {
+            const struct find_match *m = &b->find_matches[mi];
+            uint32_t bg = mi == b->find_current ? BROWSER_FIND_CURRENT_BG
+                                                : BROWSER_FIND_MATCH_BG;
+            for (int si = 0; si < m->nspans; si++) {
+                const struct find_span *sp = &m->spans[si];
+                int top = vy + sp->rect.y - b->scroll_y;
+                int bottom = top + sp->rect.h;
+                if (sp->rect.x + sp->rect.w <= cx0 || sp->rect.x >= cx1 ||
+                    bottom <= cy0 || top >= cy1) {
+                    continue;
+                }
+                canvas_fill_rect(c, sp->rect.x, top, sp->rect.w, sp->rect.h, bg);
+                if (sp->op != NULL && sp->op->type == OP_TEXT &&
+                    sp->op->font != NULL && sp->op->text != NULL) {
+                    int baseline = vy + sp->op->y - b->scroll_y;
+                    font_draw_text(c, sp->op->font, sp->rect.x, baseline,
+                                   sp->op->text + sp->byte_start, sp->byte_len,
+                                   BROWSER_FIND_FG);
+                }
+            }
+        }
+    }
+
     if (b->hover_op >= 0 && b->hover_op < b->layout.nops) {
         const struct draw_op *op = &b->layout.ops[b->hover_op];
         if (op->type == OP_TEXT && op->href != NULL && op->font != NULL) {
@@ -1901,10 +2545,16 @@ static void draw_status_bar(struct browser *b, struct canvas *c)
     if (b->status[0] != '\0') {
         left = b->status;
         color = theme->chrome_accent;
+    } else if (b->find_editing) {
+        left = "A type  B del  Y space  START find  SELECT shift  L2/R2 sym  X cancel";
+        color = theme->chrome_dim;
     } else if (b->editing) {
         left = b->edit_control != NULL
                    ? "A type  B del  Y space  START done  SELECT shift  L2/R2 sym  X cancel"
                    : "A type  B del  Y space  START go  SELECT shift  L2/R2 sym  X cancel";
+        color = theme->chrome_dim;
+    } else if (b->find_active) {
+        left = "START next match  B close find";
         color = theme->chrome_dim;
     } else if (b->hover_href != NULL) {
         left = b->hover_href;
@@ -1960,11 +2610,48 @@ static void draw_status_bar(struct browser *b, struct canvas *c)
         left = control_status;
         color = theme->chrome_accent;
     } else {
-        left = "D-pad move  A open  SEL+A bookmark  Y address  MENU home  SEL+MENU quit";
+        left = "D-pad move  A open  SEL+A bookmark  X find  Y address  SEL+MENU quit";
         color = theme->chrome_dim;
     }
     canvas_intersect_clip(c, 6, y0 + 1, right_x - 12, STATUS_H - 1);
     font_draw_text(c, &font_small, 6, baseline, left, -1, color);
+    canvas_restore_clip(c, &saved);
+}
+
+static void draw_find_box(struct browser *b, struct canvas *c)
+{
+    if (b == NULL || !b->find_active || c == NULL) {
+        return;
+    }
+    struct browser_rect r = find_box_bounds(b);
+    if (r.w <= 0 || r.h <= 0 || !clip_intersects(c, r.x, r.y, r.w, r.h)) {
+        return;
+    }
+    const struct ui_theme *theme = ui_theme_at(b->theme_index);
+    canvas_fill_rect(c, r.x, r.y, r.w, r.h, theme->field_bg);
+    canvas_rect(c, r.x, r.y, r.w, r.h, theme->chrome_accent);
+
+    char text[BROWSER_FIND_MAX + 64];
+    find_box_text(b, text, sizeof(text));
+    int baseline = r.y + (r.h - (&font_small)->line_height) / 2 + (&font_small)->ascent;
+    struct canvas_clip saved;
+    canvas_get_clip(c, &saved);
+    canvas_intersect_clip(c, r.x + 2, r.y + 1, r.w - 4, r.h - 2);
+    font_draw_text(c, &font_small, r.x + 10, baseline, text, -1, theme->chrome_text);
+    if (b->find_editing) {
+        int cursor = b->edit_cursor;
+        int shown_len = (int)strlen(b->edit_url);
+        if (cursor > shown_len) {
+            cursor = shown_len;
+        }
+        if (cursor < 0) {
+            cursor = 0;
+        }
+        int caret_x = r.x + 10 +
+                      font_text_width(&font_small, "Find: ", 6) +
+                      font_text_width(&font_small, b->edit_url, cursor);
+        canvas_fill_rect(c, caret_x, r.y + 5, 2, r.h - 10, theme->chrome_accent);
+    }
     canvas_restore_clip(c, &saved);
 }
 
@@ -2069,6 +2756,7 @@ static void draw_browser_layers(struct browser *b, struct canvas *c)
                         16)) {
         ui_pointer_draw(c, b->viewport_x + b->pointer_x, b->viewport_y + b->pointer_y);
     }
+    draw_find_box(b, c);
     if (b->editing) {
         draw_osk(b, c);
     }
@@ -2086,9 +2774,10 @@ int browser_render_damage(struct browser *b, struct canvas *c,
     if (b->scroll_shift_pending) {
         b->scroll_shift_pending = false;
         int delta = b->scroll_y - b->rendered_scroll_y;
-        bool can_shift = b->rendered_valid && !b->editing && delta != 0 &&
-                         delta > -b->viewport_h && delta < b->viewport_h &&
-                         c->width == b->screen_w && c->height == b->screen_h &&
+        bool can_shift = b->rendered_valid && !b->editing && !b->find_active &&
+                         delta != 0 && delta > -b->viewport_h &&
+                         delta < b->viewport_h && c->width == b->screen_w &&
+                         c->height == b->screen_h &&
                          shift_viewport_pixels(b, c, delta);
         if (can_shift) {
             shifted = true;

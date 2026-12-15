@@ -46,3 +46,4 @@ PY
 ./build/host/test_textsize
 ./build/host/test_theme
 ./build/host/test_font
+./build/host/test_find

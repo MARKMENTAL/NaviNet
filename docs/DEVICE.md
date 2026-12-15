@@ -171,6 +171,13 @@ statically linked; only libc/libm/libpthread should be dynamic.
 - QSI1 device sanity: ARM build/package deployed; host `test_browser` verifies
   double-tap L1 top / R1 bottom, long-hold and tap-gap rejection, SELECT+L1/R1
   paging isolation. OSK caret tests still pass.
+- FI1 device test: ARM build/package deployed; an on-device temporary harness
+  rendered the find box above the OSK in edit mode and the results view with
+  orange current / amber other match highlights, black matched text and the
+  bottom-right find count box; `app/navinet` autoshot sanity exited 0. Host
+  `test_find` covers OSK typing/search/cycle/wrap/no-match/B-close/clear and
+  `test_render` covers incremental damage equivalence through find editing,
+  results, cycling and closing.
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
   mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,

@@ -49,6 +49,7 @@ NaviNet writes its settings, bookmarks, screenshots and logs under `NaviNet/data
 - **Themes** — 39 terminal-style color themes plus Default, recoloring the page **and** the browser header, footer, scrollbars, form controls and on-screen keyboard.
 - **Direct networking** — HTTP/1.1 with redirects and chunked bodies, TLS 1.2/1.3 via trimmed mbedTLS, bundled Mozilla CA roots and hostname verification.
 - **Handheld UI** — gamepad pointer, US-style QWERTY on-screen keyboard (number row on top, shifted US symbols, symbols layer for extras), smooth scrolling with double-tap L1/R1 jump-to-top/bottom quick-scroll, dirty-rect redraws, low idle CPU and a single stripped ARM binary.
+- **Find on page** — X opens a bottom-right find box; START runs the search and cycles matches, B closes find. Matches are highlighted in high-contrast amber/orange with black text and the current match scrolls into view.
 
 ## Controls
 
@@ -58,22 +59,25 @@ NaviNet writes its settings, bookmarks, screenshots and logs under `NaviNet/data
 |---|---|
 | D-pad | Move pointer (accelerates while held); hovering a link shows its URL |
 | A | Open link / activate form control under pointer |
-| B | Back |
+| B | Back (or close find results when find is open) |
 | SELECT + B | Forward |
 | L1 / R1 | Scroll up / down (hold repeats) |
 | Double-tap L1 | Jump to top of page |
 | Double-tap R1 | Jump to bottom of page |
 | SELECT + L1 / R1 | Page up / down |
 | SELECT + D-pad up/down | Scroll 32 px |
-| Y or X | Open the address bar and on-screen keyboard |
+| Y | Open the address bar and on-screen keyboard |
+| X | Open the find box (X again with results shown reopens it for editing) |
 | SELECT + A | Add/remove bookmark for the current page |
 | SELECT + X | Toggle image loading on/off and reload |
-| START | Reload current URL |
+| START | Reload current URL (or cycle to the next find match when find is active) |
 | MENU | Start page (`navinet://start`) |
 | SELECT + MENU | Quit |
 | L2 / R2 | Decrease / increase page text size (Compact / Normal / Large) |
 
 Moving the pointer near the top/bottom of the viewport auto-scrolls.
+
+**Find on page** — X opens a small find box in the bottom-right corner and shows the on-screen keyboard. Type a query and press START to search the rendered text; matches are highlighted (amber for all matches, orange for the current match), and the view scrolls to bring the current match into view. START cycles through matches with wrap-around, B exits find, and X reopens the query for editing. Searching is ASCII case-insensitive and can match phrases across wrapped lines/blocks; find clears on navigation, reload, address editing, layout changes or when closing with B.
 
 **On-screen keyboard** — US-style 5×10 layout with the number row on top, QWERTY rows below, shift for uppercase and US shifted symbols (`!@#$…`, `:`/`<`/`>`/`?`), and L2/R2 for the extra symbols layer.
 
@@ -81,13 +85,13 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
 |---|---|
 | D-pad | Select key |
 | A | Type selected key / toggle SHIFT |
-| B | Backspace |
+| B | Backspace (or close find results when not editing) |
 | Y | Space |
-| START | Go to typed address (or finish editing a form field) |
+| START | Go to typed address, finish editing a form field, or search find text |
 | SELECT | One-shot Shift |
 | L1 / R1 | Move caret left / right |
 | L2 / R2 | Switch letters / symbols layer |
-| X or MENU | Cancel address or form field edit |
+| X or MENU | Cancel address/form field edit or find edit |
 
 ## Settings, themes & fonts
 
@@ -124,7 +128,7 @@ theme=Default
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross-compile build/arm/navinet
-make test-host         # 17 native test suites + 180-degree blit check
+make test-host         # 18 native test suites + 180-degree blit check
 make package           # copy stripped ARM binary into app/
 make dist              # build dist/NaviNet.zip
 ```

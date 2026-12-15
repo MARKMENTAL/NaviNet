@@ -64,7 +64,7 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 17 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, textsize, theme, font, input, 180° blit)
+make test-host         # native tests: 18 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, textsize, theme, font, find, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1 (all BMP glyphs)
 make nerd-fonts        # regenerate src/text/nerd_fonts_data.c from nerd-fonts/ (Pillow)
@@ -123,12 +123,16 @@ dynamically; vendor everything else statically.
   and shows the target in the status bar; A opens the link, B goes back,
   SELECT+B goes forward, L1/R1 scroll while held (double-tap L1 = top,
   double-tap R1 = bottom via QSI1 tap state; SELECT+L1/R1 page),
-  SELECT+D-pad 32 px, Y/X opens the OSK/address bar, SELECT+X toggles images
-  and reloads, START reloads, MENU loads `navinet://start`, SELECT+MENU quits.
+  SELECT+D-pad 32 px, Y opens the OSK/address bar, X opens find (FI1),
+  SELECT+X toggles images and reloads, START reloads (or cycles find matches),
+  MENU loads `navinet://start`, SELECT+MENU quits.
   While editing: D-pad selects keys on the QWERTY/symbol layers, A types,
-  B backspace, Y space, START go (address bar) or done (form field), SELECT
-  shift, L1/R1 caret, L2/R2 layer, X/MENU cancel. Form controls are activated
-  with A under the pointer: text/password/textarea open the OSK, checkbox
+  B backspace, Y space, START go (address bar), done (form field) or search
+  (find), SELECT shift, L1/R1 caret, L2/R2 layer, X/MENU cancel.
+  While find results are shown: START cycles matches, B closes find, X
+  reopens the query editor; find clears on load/relayout/address edit.
+  Form controls are activated with A under the pointer: text/password/textarea
+  open the OSK, checkbox
   toggles, radio selects exclusively by name within the form, select cycles
   options, reset restores defaults, submit/image submits with GET.
 - Navigation uses a pending-URL handoff from browser to main:
@@ -296,6 +300,23 @@ dynamically; vendor everything else statically.
   sets status `Top`/`Bottom`, suppressing hold-scroll until release. Long
   holds, slow taps, SELECT+L1/R1 paging and OSK L1/R1 caret movement do not
   trigger quick-scroll. Tested in `tests/test_browser.c`.
+- FI1 find: `struct browser` keeps `find_active`/`find_editing`, a
+  `find_query[128]` buffer, `find_current`, `find_truncated`, and allocated
+  `find_matches` (`struct find_match` = per-op `find_span` byte ranges plus page
+  rects). X opens the bottom-right find box using the shared OSK edit buffer;
+  START executes a search (empty query stays editing with `Enter find text`)
+  and cycles matches, B closes results, X reopens the query, and Y/address
+  edits, loads and relayouts clear find state. Search flattens `OP_TEXT` ops in
+  layout order, lowercases ASCII, inserts synthetic spaces between non-contiguous
+  visual groups/lines, scans non-overlapping matches (stored cap 1024 flagged by
+  `find_truncated`), and maps hits back to op byte offsets/rects.
+  Rendering draws amber (`#ffd54a`) backgrounds for all matches and orange
+  (`#ff8c00`) for the current match, with black matched text; the find box
+  floats bottom-right (above the OSK while editing) using theme field/accent
+  colors. Scrolling stays full viewport damage while find is active (pixel shift
+  disabled); damage tracks box/OSK/status/highlight rects/viewport. Tests:
+  `tests/test_find.c` (18th suite) and find incremental-equivalence coverage in
+  `tests/test_render.c`.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body

@@ -14,12 +14,30 @@ struct form_control;
 #define BROWSER_URL_MAX 2048
 #define BROWSER_HISTORY_MAX 32
 #define BROWSER_DAMAGE_MAX 16
+#define BROWSER_FIND_MAX 128
+#define BROWSER_FIND_LIMIT 1024
+#define BROWSER_FIND_MATCH_BG 0x00ffd54au
+#define BROWSER_FIND_CURRENT_BG 0x00ff8c00u
+#define BROWSER_FIND_FG 0x00000000u
 
 struct browser_rect {
     int x;
     int y;
     int w;
     int h;
+};
+
+struct find_span {
+    const struct draw_op *op;
+    int byte_start;
+    int byte_len;
+    struct browser_rect rect; /* page coordinates */
+};
+
+struct find_match {
+    struct find_span *spans;
+    int nspans;
+    int capacity;
 };
 
 enum browser_nav_mode {
@@ -86,6 +104,14 @@ struct browser {
 
     bool editing;
     struct form_control *edit_control; /* non-NULL when editing a form field */
+    bool find_active;
+    bool find_editing;
+    char find_query[BROWSER_FIND_MAX];
+    int find_current;
+    struct find_match *find_matches;
+    int nfind_matches;
+    int find_capacity;
+    bool find_truncated;
     char edit_url[BROWSER_URL_MAX];
     int edit_cursor;
     int osk_row;

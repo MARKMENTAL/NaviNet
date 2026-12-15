@@ -293,6 +293,50 @@ static void test_render_equivalence(void)
     assert(n >= 1);
     check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
 
+    /* FI1 find: open, type via OSK, execute, cycle matches, close. */
+    send_key(&b, NK_X, true, 4.6);
+    release_key(&b, NK_X, 4.61);
+    assert(b.find_active && b.find_editing && b.editing);
+    n = render_incremental(&b, &inc, rects);
+    assert(n >= 1);
+    check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
+
+    send_key(&b, NK_DOWN, true, 4.62);
+    release_key(&b, NK_DOWN, 4.621);
+    send_key(&b, NK_RIGHT, true, 4.63);
+    release_key(&b, NK_RIGHT, 4.631);
+    send_key(&b, NK_RIGHT, true, 4.64);
+    release_key(&b, NK_RIGHT, 4.641);
+    send_key(&b, NK_A, true, 4.65);
+    release_key(&b, NK_A, 4.651);
+    assert(strcmp(b.edit_url, "e") == 0);
+    n = render_incremental(&b, &inc, rects);
+    assert(n >= 1);
+    check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
+
+    send_key(&b, NK_START, true, 4.7);
+    release_key(&b, NK_START, 4.701);
+    assert(!b.editing && !b.find_editing);
+    assert(b.find_active && b.nfind_matches > 0);
+    n = render_incremental(&b, &inc, rects);
+    assert(n >= 1);
+    check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
+
+    int old_current = b.find_current;
+    send_key(&b, NK_START, true, 4.8);
+    release_key(&b, NK_START, 4.801);
+    assert(b.find_current != old_current);
+    n = render_incremental(&b, &inc, rects);
+    assert(n >= 1);
+    check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
+
+    send_key(&b, NK_B, true, 4.9);
+    release_key(&b, NK_B, 4.901);
+    assert(!b.find_active && !b.find_editing && b.nfind_matches == 0);
+    n = render_incremental(&b, &inc, rects);
+    assert(n >= 1);
+    check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
+
     struct form *form = doc->forms[0];
     struct form_control *cb = form->controls[0];
     struct form_control *sel = form->controls[1];
