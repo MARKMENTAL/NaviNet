@@ -28,8 +28,9 @@ stb_image decoding, floats/alt fallback, SELECT+X image toggle), 4c (real
 table layout), 4d (interactive forms + GET submission) and 4e (bookmarks +
 generated start page) are done. M5 is in progress: 5a (dirty-rect rendering,
 partial presents, scroll-shifting backbuffer redraws), 5b (measure-only layout
-efficiency) and 5c (trimmed mbedTLS config + stripped release binary) are
-done. See `docs/PLAN.md` for the full architecture, feature scope and roadmap.
+efficiency), 5c (trimmed mbedTLS config + stripped release binary) and 5d
+(text size presets + fit-to-width polish) are done. See `docs/PLAN.md` for the
+full architecture, feature scope and roadmap.
 
 ## Layout
 
@@ -37,7 +38,7 @@ done. See `docs/PLAN.md` for the full architecture, feature scope and roadmap.
 src/main.c             app modes, navigation glue, loading/error flow
 src/platform/          fbdev, evdev, logging
 src/canvas/            clipping canvas, PPM screenshots, VGA canvas_text helper
-src/text/              UTF-8, font metrics/draw, generated Terminus data
+src/text/              UTF-8, font metrics/draw, generated Terminus data, text-size enum
 src/doc/               recursive block_list document tree; owns text/urls/images/forms
 src/layout/            recursive layout, float context, line breaking, OP_TEXT/RECT/HLINE/IMAGE/CONTROL
 src/image/             image model, stb_image decode/probe, fallback/attrs; fetch in loader (4b)
@@ -58,7 +59,7 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 14 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, input, 180° blit)
+make test-host         # native tests: 15 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, textsize, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1
 make fetch-mbedtls     # re-vendor third_party/mbedtls from pinned mbedTLS 3.6.2
@@ -146,8 +147,9 @@ dynamically; vendor everything else statically.
   1.5 MB download cap, 1.5 MP per image, max 20 fetches, 8 MB decoded budget;
   failures mark `failed` and layout renders the fallback text instead of
   `OP_IMAGE`. Decoded pixels are 0xAARRGGBB via stb_image (`src/image/image_stb.c`).
-  `src/ui/settings.*` stores `images=0/1` in `<NAVINET_DATA_DIR or data>/settings.txt`;
-  browser_init reads it, SELECT+X toggles and requests a reload.
+  `src/ui/settings.*` stores `images=0/1` and `text_size=0/1/2` in
+  `<NAVINET_DATA_DIR or data>/settings.txt`; browser_init reads them, SELECT+X
+  toggles images and requests a reload, L2/R2 changes page text size.
 - 4c tables: parser builds `BLOCK_TABLE` blocks with `struct table` (rows,
   cells, caption block list, border/cellpadding/cellspacing/width/align/bgcolor);
   cells hold a `block_list` (nested content, nested tables). Cell defaults:
@@ -231,7 +233,7 @@ dynamically; vendor everything else statically.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body
   cap.
 - Gumbo uses its default build; mbedTLS uses the NaviNet user config above.
-  `build/arm/navinet` is ~3.7 MB unstripped with debug info (~736 KB text);
-  `app/navinet` is stripped to ~723 KB. Peak RAM remains dominated by image
+  `build/arm/navinet` is ~3.7 MB unstripped with debug info (~750 KB text);
+  `app/navinet` is stripped to ~739 KB. Peak RAM remains dominated by image
   decoded budget (8 MB cap).
 

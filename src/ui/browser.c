@@ -24,6 +24,19 @@
 #define OSK_GAP_X 2
 #define OSK_GAP_Y 4
 
+static const char *text_size_name(enum text_size_mode mode)
+{
+    switch (mode) {
+    case TEXT_SIZE_COMPACT:
+        return "Compact";
+    case TEXT_SIZE_LARGE:
+        return "Large";
+    case TEXT_SIZE_NORMAL:
+    default:
+        return "Normal";
+    }
+}
+
 static void damage_osk_key(struct browser *b, int row, int col);
 
 static void damage_add(struct browser *b, int x, int y, int w, int h)
@@ -554,7 +567,7 @@ static void browser_relayout(struct browser *b)
     if (content_w < 1) {
         content_w = 1;
     }
-    layout_document(b->doc, b->content_x, 0, content_w, &b->layout);
+    layout_document_sized(b->doc, b->content_x, 0, content_w, b->text_size, &b->layout);
     b->max_scroll = b->layout.height - b->viewport_h;
     if (b->max_scroll < 0) {
         b->max_scroll = 0;
@@ -583,6 +596,7 @@ void browser_init(struct browser *b, struct document *doc, int screen_w, int scr
     b->pointer_x = b->viewport_w / 2;
     b->pointer_y = b->viewport_h / 2;
     b->images_enabled = settings_images_enabled();
+    b->text_size = settings_text_size();
     clamp_pointer(b);
     browser_relayout(b);
     if (doc != NULL && doc->url != NULL && doc->url[0] != '\0') {
@@ -1193,9 +1207,25 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         }
         break;
     case NK_L2:
-    case NK_R2:
-        set_status(b, now, "Text size setting comes later");
+    case NK_R2: {
+        enum text_size_mode next = b->text_size;
+        if (ev->key == NK_L2) {
+            if (next > TEXT_SIZE_COMPACT) {
+                next = (enum text_size_mode)(next - 1);
+            }
+        } else {
+            if (next < TEXT_SIZE_LARGE) {
+                next = (enum text_size_mode)(next + 1);
+            }
+        }
+        if (next != b->text_size) {
+            b->text_size = next;
+            settings_set_text_size(next);
+            browser_relayout(b);
+        }
+        set_status(b, now, "Text size: %s", text_size_name(b->text_size));
         break;
+    }
     default:
         break;
     }
@@ -1420,6 +1450,7 @@ static void draw_form_control(struct browser *b, struct canvas *c,
     if (ctrl == NULL) {
         return;
     }
+    const struct font *ui_font = layout_fonts_for(b->text_size)->small;
     bool disabled = ctrl->disabled;
     bool editing = b->editing && b->edit_control == ctrl;
     int x = op->x;
@@ -1458,10 +1489,10 @@ static void draw_form_control(struct browser *b, struct canvas *c,
     struct canvas_clip saved;
     canvas_get_clip(c, &saved);
     uint32_t fg = disabled ? 0x008e98a1 : THEME_TEXT;
-    int font_h = (&font_small)->line_height;
-    int baseline = y + (h - font_h) / 2 + (&font_small)->ascent;
-    if (baseline < y + (&font_small)->ascent) {
-        baseline = y + (&font_small)->ascent;
+    int font_h = (ui_font)->line_height;
+    int baseline = y + (h - font_h) / 2 + (ui_font)->ascent;
+    if (baseline < y + (ui_font)->ascent) {
+        baseline = y + (ui_font)->ascent;
     }
 
     if (ctrl->kind == FC_SUBMIT || ctrl->kind == FC_RESET ||
@@ -1473,12 +1504,12 @@ static void draw_form_control(struct browser *b, struct canvas *c,
         int clip_h = h - 2 > 0 ? h - 2 : 1;
         canvas_intersect_clip(c, x + 2, y + 1, clip_w, clip_h);
         const char *label = form_control_label(ctrl);
-        int tw = font_text_width(&font_small, label, -1);
+        int tw = font_text_width(ui_font, label, -1);
         int tx = x + (w - tw) / 2;
         if (tx < x + 3) {
             tx = x + 3;
         }
-        font_draw_text(c, &font_small, tx, baseline, label, -1, fg);
+        font_draw_text(c, ui_font, tx, baseline, label, -1, fg);
         canvas_restore_clip(c, &saved);
         return;
     }
@@ -1494,9 +1525,9 @@ static void draw_form_control(struct browser *b, struct canvas *c,
         while (*p != '\0' && ty < y + h - 2) {
             const char *e = strchr(p, '\n');
             int len = e != NULL ? (int)(e - p) : (int)strlen(p);
-            font_draw_text(c, &font_small, x + 4, ty + (&font_small)->ascent, p,
+            font_draw_text(c, ui_font, x + 4, ty + (ui_font)->ascent, p,
                            len, fg);
-            ty += (&font_small)->line_height;
+            ty += (ui_font)->line_height;
             if (e == NULL) {
                 break;
             }
@@ -1504,8 +1535,8 @@ static void draw_form_control(struct browser *b, struct canvas *c,
         }
     } else if (ctrl->kind == FC_SELECT) {
         const char *text = form_control_selected_text(ctrl);
-        font_draw_text(c, &font_small, x + 4, baseline, text, -1, fg);
-        font_draw_text(c, &font_small, x + w - 11, baseline, "v", 1,
+        font_draw_text(c, ui_font, x + 4, baseline, text, -1, fg);
+        font_draw_text(c, ui_font, x + w - 11, baseline, "v", 1,
                        disabled ? 0x008e98a1 : THEME_MUTED);
     } else {
         const char *text = ctrl->value != NULL ? ctrl->value : "";
@@ -1520,7 +1551,7 @@ static void draw_form_control(struct browser *b, struct canvas *c,
             text = mask;
         }
         if (text[0] != '\0') {
-            font_draw_text(c, &font_small, x + 4, baseline, text, -1, fg);
+            font_draw_text(c, ui_font, x + 4, baseline, text, -1, fg);
         }
     }
     canvas_restore_clip(c, &saved);

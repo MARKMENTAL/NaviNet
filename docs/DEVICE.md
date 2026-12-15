@@ -136,7 +136,12 @@ statically linked; only libc/libm/libpthread should be dynamic.
   packaged stripped `app/navinet` is ~723 KB while
   `build/arm/navinet` stays ~3.7 MB unstripped for debugging; ARM text dropped
   from ~983 KB to ~736 KB.
-- Shipped binary is ~723 KB stripped (under the 2 MB budget); unstripped
-  `build/arm/navinet` is ~3.7 MB with debug sections. Static mbedTLS 3.6.2
-  (NaviNet client config), Gumbo 0.10.1, stb_image v2.34, `--gc-sections`.
+- M5d device test: the generated start page rendered on device in Compact,
+  Normal and Large text sizes by seeding `settings.txt`; host tests cover
+  L2/R2 cycling/clamping, settings persistence preserving both keys, and
+  fit-to-width bounds for images/tables/form controls in all presets.
+- Shipped binary is ~739 KB stripped after M5d (under the 2 MB budget);
+  unstripped `build/arm/navinet` is ~3.7 MB with debug sections (~750 KB text).
+  Static mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,
+  `--gc-sections`.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).

@@ -3,11 +3,23 @@
 
 #include "doc/document.h"
 #include "text/font.h"
+#include "text/text_size.h"
 
 #include <stdint.h>
 
 struct image;
 struct form_control;
+
+struct layout_fonts {
+    const struct font *small;
+    const struct font *small_bold;
+    const struct font *body;
+    const struct font *body_bold;
+    const struct font *heading;
+    const struct font *heading_bold;
+};
+
+const struct layout_fonts *layout_fonts_for(enum text_size_mode mode);
 
 enum op_type {
     OP_TEXT = 0,
@@ -45,8 +57,11 @@ struct layout {
 void layout_init(struct layout *layout);
 void layout_free(struct layout *layout);
 
-/* Lays out a document at (x, y) with the given content width. Returns 0 on
- * success; layout->height is the full document height. */
+/* Lays out a document at (x, y) with the given content width and text size.
+ * Returns 0 on success; layout->height is the full document height. */
+int layout_document_sized(const struct document *doc, int x, int y, int width,
+                          enum text_size_mode size, struct layout *out);
+/* Convenience wrapper using TEXT_SIZE_NORMAL. */
 int layout_document(const struct document *doc, int x, int y, int width,
                     struct layout *out);
 

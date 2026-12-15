@@ -17,6 +17,46 @@
 #define TEXT_LEADING 3
 #define MAX_TABLE_COLS 64
 
+static const struct layout_fonts fonts_compact = {
+    &font_small,
+    &font_small_bold,
+    &font_small,
+    &font_small_bold,
+    &font_body,
+    &font_body_bold,
+};
+
+static const struct layout_fonts fonts_normal = {
+    &font_small,
+    &font_small_bold,
+    &font_body,
+    &font_body_bold,
+    &font_heading,
+    &font_heading_bold,
+};
+
+static const struct layout_fonts fonts_large = {
+    &font_body,
+    &font_body_bold,
+    &font_heading,
+    &font_heading_bold,
+    &font_heading,
+    &font_heading_bold,
+};
+
+const struct layout_fonts *layout_fonts_for(enum text_size_mode mode)
+{
+    switch (mode) {
+    case TEXT_SIZE_COMPACT:
+        return &fonts_compact;
+    case TEXT_SIZE_LARGE:
+        return &fonts_large;
+    case TEXT_SIZE_NORMAL:
+    default:
+        return &fonts_normal;
+    }
+}
+
 enum align {
     ALIGN_LEFT = 0,
     ALIGN_CENTER,
@@ -30,6 +70,7 @@ enum float_side {
 };
 
 struct block_style {
+    const struct layout_fonts *fonts;
     const struct font *font;
     uint32_t color;
     int leading;
@@ -70,6 +111,7 @@ struct layout_float {
 
 struct layout_ctx {
     const struct document *doc;
+    const struct layout_fonts *fonts;
     struct layout *out;
     struct layout_float floats[LAYOUT_MAX_FLOATS];
     int align_override;
@@ -94,9 +136,10 @@ static void layout_table(struct layout_ctx *ctx, const struct table *table, int 
 static int measure_block_list_height(const struct layout_ctx *ctx,
                                      const struct block_list *list, int width);
 static void measure_block_list_minmax(const struct block_list *list, int *min_w,
-                                      int *max_w, int depth);
+                                      int *max_w, const struct layout_fonts *fonts,
+                                      int depth);
 static void measure_table_minmax(const struct table *table, int *min_w, int *max_w,
-                                 int depth);
+                                 const struct layout_fonts *fonts, int depth);
 
 struct line_region {
     int x;
@@ -350,36 +393,38 @@ static void flush_line(struct layout *out, struct line *ln, const struct font *b
     line_reset(ln, base);
 }
 
-static void block_style_for(enum block_kind kind, struct block_style *bs)
+static void block_style_for(enum block_kind kind, const struct layout_fonts *fonts,
+                            struct block_style *bs)
 {
     memset(bs, 0, sizeof(*bs));
-    bs->font = &font_body;
+    bs->fonts = fonts;
+    bs->font = fonts->body;
     bs->color = THEME_TEXT;
     bs->leading = TEXT_LEADING;
     bs->align = ALIGN_LEFT;
 
     switch (kind) {
     case BLOCK_H1:
-        bs->font = &font_heading_bold;
+        bs->font = fonts->heading_bold;
         bs->leading = 6;
         bs->margin_top = 10;
         bs->margin_bottom = 8;
         break;
     case BLOCK_H2:
-        bs->font = &font_body_bold;
+        bs->font = fonts->body_bold;
         bs->color = THEME_ACCENT;
         bs->leading = 4;
         bs->margin_top = 16;
         bs->margin_bottom = 6;
         break;
     case BLOCK_H3:
-        bs->font = &font_body_bold;
+        bs->font = fonts->body_bold;
         bs->leading = 4;
         bs->margin_top = 12;
         bs->margin_bottom = 4;
         break;
     case BLOCK_PRE:
-        bs->font = &font_small;
+        bs->font = fonts->small;
         bs->leading = 2;
         bs->margin_top = 10;
         bs->margin_bottom = 10;
@@ -420,16 +465,16 @@ static const struct font *run_font(const struct block_style *bs, enum block_kind
                                    enum text_style style)
 {
     if (kind == BLOCK_H1) {
-        return &font_heading_bold;
+        return bs->fonts->heading_bold;
     }
     if (kind == BLOCK_H2 || kind == BLOCK_H3) {
-        return style == STYLE_SMALL ? &font_small : &font_body_bold;
+        return style == STYLE_SMALL ? bs->fonts->small : bs->fonts->body_bold;
     }
     switch (style) {
     case STYLE_BOLD:
-        return bs->font == &font_small ? &font_small_bold : &font_body_bold;
+        return bs->font == bs->fonts->small ? bs->fonts->small_bold : bs->fonts->body_bold;
     case STYLE_SMALL:
-        return &font_small;
+        return bs->fonts->small;
     case STYLE_CODE:
         return bs->font;
     default:
@@ -566,10 +611,12 @@ static const char *control_label(const struct form_control *control)
 }
 
 static void control_display_size(const struct form_control *control, int max_width,
-                                 int *out_w, int *out_h)
+                                 const struct layout_fonts *fonts, int *out_w,
+                                 int *out_h)
 {
-    const int cw = (&font_body)->cell_width;
-    const int lh = (&font_body)->line_height;
+    const struct font *metric_font = fonts->body;
+    const int cw = metric_font->cell_width;
+    const int lh = metric_font->line_height;
     int w = 80;
     int h = lh + 4;
     switch (control->kind) {
@@ -593,7 +640,7 @@ static void control_display_size(const struct form_control *control, int max_wid
     case FC_SELECT: {
         int best = 0;
         for (int i = 0; i < control->noptions; i++) {
-            int tw = font_text_width(&font_body, control->options[i].text, -1);
+            int tw = font_text_width(metric_font, control->options[i].text, -1);
             if (tw > best) {
                 best = tw;
             }
@@ -608,7 +655,7 @@ static void control_display_size(const struct form_control *control, int max_wid
     case FC_RESET:
     case FC_BUTTON:
     case FC_IMAGE:
-        w = font_text_width(&font_body, control_label(control), -1) + 16;
+        w = font_text_width(metric_font, control_label(control), -1) + 16;
         if (w < 40) {
             w = 40;
         }
@@ -820,7 +867,7 @@ static void layout_inline(struct layout_ctx *ctx, const struct block *block,
         if (run->control != NULL) {
             int cw;
             int ch;
-            control_display_size(run->control, max_width, &cw, &ch);
+            control_display_size(run->control, max_width, ctx->fonts, &cw, &ch);
             if (cw <= 0 || ch <= 0) {
                 continue;
             }
@@ -976,7 +1023,7 @@ static void measure_text_minmax(const char *text, const struct font *font, bool 
 }
 
 static void measure_table_minmax(const struct table *table, int *min_w, int *max_w,
-                                 int depth)
+                                 const struct layout_fonts *fonts, int depth)
 {
     *min_w = 0;
     *max_w = 0;
@@ -1001,7 +1048,7 @@ static void measure_table_minmax(const struct table *table, int *min_w, int *max
             const struct table_cell *cell = &row->cells[c];
             int cmin = 0;
             int cmax = 0;
-            measure_block_list_minmax(&cell->blocks, &cmin, &cmax, depth + 1);
+            measure_block_list_minmax(&cell->blocks, &cmin, &cmax, fonts, depth + 1);
             cmin += 2 * pad;
             cmax += 2 * pad;
             if (cell->width > 0) {
@@ -1027,7 +1074,7 @@ static void measure_table_minmax(const struct table *table, int *min_w, int *max
     if (table->caption.nblocks > 0) {
         int capmin = 0;
         int capmax = 0;
-        measure_block_list_minmax(&table->caption, &capmin, &capmax, depth + 1);
+        measure_block_list_minmax(&table->caption, &capmin, &capmax, fonts, depth + 1);
         if (capmin > tbl_min) {
             tbl_min = capmin;
         }
@@ -1049,7 +1096,8 @@ static void measure_table_minmax(const struct table *table, int *min_w, int *max
 }
 
 static void measure_block_list_minmax(const struct block_list *list, int *min_w,
-                                      int *max_w, int depth)
+                                      int *max_w, const struct layout_fonts *fonts,
+                                      int depth)
 {
     *min_w = 0;
     *max_w = 0;
@@ -1062,13 +1110,13 @@ static void measure_block_list_minmax(const struct block_list *list, int *min_w,
             continue;
         }
         struct block_style bs;
-        block_style_for(block->kind, &bs);
+        block_style_for(block->kind, fonts, &bs);
         int bmin = 0;
         int bmax = 0;
         if (block->kind == BLOCK_TABLE && block->table != NULL) {
-            measure_table_minmax(block->table, &bmin, &bmax, depth + 1);
+            measure_table_minmax(block->table, &bmin, &bmax, fonts, depth + 1);
         } else if (block->kind == BLOCK_CONTAINER) {
-            measure_block_list_minmax(&block->children, &bmin, &bmax, depth + 1);
+            measure_block_list_minmax(&block->children, &bmin, &bmax, fonts, depth + 1);
             bmin += bs.indent;
             bmax += bs.indent;
         } else {
@@ -1102,7 +1150,7 @@ static void measure_block_list_minmax(const struct block_list *list, int *min_w,
                 } else if (run->control != NULL) {
                     int cw = 0;
                     int ch = 0;
-                    control_display_size(run->control, 0, &cw, &ch);
+                    control_display_size(run->control, 0, fonts, &cw, &ch);
                     if (cw > bmin) {
                         bmin = cw;
                     }
@@ -1267,6 +1315,7 @@ static int measure_block_list_height(const struct layout_ctx *ctx,
     struct layout_ctx mctx;
     memset(&mctx, 0, sizeof(mctx));
     mctx.doc = ctx->doc;
+    mctx.fonts = ctx->fonts;
     mctx.out = NULL;
     mctx.align_override = ctx->align_override;
     mctx.table_depth = ctx->table_depth;
@@ -1398,7 +1447,7 @@ static void layout_table(struct layout_ctx *ctx, const struct table *table, int 
             }
             int cmin = 0;
             int cmax = 0;
-            measure_block_list_minmax(&ref->cell->blocks, &cmin, &cmax, 0);
+            measure_block_list_minmax(&ref->cell->blocks, &cmin, &cmax, ctx->fonts, 0);
             int extra = 0;
             if (ref->cell->width > 0) {
                 extra = ref->cell->width;
@@ -1674,7 +1723,7 @@ static int layout_block_list(struct layout_ctx *ctx, const struct block_list *li
     for (int i = 0; i < list->nblocks; i++) {
         const struct block *block = &list->blocks[i];
         struct block_style bs;
-        block_style_for(block->kind, &bs);
+        block_style_for(block->kind, ctx->fonts, &bs);
         if (ctx->align_override == HALIGN_CENTER) {
             bs.align = ALIGN_CENTER;
         } else if (ctx->align_override == HALIGN_RIGHT) {
@@ -1708,7 +1757,7 @@ static int layout_block_list(struct layout_ctx *ctx, const struct block_list *li
                 content_w = 1;
             }
             if (block->kind == BLOCK_LIST) {
-                int baseline = line_top + (&font_body)->ascent;
+                int baseline = line_top + ctx->fonts->body->ascent;
                 layout_rect(ctx->out, x + 5, baseline - 5, 4, 4, THEME_ACCENT);
             }
             layout_inline(ctx, block, &bs, content_x, content_w, &line_top);
@@ -1719,8 +1768,8 @@ static int layout_block_list(struct layout_ctx *ctx, const struct block_list *li
     return line_top;
 }
 
-int layout_document(const struct document *doc, int x, int y, int width,
-                    struct layout *out)
+int layout_document_sized(const struct document *doc, int x, int y, int width,
+                          enum text_size_mode size, struct layout *out)
 {
     if (out == NULL) {
         return -1;
@@ -1736,6 +1785,7 @@ int layout_document(const struct document *doc, int x, int y, int width,
     struct layout_ctx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.doc = doc;
+    ctx.fonts = layout_fonts_for(size);
     ctx.out = out;
 
     int bottom = layout_block_list(&ctx, &doc->body, x, y + PAGE_PAD_TOP, width);
@@ -1745,6 +1795,12 @@ int layout_document(const struct document *doc, int x, int y, int width,
     }
     out->height = bottom + PAGE_PAD_BOTTOM;
     return 0;
+}
+
+int layout_document(const struct document *doc, int x, int y, int width,
+                    struct layout *out)
+{
+    return layout_document_sized(doc, x, y, width, TEXT_SIZE_NORMAL, out);
 }
 
 void layout_init(struct layout *layout)

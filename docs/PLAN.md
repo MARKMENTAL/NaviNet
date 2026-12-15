@@ -86,7 +86,7 @@ cookies, HTTP/2, authentication, downloads, media, tabs, SVG.
 | 2 | done | URL/HTTP/TLS (mbedTLS 3.6.2 + CA bundle), error/loading pages, OSK, HTML-to-text view |
 | 3 | done | Gumbo HTML5 parser, block/run style resolution (colors, links, headings/lists/pre/hr), pointer hit-testing, history |
 | 4 | done | Images with floats/alt, tables with spans, forms + GET submission, bookmarks, start page — 4a foundation + 4b images + 4c tables + 4d forms + 4e bookmarks/start page |
-| 5 | in progress | Performance/memory tuning, smaller TLS build, text sizes, fit-to-width, packaging, device soak — 5a dirty-rect rendering/scroll shift + 5b measure-only layout + 5c trimmed mbedTLS/stripped binary done |
+| 5 | in progress | Performance/memory tuning, smaller TLS build, text sizes, fit-to-width, packaging, device soak — 5a dirty-rect rendering/scroll shift + 5b measure-only layout + 5c trimmed mbedTLS/stripped binary + 5d text sizes/fit-to-width done |
 | 6 | optional | Minimal CSS subset, gzip, cookies, POST, meta-refresh, downloads |
 
 ## Planned controls
@@ -138,4 +138,6 @@ malformed HTML. Start-page/bookmark tests use a temporary `NAVINET_DATA_DIR`.
 scroll, hover, OSK and form interactions and compares the canvas to a full
 redraw; a partial `fb_present_rect` test checks rotated/unrotated regions.
 `tests/test_table.c` includes a large nested/spanned table stress case to
-exercise the measure-only height pass.
+exercise the measure-only height pass. `tests/test_textsize.c` covers
+settings persistence, Compact/Normal/Large font presets, L2/R2 behavior and
+fit-to-width bounds across presets.

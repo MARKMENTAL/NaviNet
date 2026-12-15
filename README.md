@@ -38,9 +38,10 @@ FrogFind GET search and lists saved bookmarks and quick links.
 
 **M5 is in progress:** 5a (dirty-rect rendering, partial framebuffer presents
 and scroll-shifting backbuffer redraws), 5b (measure-only table height
-passing / layout efficiency) and 5c (trimmed client-only mbedTLS config +
-stripped release binary) are done. Remaining M5 work covers text sizes and
-fit-to-width polish, packaging and device soak.
+passing / layout efficiency), 5c (trimmed client-only mbedTLS config +
+stripped release binary) and 5d (Compact/Normal/Large text sizes and
+fit-to-width checks) are done. Remaining M5 work is packaging and device soak
+(5e).
 
 What works:
 
@@ -71,7 +72,7 @@ What works:
   (`src/net/mbedtls_navinet_config.h`), bundled Mozilla CA root store
   (`app/res/cacert.pem`, 113 roots, loaded manually from PEM), SNI, hostname
   verification, TLS 1.2 and TLS 1.3. Unused DTLS/server/PKCS/legacy-cipher/
-  write modules are disabled; the packaged binary is stripped to ~723 KB
+  write modules are disabled; the packaged binary is stripped to ~739 KB
   (from ~3.7 MB unstripped). `--insecure` exists for debugging only.
 - **Text & encoding:** Terminus bitmap fonts (8×16, 12×24, 16×32; regular and
   bold), UTF-8 with Latin-1/Windows-1252 fallback, entity decoding via Gumbo.
@@ -88,6 +89,12 @@ What works:
   content is a full block list (paragraphs, lists, pre, images, nested
   tables). Column widths use min/max content measurement; rows account for
   rowspans; cells without colour inherit the table background.
+- **Text size:** **L2/R2** cycles page content between Compact (8×16 faces),
+  Normal (12×24 body, 16×32 H1) and Large (16×32 body, 12×24 captions), using
+  the existing Terminus faces without pixel scaling. The selected preset is
+  persisted as `text_size=0/1/2` in `data/settings.txt` alongside `images=`,
+  triggers immediate relayout, and scales form-control sizing; images, tables
+  and controls remain clamped to the content width in all presets.
 - **Forms:** text, password, hidden, checkbox, radio, select, textarea,
   submit, reset, button and image controls. Hovering a control highlights it
   and explains the action in the status bar; **A** edits text fields via the
@@ -115,8 +122,7 @@ What works:
   a stress test; a 300-row / 48 KB nested table renders on device at ~6.0 MB
   `VmHWM`.
 
-Still to come in M5: text sizes and fit-to-width polish, packaging and
-device soak.
+Still to come in M5: packaging polish and device soak (M5e).
 
 Known limits: no JavaScript or author CSS; table `border` thickness is drawn
 as a 1 px grid, table/cell `nowrap` and row-level align attributes are not
@@ -198,7 +204,7 @@ Useful runtime options (`navinet --help`): `--url URL` / `NAVINET_URL`,
 | START | Reload current URL |
 | MENU | Start page (`navinet://start`) |
 | SELECT + MENU | Quit |
-| L2 / R2 | Text size placeholder |
+| L2 / R2 | Decrease / increase page text size (Compact / Normal / Large) |
 
 Moving the pointer near the top/bottom of the viewport auto-scrolls.
 
@@ -256,13 +262,14 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
   SELECT=rightctrl, START=enter, MENU=esc). `keymon` keeps working.
 - Apps live in `/mnt/SDCARD/App/<name>/`; NaviNet ships `res/cacert.pem` and
   `licenses/` inside its folder.
-- Device measurements (M5c): example.com / news.ycombinator.com negotiate
+- Device measurements (M5d): example.com / news.ycombinator.com negotiate
   TLS 1.3; a local OpenSSL TLS 1.2 server connects via `--insecure` on host and
-  device; FrogFind HTTP search works. CA bundle parsing and hostname
-  verification remain enabled. ARM text size is ~736 KB (down from ~983 KB);
-  the packaged stripped `app/navinet` is ~723 KB (under the 2 MB budget) while
-  `build/arm/navinet` stays unstripped (~3.7 MB) for debugging. Hacker News
-  idle RSS remains ~4.1 MB with ~0 CPU when idle.
+  device; FrogFind HTTP search works. The generated start page renders on
+  device in Compact, Normal and Large presets (seeded via `settings.txt`);
+  host tests verify fit-to-width behavior for forms, images and tables in all
+  presets. The packaged stripped `app/navinet` is ~739 KB (under the 2 MB
+  budget) while `build/arm/navinet` stays unstripped (~3.7 MB) for debugging.
+  Hacker News idle RSS remains ~4.1 MB with ~0 CPU when idle.
 
 ## Third-party
 
