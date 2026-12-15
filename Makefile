@@ -4,31 +4,36 @@
 # `make host` builds with the host compiler for fast syntax checks and for
 # running the framebuffer test against a regular file instead of /dev/fb0.
 
-VERSION       := 0.1.0-m1
+VERSION       := 0.1.0-m2
 ROOT          := $(CURDIR)
 TOOLCHAIN     ?= $(ROOT)/.toolchain/miyoomini-toolchain
 CROSS         ?= $(TOOLCHAIN)/usr/bin/arm-linux-gnueabihf-
 ARM_CC        := $(CROSS)gcc
 HOST_CC       ?= cc
+MBEDTLS_DIR   ?= $(ROOT)/third_party/mbedtls
 
 COMMON_CFLAGS := -std=c11 -O2 -g \
                  -Wall -Wextra -Wshadow -Wpointer-arith -Wstrict-prototypes \
                  -Wmissing-prototypes -Wno-unused-parameter \
-                 -Isrc -D_GNU_SOURCE \
+                 -Isrc -I$(MBEDTLS_DIR)/include -D_GNU_SOURCE \
                  -DNAVINET_VERSION=\"$(VERSION)\"
 ARM_CFLAGS    := -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard
 HOST_CFLAGS   :=
 
 SRC           := $(sort $(wildcard src/*.c src/platform/*.c src/canvas/*.c \
-                   src/text/*.c src/doc/*.c src/layout/*.c src/ui/*.c))
+                   src/text/*.c src/doc/*.c src/layout/*.c src/ui/*.c \
+                   src/net/*.c src/html/*.c))
 ARM_OBJ       := $(patsubst src/%.c,build/arm/obj/%.o,$(SRC))
 HOST_OBJ      := $(patsubst src/%.c,build/host/obj/%.o,$(SRC))
+MBEDTLS_SRC   := $(sort $(wildcard $(MBEDTLS_DIR)/library/*.c))
+ARM_MBEDTLS_OBJ := $(patsubst $(MBEDTLS_DIR)/library/%.c,build/arm/obj/mbedtls/%.o,$(MBEDTLS_SRC))
+HOST_MBEDTLS_OBJ := $(patsubst $(MBEDTLS_DIR)/library/%.c,build/host/obj/mbedtls/%.o,$(MBEDTLS_SRC))
 
 ARM_LDFLAGS   := -Wl,--gc-sections
-LDLIBS        :=
+LDLIBS        := -lm
 
 .PHONY: all arm host clean package deploy run shot dist icon fetch-toolchain \
-        host-smoke test-host print-toolchain
+        fetch-mbedtls host-smoke test-host print-toolchain
 
 all: arm
 
@@ -40,7 +45,12 @@ build/arm/obj/%.o: src/%.c
 	@mkdir -p $(dir $@)
 	$(ARM_CC) $(COMMON_CFLAGS) $(ARM_CFLAGS) -ffunction-sections -fdata-sections -c $< -o $@
 
-build/arm/navinet: $(ARM_OBJ)
+build/arm/obj/mbedtls/%.o: $(MBEDTLS_DIR)/library/%.c
+	@mkdir -p $(dir $@)
+	$(ARM_CC) -O2 -g $(ARM_CFLAGS) -I$(MBEDTLS_DIR)/include \
+		-ffunction-sections -fdata-sections -c $< -o $@
+
+build/arm/navinet: $(ARM_OBJ) $(ARM_MBEDTLS_OBJ)
 	@mkdir -p $(dir $@)
 	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $^ -o $@ $(LDLIBS)
 
@@ -48,17 +58,22 @@ build/host/obj/%.o: src/%.c
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(COMMON_CFLAGS) $(HOST_CFLAGS) -c $< -o $@
 
-build/host/navinet: $(HOST_OBJ)
+build/host/obj/mbedtls/%.o: $(MBEDTLS_DIR)/library/%.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -O2 -g -I$(MBEDTLS_DIR)/include -c $< -o $@
+
+build/host/navinet: $(HOST_OBJ) $(HOST_MBEDTLS_OBJ)
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@ $(LDLIBS)
 
 HOST_LIB_OBJ := $(filter-out build/host/obj/main.o,$(HOST_OBJ))
 HOST_TESTS   := build/host/test_text build/host/test_layout \
-                build/host/test_browser build/host/test_input
+                build/host/test_browser build/host/test_input \
+                build/host/test_url build/host/test_charset build/host/test_html
 
-build/host/test_%: tests/test_%.c $(HOST_LIB_OBJ)
+build/host/test_%: tests/test_%.c $(HOST_LIB_OBJ) $(HOST_MBEDTLS_OBJ)
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(COMMON_CFLAGS) $< $(HOST_LIB_OBJ) -o $@
+	$(HOST_CC) $(COMMON_CFLAGS) $< $(HOST_LIB_OBJ) $(HOST_MBEDTLS_OBJ) -o $@ $(LDLIBS)
 
 test-host: build/host/navinet $(HOST_TESTS)
 	./scripts/test-host.sh
@@ -89,7 +104,7 @@ dist: package icon
 	@rm -rf dist/NaviNet
 	@mkdir -p dist/NaviNet
 	@cp app/config.json app/launch.sh app/icon.png app/navinet dist/NaviNet/
-	@cp -r app/licenses dist/NaviNet/
+	@cp -r app/licenses app/res dist/NaviNet/
 	@mkdir -p dist/NaviNet/data
 	@cd dist && zip -q -r NaviNet.zip NaviNet
 	@echo "dist/NaviNet.zip"
@@ -102,6 +117,9 @@ fetch-toolchain:
 
 fonts:
 	./scripts/fetch-fonts.sh
+
+fetch-mbedtls:
+	./scripts/fetch-mbedtls.sh
 
 print-toolchain:
 	@echo "$(ARM_CC)"

@@ -1,5 +1,8 @@
 #include "canvas/canvas.h"
 #include "canvas/ppm.h"
+#include "net/http.h"
+#include "net/loader.h"
+#include "net/url.h"
 #include "platform/fb.h"
 #include "platform/input.h"
 #include "platform/log.h"
@@ -35,6 +38,10 @@ struct app {
     int frames;
     double fps_started;
     int initial_scroll;
+    const char *start_url;
+    bool insecure;
+    int timeout_ms;
+    struct net_ctx *net;
 };
 
 static double now_seconds(void)
@@ -68,6 +75,8 @@ static void usage(const char *argv0)
     printf("  --shot PATH      screenshot path (default data/shot.ppm, env NAVINET_SHOT)\n");
     printf("  --autoshot       render one frame, save it, and exit\n");
     printf("  --scroll N       initial scroll offset in pixels (env NAVINET_SCROLL)\n");
+    printf("  --url URL        load URL at startup (env NAVINET_URL)\n");
+    printf("  --insecure       skip TLS certificate verification (debug only)\n");
     printf("  --test-pattern   show the M0 diagnostic screen instead of the demo page\n");
     printf("  --no-rotate      do not rotate the blit by 180 degrees\n");
     printf("  --version        print version and exit\n");
@@ -171,6 +180,72 @@ static void run_test_pattern(struct app *app)
     }
 }
 
+static const char *find_ca_bundle(void)
+{
+    const char *env = getenv("NAVINET_CA_BUNDLE");
+    if (env != NULL && env[0] != '\0') {
+        return env;
+    }
+    if (access("res/cacert.pem", R_OK) == 0) {
+        return "res/cacert.pem";
+    }
+    if (access("app/res/cacert.pem", R_OK) == 0) {
+        return "app/res/cacert.pem";
+    }
+    return NULL;
+}
+
+static void load_url_into_browser(struct app *app, struct browser *b, struct canvas *c,
+                                  const char *input)
+{
+    char err[256];
+    err[0] = '\0';
+    struct url u;
+    if (url_normalize_input(input, &u, err, sizeof(err)) != 0) {
+        browser_load_document(b, error_document(input, err));
+        return;
+    }
+    char absolute[URL_MAX];
+    if (url_to_string(&u, absolute, sizeof(absolute)) != 0) {
+        browser_load_document(b, error_document(input, "URL is too long"));
+        return;
+    }
+    if (strcmp(u.scheme, "navinet") == 0) {
+        if (strcmp(u.host, "start") == 0 || u.host[0] == '\0') {
+            browser_load_document(b, demo_document());
+        } else {
+            browser_load_document(b, error_document(absolute, "Unknown internal page"));
+        }
+        return;
+    }
+    if (!url_is_http(&u)) {
+        char message[200];
+        snprintf(message, sizeof(message), "Unsupported URL scheme: %s", u.scheme);
+        browser_load_document(b, error_document(absolute, message));
+        return;
+    }
+    if (app->net == NULL) {
+        app->net = net_init(find_ca_bundle(), app->timeout_ms, app->insecure);
+    }
+    if (app->net == NULL) {
+        browser_load_document(b, error_document(absolute, "Network is not available"));
+        return;
+    }
+
+    struct document *loading = message_document(absolute, "Loading", "Fetching page...");
+    if (loading != NULL) {
+        browser_load_document(b, loading);
+        browser_render(b, c);
+        fb_present_all(&app->fb);
+    }
+
+    struct document *doc = load_url_document(app->net, absolute, err, sizeof(err));
+    if (doc == NULL) {
+        doc = error_document(absolute, err[0] != '\0' ? err : "Network error");
+    }
+    browser_load_document(b, doc);
+}
+
 static void run_browser(struct app *app)
 {
     struct document *doc = demo_document();
@@ -179,10 +254,18 @@ static void run_browser(struct app *app)
     }
     struct browser browser;
     browser_init(&browser, doc, app->fb.width, app->fb.height);
-    browser_set_scroll(&browser, app->initial_scroll);
 
     struct canvas c;
     canvas_init(&c, app->fb.back, app->fb.width, app->fb.height);
+
+    if (app->start_url != NULL && app->start_url[0] != '\0') {
+        load_url_into_browser(app, &browser, &c, app->start_url);
+    }
+    const char *osk_env = getenv("NAVINET_SHOW_OSK");
+    if (osk_env != NULL && osk_env[0] != '\0' && strcmp(osk_env, "0") != 0) {
+        browser_open_editor(&browser);
+    }
+    browser_set_scroll(&browser, app->initial_scroll);
 
     if (app->autoshot) {
         browser_render(&browser, &c);
@@ -211,6 +294,11 @@ static void run_browser(struct app *app)
             app->have_input = false;
         }
 
+        char pending[BROWSER_URL_MAX];
+        if (browser_take_pending(&browser, pending, sizeof(pending))) {
+            load_url_into_browser(app, &browser, &c, pending);
+        }
+
         now = now_seconds();
         browser_tick(&browser, now);
         if (browser.dirty) {
@@ -236,6 +324,7 @@ int main(int argc, char **argv)
     memset(&app, 0, sizeof(app));
     app.running = true;
     app.shot_path = "data/shot.ppm";
+    app.timeout_ms = 30000;
 
     const char *fb_path = getenv("NAVINET_FB");
     const char *in_path = getenv("NAVINET_INPUT");
@@ -266,6 +355,19 @@ int main(int argc, char **argv)
     if (scroll_env != NULL && scroll_env[0] != '\0') {
         app.initial_scroll = atoi(scroll_env);
     }
+    const char *url_env = getenv("NAVINET_URL");
+    if (url_env != NULL && url_env[0] != '\0') {
+        app.start_url = url_env;
+    }
+    const char *insecure_env = getenv("NAVINET_INSECURE");
+    if (insecure_env != NULL && insecure_env[0] != '\0' &&
+        strcmp(insecure_env, "0") != 0) {
+        app.insecure = true;
+    }
+    const char *tenv = getenv("NAVINET_TIMEOUT_MS");
+    if (tenv != NULL && atoi(tenv) > 0) {
+        app.timeout_ms = atoi(tenv);
+    }
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--version") == 0) {
@@ -284,6 +386,10 @@ int main(int argc, char **argv)
             app.autoshot = true;
         } else if (strcmp(argv[i], "--scroll") == 0 && i + 1 < argc) {
             app.initial_scroll = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--url") == 0 && i + 1 < argc) {
+            app.start_url = argv[++i];
+        } else if (strcmp(argv[i], "--insecure") == 0) {
+            app.insecure = true;
         } else if (strcmp(argv[i], "--test-pattern") == 0) {
             app.test_pattern = true;
         } else if (strcmp(argv[i], "--no-rotate") == 0) {
@@ -319,6 +425,7 @@ int main(int argc, char **argv)
         run_browser(&app);
     }
 
+    net_free(app.net);
     input_close(&app.input);
     fb_close(&app.fb);
     log_info("NaviNet stopped");

@@ -14,7 +14,7 @@ if [ ! -x "$APP/navinet" ]; then
 fi
 
 cd "$APP"
-tar -cf - config.json launch.sh icon.png navinet licenses |
+tar -cf - config.json launch.sh icon.png navinet licenses res |
     sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no "$HOST" \
         "mkdir -p '$REMOTE/data' && tar -C '$REMOTE' -xf - && chmod +x '$REMOTE/launch.sh' '$REMOTE/navinet'"
 echo "deployed to $HOST:$REMOTE"

@@ -37,8 +37,31 @@ void doc_free(struct document *doc)
     for (int i = 0; i < doc->nblocks; i++) {
         free(doc->blocks[i].runs);
     }
+    for (int i = 0; i < doc->nowned; i++) {
+        free(doc->owned[i]);
+    }
+    free(doc->owned);
     free(doc->blocks);
     free(doc);
+}
+
+const char *doc_strdup_len(struct document *doc, const char *text, size_t len)
+{
+    if (doc == NULL || text == NULL) {
+        return NULL;
+    }
+    if (grow((void **)&doc->owned, &doc->owned_capacity, doc->nowned,
+             sizeof(char *)) != 0) {
+        return NULL;
+    }
+    char *copy = malloc(len + 1);
+    if (copy == NULL) {
+        return NULL;
+    }
+    memcpy(copy, text, len);
+    copy[len] = '\0';
+    doc->owned[doc->nowned++] = copy;
+    return copy;
 }
 
 struct block *doc_add_block(struct document *doc, enum block_kind kind)

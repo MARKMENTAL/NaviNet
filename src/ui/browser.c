@@ -1,6 +1,7 @@
 #include "ui/browser.h"
 
 #include "text/font.h"
+#include "ui/osk.h"
 #include "ui/pointer.h"
 #include "ui/theme.h"
 
@@ -11,6 +12,7 @@
 
 #define CHROME_TOP 30
 #define STATUS_H 20
+#define OSK_PANEL_H 192
 
 static void set_status(struct browser *b, double now, const char *fmt, ...)
 {
@@ -19,6 +21,12 @@ static void set_status(struct browser *b, double now, const char *fmt, ...)
     vsnprintf(b->status, sizeof(b->status), fmt, ap);
     va_end(ap);
     b->status_until = now + 1.8;
+}
+
+static void set_pending(struct browser *b, const char *url)
+{
+    snprintf(b->pending_url, sizeof(b->pending_url), "%s", url != NULL ? url : "");
+    b->has_pending = b->pending_url[0] != '\0';
 }
 
 static void clamp_scroll(struct browser *b)
@@ -55,6 +63,34 @@ static void clamp_pointer(struct browser *b)
     }
 }
 
+static void clear_held(struct browser *b)
+{
+    b->held_up = false;
+    b->held_down = false;
+    b->held_left = false;
+    b->held_right = false;
+    b->held_l1 = false;
+    b->held_r1 = false;
+}
+
+static void browser_relayout(struct browser *b)
+{
+    layout_free(&b->layout);
+    layout_init(&b->layout);
+    int content_w = b->screen_w - 16;
+    if (content_w < 1) {
+        content_w = 1;
+    }
+    layout_document(b->doc, b->content_x, 0, content_w, &b->layout);
+    b->max_scroll = b->layout.height - b->viewport_h;
+    if (b->max_scroll < 0) {
+        b->max_scroll = 0;
+    }
+    clamp_scroll(b);
+    clamp_pointer(b);
+    b->dirty = true;
+}
+
 void browser_init(struct browser *b, struct document *doc, int screen_w, int screen_h)
 {
     memset(b, 0, sizeof(*b));
@@ -66,22 +102,12 @@ void browser_init(struct browser *b, struct document *doc, int screen_w, int scr
     b->viewport_y = CHROME_TOP;
     b->viewport_w = screen_w;
     b->viewport_h = screen_h - CHROME_TOP - STATUS_H;
-
     b->content_x = 8;
-    int content_w = screen_w - 16;
-    if (content_w < 1) {
-        content_w = 1;
-    }
-    layout_init(&b->layout);
-    layout_document(doc, b->content_x, 0, content_w, &b->layout);
-    b->max_scroll = b->layout.height - b->viewport_h;
-    if (b->max_scroll < 0) {
-        b->max_scroll = 0;
-    }
 
     b->pointer_x = b->viewport_w / 2;
     b->pointer_y = b->viewport_h / 2;
     clamp_pointer(b);
+    browser_relayout(b);
     b->dirty = true;
 }
 
@@ -105,12 +131,222 @@ void browser_set_scroll(struct browser *b, int y)
     b->dirty = true;
 }
 
+void browser_load_document(struct browser *b, struct document *doc)
+{
+    if (b == NULL || doc == NULL) {
+        return;
+    }
+    layout_free(&b->layout);
+    doc_free(b->doc);
+    b->doc = doc;
+    b->editing = false;
+    b->edit_url[0] = '\0';
+    b->edit_cursor = 0;
+    b->status[0] = '\0';
+    b->status_until = 0.0;
+    clear_held(b);
+    b->scroll_y = 0;
+    browser_relayout(b);
+    b->dirty = true;
+}
+
+bool browser_take_pending(struct browser *b, char *out, size_t outlen)
+{
+    if (b == NULL || out == NULL || outlen == 0 || !b->has_pending) {
+        return false;
+    }
+    snprintf(out, outlen, "%s", b->pending_url);
+    b->pending_url[0] = '\0';
+    b->has_pending = false;
+    return true;
+}
+
+static void open_editor(struct browser *b)
+{
+    b->editing = true;
+    b->edit_url[0] = '\0';
+    b->edit_cursor = 0;
+    b->osk_row = 0;
+    b->osk_col = 0;
+    b->osk_layer = 0;
+    b->osk_shift = false;
+    b->status[0] = '\0';
+    b->status_until = 0.0;
+    clear_held(b);
+    b->dirty = true;
+}
+
+void browser_open_editor(struct browser *b)
+{
+    if (b != NULL) {
+        open_editor(b);
+    }
+}
+
+static void edit_insert(struct browser *b, const char *text, size_t len)
+{
+    size_t cur_len = strlen(b->edit_url);
+    if (b->edit_cursor < 0) {
+        b->edit_cursor = 0;
+    }
+    if (b->edit_cursor > (int)cur_len) {
+        b->edit_cursor = (int)cur_len;
+    }
+    if ((size_t)b->edit_cursor + len >= sizeof(b->edit_url)) {
+        return;
+    }
+    memmove(b->edit_url + b->edit_cursor + (int)len,
+            b->edit_url + b->edit_cursor,
+            cur_len - (size_t)b->edit_cursor + 1);
+    memcpy(b->edit_url + b->edit_cursor, text, len);
+    b->edit_cursor += (int)len;
+}
+
+static void edit_backspace(struct browser *b)
+{
+    int len = (int)strlen(b->edit_url);
+    if (b->edit_cursor > len) {
+        b->edit_cursor = len;
+    }
+    if (b->edit_cursor <= 0) {
+        return;
+    }
+    int pos = b->edit_cursor - 1;
+    while (pos > 0 && ((unsigned char)b->edit_url[pos] & 0xC0) == 0x80) {
+        pos--;
+    }
+    int end = b->edit_cursor;
+    memmove(b->edit_url + pos, b->edit_url + end, (size_t)(len - end) + 1);
+    b->edit_cursor = pos;
+}
+
+static void edit_cursor_left(struct browser *b)
+{
+    if (b->edit_cursor <= 0) {
+        return;
+    }
+    int pos = b->edit_cursor - 1;
+    while (pos > 0 && ((unsigned char)b->edit_url[pos] & 0xC0) == 0x80) {
+        pos--;
+    }
+    b->edit_cursor = pos;
+}
+
+static void edit_cursor_right(struct browser *b)
+{
+    int len = (int)strlen(b->edit_url);
+    if (b->edit_cursor >= len) {
+        return;
+    }
+    int pos = b->edit_cursor + 1;
+    while (pos < len && ((unsigned char)b->edit_url[pos] & 0xC0) == 0x80) {
+        pos++;
+    }
+    b->edit_cursor = pos;
+}
+
+static void osk_activate(struct browser *b)
+{
+    const struct osk_key *key =
+        &osk_layers[b->osk_layer][b->osk_row][b->osk_col];
+    if (key->shift) {
+        b->osk_shift = !b->osk_shift;
+        return;
+    }
+    char text[24];
+    osk_key_text(key, b->osk_shift, text, sizeof(text));
+    if (text[0] != '\0') {
+        edit_insert(b, text, strlen(text));
+    }
+    b->osk_shift = false;
+}
+
+static void handle_editing_key(struct browser *b, const struct key_event *ev, double now)
+{
+    if (!ev->pressed) {
+        return;
+    }
+    switch (ev->key) {
+    case NK_UP:
+        b->osk_row = (b->osk_row + OSK_ROWS - 1) % OSK_ROWS;
+        break;
+    case NK_DOWN:
+        b->osk_row = (b->osk_row + 1) % OSK_ROWS;
+        break;
+    case NK_LEFT:
+        b->osk_col = (b->osk_col + OSK_COLS - 1) % OSK_COLS;
+        break;
+    case NK_RIGHT:
+        b->osk_col = (b->osk_col + 1) % OSK_COLS;
+        break;
+    case NK_A:
+        osk_activate(b);
+        break;
+    case NK_B:
+        edit_backspace(b);
+        break;
+    case NK_Y:
+        edit_insert(b, " ", 1);
+        break;
+    case NK_START:
+        if (b->edit_url[0] != '\0') {
+            set_pending(b, b->edit_url);
+            b->editing = false;
+            b->status[0] = '\0';
+            b->status_until = 0.0;
+        } else {
+            set_status(b, now, "Enter an address first");
+        }
+        break;
+    case NK_L1:
+        edit_cursor_left(b);
+        break;
+    case NK_R1:
+        edit_cursor_right(b);
+        break;
+    case NK_L2:
+    case NK_R2:
+        b->osk_layer = 1 - b->osk_layer;
+        break;
+    case NK_X:
+    case NK_MENU:
+        b->editing = false;
+        set_status(b, now, "Address edit cancelled");
+        break;
+    default:
+        break;
+    }
+}
+
 void browser_handle_key(struct browser *b, const struct key_event *ev, double now)
 {
     if (b == NULL || ev == NULL) {
         return;
     }
     b->dirty = true;
+
+    /* SELECT is a modifier, and a one-shot Shift while editing. */
+    if (ev->key == NK_SELECT) {
+        if (ev->pressed) {
+            if (!b->select_held && b->editing) {
+                b->osk_shift = !b->osk_shift;
+            }
+            b->select_held = true;
+        } else {
+            b->select_held = false;
+        }
+        return;
+    }
+
+    if (ev->pressed && ev->key == NK_MENU && b->select_held) {
+        b->quit = true;
+        return;
+    }
+
+    if (b->editing) {
+        handle_editing_key(b, ev, now);
+        return;
+    }
 
     if (!ev->pressed) {
         switch (ev->key) {
@@ -120,16 +356,12 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         case NK_RIGHT: b->held_right = false; break;
         case NK_L1: b->held_l1 = false; break;
         case NK_R1: b->held_r1 = false; break;
-        case NK_SELECT: b->select_held = false; break;
         default: break;
         }
         return;
     }
 
     switch (ev->key) {
-    case NK_SELECT:
-        b->select_held = true;
-        break;
     case NK_UP:
         if (b->select_held) {
             b->scroll_y -= 32;
@@ -181,34 +413,29 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         }
         break;
     case NK_MENU:
-        if (b->select_held) {
-            b->quit = true;
-        } else {
-            b->scroll_y = 0;
-            clamp_scroll(b);
-            set_status(b, now, "Start page");
-        }
+        set_pending(b, "navinet://start");
+        set_status(b, now, "Home");
         break;
     case NK_A:
-        set_status(b, now, "click at %d,%d (links in M3)", b->pointer_x, b->pointer_y);
+        set_status(b, now, "Click at %d,%d (link hit-testing in M3)",
+                   b->pointer_x, b->pointer_y);
         break;
     case NK_B:
-        set_status(b, now, "Back: no history yet");
+        set_status(b, now, "Back: history in M3");
         break;
     case NK_X:
-        set_status(b, now, "On-screen keyboard arrives in M2");
-        break;
     case NK_Y:
-        set_status(b, now, "Address bar entry arrives in M2");
+        open_editor(b);
         break;
     case NK_START:
-        set_status(b, now, "Reload: M1 page is static");
+        if (b->doc != NULL && b->doc->url != NULL && b->doc->url[0] != '\0') {
+            set_pending(b, b->doc->url);
+            set_status(b, now, "Reloading...");
+        }
         break;
     case NK_L2:
-        set_status(b, now, "Text size setting arrives in M2");
-        break;
     case NK_R2:
-        set_status(b, now, "Text size setting arrives in M2");
+        set_status(b, now, "Text size setting comes later");
         break;
     default:
         break;
@@ -217,6 +444,16 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
 
 void browser_tick(struct browser *b, double now)
 {
+    if (b->editing) {
+        b->last_now = now;
+        if (b->status_until > 0.0 && now >= b->status_until) {
+            b->status[0] = '\0';
+            b->status_until = 0.0;
+            b->dirty = true;
+        }
+        return;
+    }
+
     double dt = now - b->last_now;
     if (dt <= 0.0 || dt > 0.25) {
         dt = 1.0 / 30.0;
@@ -314,25 +551,46 @@ static void draw_top_bar(struct browser *b, struct canvas *c)
     canvas_fill_rect(c, 0, 0, w, CHROME_TOP, THEME_CHROME_BG);
     canvas_fill_rect(c, 0, CHROME_TOP - 1, w, 1, THEME_CHROME_BG2);
 
-    /* Logo tile + app name. */
     canvas_fill_rect(c, 6, 4, 22, 22, THEME_CHROME_ACCENT);
     font_draw_text(c, &font_small_bold, 13, 5 + (&font_small_bold)->ascent, "N", 1,
                    THEME_CHROME_BG);
     int baseline = 6 + (&font_small_bold)->ascent;
     font_draw_text(c, &font_small_bold, 34, baseline, "NaviNet", -1, THEME_CHROME_TEXT);
-
-    /* Back / forward glyphs (inactive in M1). */
     font_draw_text(c, &font_small, 98, baseline, "<", 1, THEME_CHROME_DIM);
     font_draw_text(c, &font_small, 112, baseline, ">", 1, THEME_CHROME_DIM);
 
-    /* URL field. */
     int fx = 126;
+    int fy = 4;
     int fw = w - fx - 8;
-    canvas_fill_rect(c, fx, 4, fw, 22, THEME_FIELD_BG);
-    canvas_rect(c, fx, 4, fw, 22, THEME_FIELD_BORDER);
-    canvas_set_clip(c, fx + 1, 5, fw - 2, 20);
-    const char *url = (b->doc != NULL && b->doc->url != NULL) ? b->doc->url : "";
-    font_draw_text(c, &font_small, fx + 8, 7 + (&font_small)->ascent, url, -1, THEME_CHROME_TEXT);
+    int fh = 22;
+    canvas_fill_rect(c, fx, fy, fw, fh, THEME_FIELD_BG);
+    canvas_rect(c, fx, fy, fw, fh, b->editing ? THEME_CHROME_ACCENT : THEME_FIELD_BORDER);
+
+    int inner_x = fx + 8;
+    int inner_w = fw - 16;
+    int text_baseline = 7 + (&font_small)->ascent;
+    canvas_set_clip(c, fx + 1, fy + 1, fw - 2, fh - 2);
+
+    if (!b->editing) {
+        const char *url = (b->doc != NULL && b->doc->url != NULL) ? b->doc->url : "";
+        font_draw_text(c, &font_small, inner_x, text_baseline, url, -1, THEME_CHROME_TEXT);
+    } else {
+        if (b->edit_url[0] == '\0') {
+            font_draw_text(c, &font_small, inner_x + 5, text_baseline,
+                           "Type an address...", -1, THEME_CHROME_DIM);
+        }
+        int caret_w = font_text_width_n(&font_small, b->edit_url, b->edit_cursor);
+        int scroll_off = 0;
+        if (caret_w > inner_w - 8) {
+            scroll_off = caret_w - (inner_w - 8);
+        }
+        if (b->edit_url[0] != '\0') {
+            font_draw_text(c, &font_small, inner_x - scroll_off, text_baseline,
+                           b->edit_url, -1, THEME_CHROME_TEXT);
+        }
+        int caret_x = inner_x + caret_w - scroll_off;
+        canvas_fill_rect(c, caret_x, 6, 2, fh - 4, THEME_CHROME_ACCENT);
+    }
     canvas_reset_clip(c);
 }
 
@@ -407,26 +665,81 @@ static void draw_status_bar(struct browser *b, struct canvas *c)
     canvas_fill_rect(c, 0, y0, w, STATUS_H, THEME_CHROME_BG);
     canvas_fill_rect(c, 0, y0, w, 1, THEME_CHROME_BG2);
 
-    char right[64];
-    int pct = 0;
-    if (b->max_scroll > 0) {
-        pct = (int)(((long long)b->scroll_y * 100) / b->max_scroll);
+    char right[80];
+    if (b->editing) {
+        snprintf(right, sizeof(right), "%s%s", b->osk_layer ? "SYM" : "abc",
+                 b->osk_shift ? " SHIFT" : "");
+    } else {
+        int pct = 0;
+        if (b->max_scroll > 0) {
+            pct = (int)(((long long)b->scroll_y * 100) / b->max_scroll);
+        }
+        snprintf(right, sizeof(right), "%d%%  %d,%d", pct, b->pointer_x, b->pointer_y);
     }
-    snprintf(right, sizeof(right), "%d%%  %d,%d", pct, b->pointer_x, b->pointer_y);
     int right_w = font_text_width(&font_small, right, -1);
     int right_x = w - 6 - right_w;
     int baseline = y0 + 2 + (&font_small)->ascent;
     font_draw_text(c, &font_small, right_x, baseline, right, -1, THEME_CHROME_ACCENT);
 
-    const char *left = b->status;
-    uint32_t color = THEME_CHROME_ACCENT;
-    if (left[0] == '\0') {
-        left = "D-pad move  A click  L/R scroll  Y address  SELECT+MENU quit";
+    const char *left;
+    uint32_t color;
+    if (b->status[0] != '\0') {
+        left = b->status;
+        color = THEME_CHROME_ACCENT;
+    } else if (b->editing) {
+        left = "A type  B del  Y space  START go  SELECT shift  L2/R2 sym  X cancel";
+        color = THEME_CHROME_DIM;
+    } else {
+        left = "D-pad move  A click  L/R scroll  Y address  MENU home  SELECT+MENU quit";
         color = THEME_CHROME_DIM;
     }
     canvas_set_clip(c, 6, y0 + 1, right_x - 12, STATUS_H - 1);
     font_draw_text(c, &font_small, 6, baseline, left, -1, color);
     canvas_reset_clip(c);
+}
+
+static void draw_osk(struct browser *b, struct canvas *c)
+{
+    int w = b->screen_w;
+    int y0 = b->screen_h - STATUS_H - OSK_PANEL_H;
+    canvas_fill_rect(c, 0, y0, w, OSK_PANEL_H, 0x000b1a28u);
+    canvas_fill_rect(c, 0, y0, w, 1, THEME_FIELD_BORDER);
+
+    const int key_w = 59;
+    const int key_h = 32;
+    const int gap_x = 2;
+    const int gap_y = 4;
+    int grid_h = OSK_ROWS * key_h + (OSK_ROWS - 1) * gap_y;
+    int grid_w = OSK_COLS * key_w + (OSK_COLS - 1) * gap_x;
+    int start_x = (w - grid_w) / 2;
+    int start_y = y0 + (OSK_PANEL_H - grid_h) / 2;
+
+    for (int row = 0; row < OSK_ROWS; row++) {
+        for (int col = 0; col < OSK_COLS; col++) {
+            const struct osk_key *key = &osk_layers[b->osk_layer][row][col];
+            bool selected = (row == b->osk_row && col == b->osk_col);
+            int x = start_x + col * (key_w + gap_x);
+            int y = start_y + row * (key_h + gap_y);
+            uint32_t bg = selected ? THEME_CHROME_ACCENT : 0x001b3347u;
+            uint32_t border = selected ? THEME_CHROME_ACCENT : 0x00304c63u;
+            uint32_t fg = selected ? 0x000b1a28u : THEME_CHROME_TEXT;
+
+            canvas_fill_rect(c, x, y, key_w, key_h, bg);
+            canvas_rect(c, x, y, key_w, key_h, border);
+
+            char label[24];
+            osk_key_label(key, b->osk_shift, label, sizeof(label));
+            int tw = font_text_width(&font_small, label, -1);
+            int tx = x + (key_w - tw) / 2;
+            int baseline = y + (key_h - (&font_small)->line_height) / 2 +
+                           (&font_small)->ascent;
+            font_draw_text(c, &font_small, tx, baseline, label, -1, fg);
+            if (key->shift && b->osk_shift) {
+                canvas_fill_rect(c, x + 6, y + key_h - 4, key_w - 12, 2,
+                                 THEME_CHROME_ACCENT);
+            }
+        }
+    }
 }
 
 void browser_render(struct browser *b, struct canvas *c)
@@ -438,9 +751,12 @@ void browser_render(struct browser *b, struct canvas *c)
     draw_content(b, c);
     draw_scrollbar(b, c);
 
-    if (b->pointer_x >= 0 && b->pointer_y >= 0 &&
+    if (!b->editing && b->pointer_x >= 0 && b->pointer_y >= 0 &&
         b->pointer_x < b->viewport_w && b->pointer_y < b->viewport_h) {
         ui_pointer_draw(c, b->viewport_x + b->pointer_x, b->viewport_y + b->pointer_y);
+    }
+    if (b->editing) {
+        draw_osk(b, c);
     }
 
     draw_status_bar(b, c);

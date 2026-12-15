@@ -34,3 +34,6 @@ PY
 ./build/host/test_text
 ./build/host/test_layout
 ./build/host/test_browser
+./build/host/test_url
+./build/host/test_charset
+./build/host/test_html

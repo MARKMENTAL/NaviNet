@@ -50,6 +50,14 @@ int font_text_width(const struct font *font, const char *text, int len)
     return width;
 }
 
+int font_text_width_n(const struct font *font, const char *text, int nbytes)
+{
+    if (nbytes < 0) {
+        return font_text_width(font, text, -1);
+    }
+    return font_text_width(font, text, nbytes);
+}
+
 int font_draw_text(struct canvas *c, const struct font *font, int x, int baseline_y,
                    const char *text, int len, uint32_t color)
 {

@@ -7,6 +7,9 @@
 #include "platform/input.h"
 
 #include <stdbool.h>
+#include <stddef.h>
+
+#define BROWSER_URL_MAX 2048
 
 struct browser {
     struct document *doc;
@@ -46,11 +49,25 @@ struct browser {
     bool held_l1;
     bool held_r1;
     bool select_held;
+
+    bool editing;
+    char edit_url[BROWSER_URL_MAX];
+    int edit_cursor;
+    int osk_row;
+    int osk_col;
+    int osk_layer;
+    bool osk_shift;
+
+    char pending_url[BROWSER_URL_MAX];
+    bool has_pending;
 };
 
 void browser_init(struct browser *b, struct document *doc, int screen_w, int screen_h);
 void browser_free(struct browser *b);
 void browser_set_scroll(struct browser *b, int y);
+void browser_load_document(struct browser *b, struct document *doc);
+bool browser_take_pending(struct browser *b, char *out, size_t outlen);
+void browser_open_editor(struct browser *b);
 
 void browser_handle_key(struct browser *b, const struct key_event *ev, double now);
 void browser_tick(struct browser *b, double now);

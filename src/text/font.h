@@ -38,6 +38,8 @@ extern const struct font font_heading_bold;
 const struct font_glyph *font_glyph(const struct font *font, uint32_t codepoint);
 int font_advance(const struct font *font, uint32_t codepoint);
 int font_text_width(const struct font *font, const char *text, int len);
+/* Width of the first nbytes bytes of text (used for caret positioning). */
+int font_text_width_n(const struct font *font, const char *text, int nbytes);
 
 /* Draws UTF-8 text with its baseline at baseline_y. Returns the x after the
  * last glyph. len < 0 means NUL-terminated. */

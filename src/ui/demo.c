@@ -25,18 +25,19 @@ struct document *demo_document(void)
 
     struct block *b = doc_add_block(doc, BLOCK_P);
     block_add_run(b, "NaviNet is a from-scratch C browser for OnionOS. It targets the retro web: "
-                     "readable pages, simple markup, and no JavaScript. M1 brings the text engine "
-                     "online: ", STYLE_BODY);
-    block_add_run(b, "Terminus bitmap fonts", STYLE_BOLD);
-    block_add_run(b, ", word-wrapped layout, headings, lists, preformatted blocks, and a "
-                     "scrollable viewport with a pointer.", STYLE_BODY);
+                     "readable pages, simple markup, and no JavaScript. The ", STYLE_BODY);
+    block_add_run(b, "Terminus bitmap fonts,", STYLE_BOLD);
+    block_add_run(b, " wrapped text layout, scrollable viewport, HTTPS client and on-screen "
+                     "keyboard are all in place.", STYLE_BODY);
 
-    add(doc, BLOCK_H2, STYLE_BODY, "What works in M1");
+    add(doc, BLOCK_H2, STYLE_BODY, "What works now");
+    add(doc, BLOCK_LIST, STYLE_BODY, "HTTPS with bundled CA roots and TLS 1.2 / TLS 1.3");
+    add(doc, BLOCK_LIST, STYLE_BODY, "HTTP/1.1 with redirects, chunked bodies and timeouts");
+    add(doc, BLOCK_LIST, STYLE_BODY, "URL bar and on-screen keyboard (press Y)");
+    add(doc, BLOCK_LIST, STYLE_BODY, "HTML-to-text reader: headings, paragraphs, lists, links, pre blocks");
+    add(doc, BLOCK_LIST, STYLE_BODY, "Latin-1 / Windows-1252 fallback, HTML entities, UTF-8 glyphs");
     add(doc, BLOCK_LIST, STYLE_BODY, "Framebuffer output at 640x480 with the 180-degree panel rotation");
-    add(doc, BLOCK_LIST, STYLE_BODY, "Three bitmap sizes plus a bold face, all from Terminus");
-    add(doc, BLOCK_LIST, STYLE_BODY, "Block and inline layout with word wrapping and alignment");
     add(doc, BLOCK_LIST, STYLE_BODY, "Scrolling viewport, scrollbar, pointer and edge scrolling");
-    add(doc, BLOCK_LIST, STYLE_BODY, "Browser chrome: URL field, status bar and key hints");
     add(doc, BLOCK_LIST, STYLE_BODY, "UTF-8 decoding with Latin-1 glyphs: café, naïve, 180°, 640×480");
 
     add(doc, BLOCK_H2, STYLE_BODY, "Typography");
@@ -95,12 +96,12 @@ struct document *demo_document(void)
         "Paths and link hit-testing arrive in M3 with the HTML parser.");
 
     add(doc, BLOCK_H2, STYLE_BODY, "Next steps");
-    add(doc, BLOCK_LIST, STYLE_BODY, "M2: URL entry, HTTP/1.1, TLS, and the on-screen keyboard");
-    add(doc, BLOCK_LIST, STYLE_BODY, "M3: Gumbo parsing, real block/inline layout, link hit-testing");
+    add(doc, BLOCK_LIST, STYLE_BODY, "M3: Gumbo parsing, real block/inline layout, link hit-testing, history");
     add(doc, BLOCK_LIST, STYLE_BODY, "M4: images, tables, forms, bookmarks and the start page");
+    add(doc, BLOCK_LIST, STYLE_BODY, "M5: dirty-rect rendering, smaller TLS build, polish");
     doc_add_block(doc, BLOCK_HR);
     add(doc, BLOCK_CENTER, STYLE_MUTED,
-        "NaviNet M1 · 640×480 · Terminus 4.49.1");
+        "NaviNet M2 · 640×480 · Terminus 4.49.1");
 
     return doc;
 }

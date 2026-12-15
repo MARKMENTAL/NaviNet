@@ -93,19 +93,28 @@ statically linked; only libc/libm/libpthread should be dynamic.
 
 ## Network / TLS
 
-- `libcurl` from crosware works, but the device has **no CA certificate
-  bundle**; `curl` fails with a cert-path error unless `-k` is used. NaviNet
-  will ship its own root store.
-- HTTPS to common sites works with TLS 1.2. mbedTLS 3.x will add TLS 1.3.
+- The device has **no CA certificate bundle** installed; `curl` fails with a
+  cert-path error unless `-k` is used. NaviNet ships its own root store at
+  `app/res/cacert.pem` (Mozilla bundle, 113 roots) and finds it via
+  `NAVINET_CA_BUNDLE`, `res/cacert.pem`, or `app/res/cacert.pem`.
+- mbedTLS 3.6.2 negotiates TLS 1.3 with example.com and Hacker News on the
+  device. Plain HTTP and redirects (`http://github.com` → `https://github.com`)
+  work as well.
 - `example.com`, `info.cern.ch`, Hacker News, `lite.duckduckgo.com`,
   `wiby.me` were reachable during bring-up.
 - 68k.news failed the crosware curl CA path check; retest with our TLS stack.
+- CA parsing and network setup are lazy: the start page opens offline and
+  TLS is initialised on the first URL fetch.
+- Gzip-encoded responses are not decoded yet; the client sends
+  `Accept-Encoding: identity`.
 
 ## Performance notes
 
-- M1 demo page on the device: ~2.3 MB RSS, ~220 KB binary.
-- The browser skips rendering when nothing changed, so an idle page costs
-  almost no CPU. Continuous full-screen scrolling at 30 fps (640×480 canvas +
-  180° blit) measured 124 CPU ticks over 5 seconds, roughly 25% of one
-  Cortex-A7 core. Dirty-rect updates and partial redraw are the next
-  optimization.
+- M2 device test: example.com over HTTPS completed in about 1 second including
+  startup, CA bundle parsing, TLS 1.3 handshake and HTTP fetch.
+- Binary is ~3.6 MB with the default mbedTLS 3.6.2 configuration (static,
+  `--gc-sections`); trimming unused TLS/PSA modules is a planned M5 task.
+- After loading Hacker News over TLS, RSS was ~3.3 MB. Idle CPU is ~0 ticks
+  (rendering is skipped when nothing changed).
+- Scrolling still redraws the full 640×480 frame at 30 fps (~25% of one
+  Cortex-A7 core when actively scrolling); dirty-rect updates are planned.

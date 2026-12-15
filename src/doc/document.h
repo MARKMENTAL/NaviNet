@@ -1,6 +1,8 @@
 #ifndef NAVINET_DOC_DOCUMENT_H
 #define NAVINET_DOC_DOCUMENT_H
 
+#include <stddef.h>
+
 /*
  * Minimal block/run document model.
  *
@@ -47,10 +49,16 @@ struct document {
     int capacity;
     const char *title;
     const char *url;
+    char **owned;
+    int nowned;
+    int owned_capacity;
 };
 
 struct document *doc_create(const char *title, const char *url);
 void doc_free(struct document *doc);
+
+/* Copies text into memory owned by the document. Returns NULL on OOM. */
+const char *doc_strdup_len(struct document *doc, const char *text, size_t len);
 
 struct block *doc_add_block(struct document *doc, enum block_kind kind);
 void block_add_run(struct block *block, const char *text, enum text_style style);

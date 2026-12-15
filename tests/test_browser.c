@@ -3,6 +3,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 
 static void send_key(struct browser *b, enum navinet_key key, bool pressed, double now)
 {
@@ -58,6 +59,81 @@ int main(void)
     /* Millions of pixels of input does not produce stray positions. */
     browser_set_scroll(&b, 50);
     assert(b.scroll_y == 50);
+
+    /* Reload and Home queue navigations that main consumes. */
+    char pending[BROWSER_URL_MAX];
+    assert(!browser_take_pending(&b, pending, sizeof(pending)));
+    send_key(&b, NK_START, true, 3.5);
+    send_key(&b, NK_START, false, 3.51);
+    assert(browser_take_pending(&b, pending, sizeof(pending)));
+    assert(strcmp(pending, "navinet://start") == 0);
+    send_key(&b, NK_MENU, true, 3.6);
+    send_key(&b, NK_MENU, false, 3.61);
+    assert(browser_take_pending(&b, pending, sizeof(pending)));
+    assert(strcmp(pending, "navinet://start") == 0);
+
+    /* OSK editor: type "a.com", shift, backspace, cursor, layer, GO. */
+    send_key(&b, NK_Y, true, 3.7);
+    send_key(&b, NK_Y, false, 3.71);
+    assert(b.editing);
+    assert(b.edit_url[0] == '\0');
+    send_key(&b, NK_A, true, 3.72);
+    send_key(&b, NK_A, false, 3.73);
+    assert(strcmp(b.edit_url, "a") == 0);
+    for (int i = 0; i < 4; i++) {
+        send_key(&b, NK_DOWN, true, 3.74 + i * 0.01);
+        send_key(&b, NK_DOWN, false, 3.745 + i * 0.01);
+    }
+    send_key(&b, NK_RIGHT, true, 3.8);
+    send_key(&b, NK_RIGHT, false, 3.805);
+    send_key(&b, NK_A, true, 3.81);
+    send_key(&b, NK_A, false, 3.815);
+    assert(strcmp(b.edit_url, "a.com") == 0);
+
+    send_key(&b, NK_SELECT, true, 3.82);
+    send_key(&b, NK_SELECT, false, 3.825);
+    assert(b.osk_shift);
+    for (int i = 0; i < 4; i++) {
+        send_key(&b, NK_UP, true, 3.83 + i * 0.01);
+        send_key(&b, NK_UP, false, 3.835 + i * 0.01);
+    }
+    send_key(&b, NK_LEFT, true, 3.88);
+    send_key(&b, NK_LEFT, false, 3.885);
+    send_key(&b, NK_A, true, 3.89);
+    send_key(&b, NK_A, false, 3.895);
+    assert(strcmp(b.edit_url, "a.comA") == 0);
+    assert(!b.osk_shift);
+
+    send_key(&b, NK_B, true, 3.90);
+    send_key(&b, NK_B, false, 3.905);
+    assert(strcmp(b.edit_url, "a.com") == 0);
+
+    send_key(&b, NK_L1, true, 3.91);
+    send_key(&b, NK_L1, false, 3.915);
+    assert(b.edit_cursor == 4);
+    send_key(&b, NK_R1, true, 3.92);
+    send_key(&b, NK_R1, false, 3.925);
+    assert(b.edit_cursor == 5);
+    send_key(&b, NK_L2, true, 3.93);
+    send_key(&b, NK_L2, false, 3.935);
+    assert(b.osk_layer == 1);
+    send_key(&b, NK_L2, true, 3.94);
+    send_key(&b, NK_L2, false, 3.945);
+    assert(b.osk_layer == 0);
+
+    send_key(&b, NK_START, true, 3.95);
+    send_key(&b, NK_START, false, 3.955);
+    assert(!b.editing);
+    assert(browser_take_pending(&b, pending, sizeof(pending)));
+    assert(strcmp(pending, "a.com") == 0);
+
+    /* X cancels the editor. */
+    send_key(&b, NK_Y, true, 3.96);
+    send_key(&b, NK_Y, false, 3.965);
+    assert(b.editing);
+    send_key(&b, NK_X, true, 3.97);
+    send_key(&b, NK_X, false, 3.975);
+    assert(!b.editing);
 
     /* SELECT + MENU quits. */
     assert(!b.quit);
