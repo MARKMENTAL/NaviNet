@@ -15,6 +15,7 @@ void image_free(struct image *img)
     }
     free(img->url);
     free(img->alt);
+    free(img->fallback);
     free(img->pixels);
     free(img);
 }
@@ -37,4 +38,14 @@ void image_set_alt(struct image *img, const char *alt)
     char *copy = alt != NULL ? strdup(alt) : NULL;
     free(img->alt);
     img->alt = copy;
+}
+
+void image_set_fallback(struct image *img, const char *fallback)
+{
+    if (img == NULL) {
+        return;
+    }
+    char *copy = fallback != NULL ? strdup(fallback) : NULL;
+    free(img->fallback);
+    img->fallback = copy;
 }

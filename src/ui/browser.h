@@ -69,6 +69,7 @@ struct browser {
     char pending_url[BROWSER_URL_MAX];
     bool has_pending;
     enum browser_nav_mode nav_mode;
+    bool images_enabled;
 
     const char *hover_href;
     int hover_op;
@@ -85,6 +86,7 @@ void browser_load_document(struct browser *b, struct document *doc);
 void browser_commit_document(struct browser *b, struct document *doc);
 bool browser_take_pending(struct browser *b, char *out, size_t outlen);
 void browser_open_editor(struct browser *b);
+bool browser_images_enabled(const struct browser *b);
 
 void browser_handle_key(struct browser *b, const struct key_event *ev, double now);
 void browser_tick(struct browser *b, double now);

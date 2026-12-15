@@ -23,8 +23,9 @@ Executable Breakdown by Directory
 
 A from-scratch C browser for HTML 3.2 pages. M3 (Gumbo parsing, rich layout,
 link hit-testing, history) is complete. M4 is in progress: 4a (recursive
-block/image/form foundation + float-aware layout) is done. See `docs/PLAN.md`
-for the full architecture, feature scope and roadmap.
+block/image/form foundation + float-aware layout) and 4b (image fetching,
+stb_image decoding, floats/alt fallback, SELECT+X image toggle) are done. See
+`docs/PLAN.md` for the full architecture, feature scope and roadmap.
 
 ## Layout
 
@@ -35,8 +36,9 @@ src/canvas/            clipping canvas, PPM screenshots, VGA canvas_text helper
 src/text/              UTF-8, font metrics/draw, generated Terminus data
 src/doc/               recursive block_list document tree; owns text/urls/images/forms
 src/layout/            recursive layout, float context, line breaking, OP_TEXT/RECT/HLINE/IMAGE/CONTROL
-src/image/             image struct (pixels, natural/attr size, alt, align, spacing); decode/fetch in 4b
+src/image/             image model, stb_image decode/probe, fallback/attrs; fetch in loader (4b)
 src/form/              form and form_control structs/options; parser/render/interaction in 4d
+third_party/stb/       vendored stb_image.h v2.34 + LICENSE
 src/net/               url, charset, HTTP/1.1, mbedTLS TLS, fetch-to-document loader
 src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names
 src/ui/                browser chrome/state, OSK, demo page, pointer, test pattern
@@ -52,11 +54,12 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 9 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, input, 180° blit)
+make test-host         # native tests: 10 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1
 make fetch-mbedtls     # re-vendor third_party/mbedtls from pinned mbedTLS 3.6.2
 make fetch-gumbo       # re-vendor third_party/gumbo from pinned Gumbo 0.10.1
+make fetch-stb         # re-vendor third_party/stb/stb_image.h (pinned v2.34)
 make package           # copy binary into app/
 make deploy            # scp app/ (binary, res/, licenses/) -> /mnt/SDCARD/App/NaviNet
 make run               # run over SSH with MainUI stopped; SELECT+MENU quits
@@ -106,10 +109,11 @@ dynamically; vendor everything else statically.
 - Browser controls (M3): D-pad moves the pointer, hovering a link outlines it
   and shows the target in the status bar; A opens the link, B goes back,
   SELECT+B goes forward, L1/R1 scroll while held, SELECT+L1/R1 page,
-  SELECT+D-pad 32 px, Y/X opens the OSK/address bar, START reloads, MENU loads
-  `navinet://start`, SELECT+MENU quits. While editing: D-pad selects keys on
-  the QWERTY/symbol layers, A types, B backspace, Y space, START go, SELECT
-  shift, L1/R1 caret, L2/R2 layer, X/MENU cancel.
+  SELECT+D-pad 32 px, Y/X opens the OSK/address bar, SELECT+X toggles images
+  and reloads, START reloads, MENU loads `navinet://start`, SELECT+MENU quits.
+  While editing: D-pad selects keys on the QWERTY/symbol layers, A types,
+  B backspace, Y space, START go, SELECT shift, L1/R1 caret, L2/R2 layer,
+  X/MENU cancel.
 - Navigation uses a pending-URL handoff from browser to main:
   `browser_take_pending` → load → `browser_commit_document` (updates history
   based on `nav_mode`) for final pages; loading pages use
@@ -127,8 +131,16 @@ dynamically; vendor everything else statically.
   floats (left/right image floats narrow line regions); draw ops add
   `OP_IMAGE` (top-left y) and `OP_CONTROL`; `canvas_blit_image` does scaled
   nearest-neighbour alpha blending. `doc->body` replaces the old top-level
-  `doc->blocks` fields. Images are placeholders and controls are non-interactive
-  until 4b/4d.
+  `doc->blocks` fields.
+- 4b images: Gumbo `<img>` creates `struct image` entries (deduped by URL +
+  alt + attrs) with resolved URL, alt/fallback, width/height, align left/right,
+  hspace/vspace, border. Loader fetches images after HTML sequentially:
+  1.5 MB download cap, 1.5 MP per image, max 20 fetches, 8 MB decoded budget;
+  failures mark `failed` and layout renders the fallback text instead of
+  `OP_IMAGE`. Decoded pixels are 0xAARRGGBB via stb_image (`src/image/image_stb.c`).
+  `src/ui/settings.*` stores `images=0/1` in `<NAVINET_DATA_DIR or data>/settings.txt`;
+  browser_init reads it, SELECT+X toggles and requests a reload.
+  Controls are still non-interactive placeholders until 4d.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body
   cap.
 - mbedTLS/Gumbo currently use their default configurations (binary ~5 MB);

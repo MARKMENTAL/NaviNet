@@ -5,6 +5,7 @@
 #include "text/font.h"
 #include "ui/osk.h"
 #include "ui/pointer.h"
+#include "ui/settings.h"
 #include "ui/theme.h"
 
 #include <stdarg.h>
@@ -201,6 +202,7 @@ void browser_init(struct browser *b, struct document *doc, int screen_w, int scr
 
     b->pointer_x = b->viewport_w / 2;
     b->pointer_y = b->viewport_h / 2;
+    b->images_enabled = settings_images_enabled();
     clamp_pointer(b);
     browser_relayout(b);
     if (doc != NULL && doc->url != NULL && doc->url[0] != '\0') {
@@ -331,6 +333,11 @@ void browser_open_editor(struct browser *b)
     if (b != NULL) {
         open_editor(b);
     }
+}
+
+bool browser_images_enabled(const struct browser *b)
+{
+    return b != NULL ? b->images_enabled : true;
 }
 
 static void edit_insert(struct browser *b, const char *text, size_t len)
@@ -593,6 +600,17 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         }
         break;
     case NK_X:
+        if (b->select_held) {
+            b->images_enabled = !b->images_enabled;
+            settings_set_images_enabled(b->images_enabled);
+            if (b->doc != NULL && b->doc->url != NULL && b->doc->url[0] != '\0') {
+                request_navigation(b, b->doc->url, NAV_RELOAD);
+            }
+            set_status(b, now, b->images_enabled ? "Images on" : "Images off");
+        } else {
+            open_editor(b);
+        }
+        break;
     case NK_Y:
         open_editor(b);
         break;
@@ -866,6 +884,9 @@ static void draw_content(struct browser *b, struct canvas *c)
                 op->image->src_height > 0) {
                 canvas_blit_image(c, op->image->pixels, op->image->src_width,
                                   op->image->src_height, op->x, y, op->w, op->h);
+                if (op->image->border) {
+                    canvas_rect(c, op->x, y, op->w, op->h, THEME_TEXT);
+                }
             } else {
                 draw_image_placeholder(c, op, y);
             }

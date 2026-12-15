@@ -623,6 +623,95 @@ static void inline_flush(struct inline_state *st, bool force)
     inline_region_update(st);
 }
 
+static void layout_inline_text(struct inline_state *st, const char *p,
+                               const struct font *font, uint32_t color,
+                               bool underline, const char *href)
+{
+    if (p == NULL) {
+        return;
+    }
+    const struct block_style *bs = st->bs;
+    while (*p != '\0') {
+        if (*p == '\n') {
+            line_trim_space(&st->ln, bs->font);
+            inline_flush(st, true);
+            p++;
+            continue;
+        }
+        if (*p == ' ' || *p == '\t') {
+            bool multiple = *p == '\t';
+            p++;
+            if (st->ln.nsegs == 0) {
+                continue;
+            }
+            if (seg_is_space(&st->ln.segs[st->ln.nsegs - 1])) {
+                continue;
+            }
+            if (st->ln.nsegs >= MAX_LINE_SEGS) {
+                inline_flush(st, false);
+                continue;
+            }
+            if (multiple) {
+                static const char spaces[] = "    ";
+                line_add_text(&st->ln, font, spaces, 4, color, underline, href);
+            } else {
+                line_add_text(&st->ln, font, p - 1, 1, color, underline, href);
+            }
+            continue;
+        }
+
+        const char *word = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\n') {
+            const char *next = p;
+            utf8_decode(&next);
+            p = next;
+        }
+        int word_len = (int)(p - word);
+        int word_w = font_text_width(font, word, word_len);
+
+        if (st->ln.nsegs > 0 && st->ln.width + word_w > st->line_w) {
+            line_trim_space(&st->ln, bs->font);
+            inline_flush(st, false);
+        }
+
+        if (word_w > st->line_w) {
+            /* Hard-break an over-long word at glyph boundaries. */
+            const char *q = word;
+            while (q < p) {
+                const char *chunk = q;
+                int chunk_w = 0;
+                while (q < p) {
+                    const char *next = q;
+                    uint32_t cp = utf8_decode(&next);
+                    int adv = font_advance(font, cp);
+                    if (chunk_w + adv > st->line_w && q > chunk) {
+                        break;
+                    }
+                    chunk_w += adv;
+                    q = next;
+                }
+                if (st->ln.nsegs > 0 && st->ln.width + chunk_w > st->line_w) {
+                    line_trim_space(&st->ln, bs->font);
+                    inline_flush(st, false);
+                }
+                if (st->ln.nsegs >= MAX_LINE_SEGS) {
+                    inline_flush(st, false);
+                }
+                line_add_text(&st->ln, font, chunk, (int)(q - chunk), color, underline,
+                              href);
+                if (q < p) {
+                    inline_flush(st, false);
+                }
+            }
+        } else {
+            if (st->ln.nsegs >= MAX_LINE_SEGS) {
+                inline_flush(st, false);
+            }
+            line_add_text(&st->ln, font, word, word_len, color, underline, href);
+        }
+    }
+}
+
 static void layout_inline(struct layout_ctx *ctx, const struct block *block,
                           const struct block_style *bs, int x, int max_width,
                           int *line_top)
@@ -643,6 +732,17 @@ static void layout_inline(struct layout_ctx *ctx, const struct block *block,
 
         if (run->image != NULL) {
             const struct image *img = run->image;
+            if (!img->loaded || img->pixels == NULL || img->src_width <= 0 ||
+                img->src_height <= 0) {
+                const char *fallback =
+                    (img->fallback != NULL && img->fallback[0] != '\0') ? img->fallback
+                                                                         : "[image]";
+                const struct font *ffont = run_font(bs, block->kind, run->style);
+                uint32_t fcolor = run_color(ctx->doc, bs, run);
+                bool funderline = run->underline || run->style == STYLE_LINK;
+                layout_inline_text(&st, fallback, ffont, fcolor, funderline, href);
+                continue;
+            }
             int iw;
             int ih;
             image_display_size(img, max_width, &iw, &ih);
@@ -706,96 +806,12 @@ static void layout_inline(struct layout_ctx *ctx, const struct block *block,
         const struct font *font = run_font(bs, block->kind, run->style);
         uint32_t color = run_color(ctx->doc, bs, run);
         bool underline = run->underline || run->style == STYLE_LINK;
-        const char *p = run->text;
-        if (p == NULL) {
-            continue;
-        }
-
-        while (*p != '\0') {
-            if (*p == '\n') {
-                line_trim_space(&st.ln, bs->font);
-                inline_flush(&st, true);
-                p++;
-                continue;
-            }
-            if (*p == ' ' || *p == '\t') {
-                bool multiple = *p == '\t';
-                p++;
-                if (st.ln.nsegs == 0) {
-                    continue;
-                }
-                if (seg_is_space(&st.ln.segs[st.ln.nsegs - 1])) {
-                    continue;
-                }
-                if (st.ln.nsegs >= MAX_LINE_SEGS) {
-                    inline_flush(&st, false);
-                    continue;
-                }
-                if (multiple) {
-                    static const char spaces[] = "    ";
-                    line_add_text(&st.ln, font, spaces, 4, color, underline, href);
-                } else {
-                    line_add_text(&st.ln, font, p - 1, 1, color, underline, href);
-                }
-                continue;
-            }
-
-            const char *word = p;
-            while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\n') {
-                const char *next = p;
-                utf8_decode(&next);
-                p = next;
-            }
-            int word_len = (int)(p - word);
-            int word_w = font_text_width(font, word, word_len);
-
-            if (st.ln.nsegs > 0 && st.ln.width + word_w > st.line_w) {
-                line_trim_space(&st.ln, bs->font);
-                inline_flush(&st, false);
-            }
-
-            if (word_w > st.line_w) {
-                /* Hard-break an over-long word at glyph boundaries. */
-                const char *q = word;
-                while (q < p) {
-                    const char *chunk = q;
-                    int chunk_w = 0;
-                    while (q < p) {
-                        const char *next = q;
-                        uint32_t cp = utf8_decode(&next);
-                        int adv = font_advance(font, cp);
-                        if (chunk_w + adv > st.line_w && q > chunk) {
-                            break;
-                        }
-                        chunk_w += adv;
-                        q = next;
-                    }
-                    if (st.ln.nsegs > 0 && st.ln.width + chunk_w > st.line_w) {
-                        line_trim_space(&st.ln, bs->font);
-                        inline_flush(&st, false);
-                    }
-                    if (st.ln.nsegs >= MAX_LINE_SEGS) {
-                        inline_flush(&st, false);
-                    }
-                    line_add_text(&st.ln, font, chunk, (int)(q - chunk), color, underline,
-                                  href);
-                    if (q < p) {
-                        inline_flush(&st, false);
-                    }
-                }
-            } else {
-                if (st.ln.nsegs >= MAX_LINE_SEGS) {
-                    inline_flush(&st, false);
-                }
-                line_add_text(&st.ln, font, word, word_len, color, underline, href);
-            }
-        }
+        layout_inline_text(&st, run->text, font, color, underline, href);
     }
 
     line_trim_space(&st.ln, bs->font);
     inline_flush(&st, false);
 }
-
 static int pre_line_count(const struct block *block)
 {
     int lines = 1;

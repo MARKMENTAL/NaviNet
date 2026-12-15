@@ -239,7 +239,8 @@ static void load_url_into_browser(struct app *app, struct browser *b, struct can
         fb_present_all(&app->fb);
     }
 
-    struct document *doc = load_url_document(app->net, absolute, err, sizeof(err));
+    struct document *doc = load_url_document(app->net, absolute, browser_images_enabled(b), err,
+                                             sizeof(err));
     if (doc == NULL) {
         doc = error_document(absolute, err[0] != '\0' ? err : "Network error");
     }

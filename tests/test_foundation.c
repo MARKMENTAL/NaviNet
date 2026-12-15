@@ -17,6 +17,15 @@ static int op_is_text(const struct draw_op *op, const char *text)
            memcmp(op->text, text, len) == 0;
 }
 
+static void mark_loaded(struct image *img, int w, int h)
+{
+    img->pixels = calloc((size_t)w * (size_t)h, sizeof(uint32_t));
+    assert(img->pixels != NULL);
+    img->src_width = w;
+    img->src_height = h;
+    img->loaded = true;
+}
+
 static int find_op(const struct layout *l, enum op_type type, int nth)
 {
     int found = 0;
@@ -69,8 +78,7 @@ static void test_inline_image(void)
     struct document *doc = doc_create("t", "https://example.com/");
     struct image *img = doc_add_image(doc);
     assert(img != NULL);
-    img->src_width = 40;
-    img->src_height = 20;
+    mark_loaded(img, 40, 20);
     struct block *b = doc_add_block(doc, BLOCK_P);
     block_add_run(b, "before", STYLE_BODY);
     block_add_image_run(b, img, "https://example.com/pic.png");
@@ -109,8 +117,7 @@ static void test_float_image(void)
 {
     struct document *doc = doc_create("t", "https://example.com/");
     struct image *img = doc_add_image(doc);
-    img->src_width = 100;
-    img->src_height = 50;
+    mark_loaded(img, 100, 50);
     img->align = 'L';
     struct block *b = doc_add_block(doc, BLOCK_P);
     block_add_image_run(b, img, NULL);
@@ -213,8 +220,7 @@ static void test_browser_image_hover(void)
 {
     struct document *doc = doc_create("t", "https://example.com/");
     struct image *img = doc_add_image(doc);
-    img->src_width = 40;
-    img->src_height = 20;
+    mark_loaded(img, 40, 20);
     struct block *b = doc_add_block(doc, BLOCK_P);
     block_add_image_run(b, img, "https://example.com/img");
 

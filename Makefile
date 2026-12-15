@@ -12,11 +12,12 @@ ARM_CC        := $(CROSS)gcc
 HOST_CC       ?= cc
 MBEDTLS_DIR   ?= $(ROOT)/third_party/mbedtls
 GUMBO_DIR     ?= $(ROOT)/third_party/gumbo
+STB_DIR       ?= $(ROOT)/third_party/stb
 
 COMMON_CFLAGS := -std=c11 -O2 -g \
                  -Wall -Wextra -Wshadow -Wpointer-arith -Wstrict-prototypes \
                  -Wmissing-prototypes -Wno-unused-parameter \
-                 -Isrc -I$(MBEDTLS_DIR)/include -I$(GUMBO_DIR)/src -D_GNU_SOURCE \
+                 -Isrc -I$(MBEDTLS_DIR)/include -I$(GUMBO_DIR)/src -I$(STB_DIR) -D_GNU_SOURCE \
                  -DNAVINET_VERSION=\"$(VERSION)\"
 ARM_CFLAGS    := -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard
 HOST_CFLAGS   :=
@@ -37,7 +38,7 @@ ARM_LDFLAGS   := -Wl,--gc-sections
 LDLIBS        := -lm
 
 .PHONY: all arm host clean package deploy run shot dist icon fetch-toolchain \
-        fetch-mbedtls fetch-gumbo host-smoke test-host print-toolchain
+        fetch-mbedtls fetch-gumbo fetch-stb host-smoke test-host print-toolchain
 
 all: arm
 
@@ -83,7 +84,7 @@ HOST_LIB_OBJ := $(filter-out build/host/obj/main.o,$(HOST_OBJ))
 HOST_TESTS   := build/host/test_text build/host/test_layout \
                 build/host/test_browser build/host/test_input \
                 build/host/test_url build/host/test_charset build/host/test_html \
-                build/host/test_foundation
+                build/host/test_foundation build/host/test_image
 
 build/host/test_%: tests/test_%.c $(HOST_LIB_OBJ) $(HOST_MBEDTLS_OBJ) $(HOST_GUMBO_OBJ)
 	@mkdir -p $(dir $@)
@@ -137,6 +138,9 @@ fetch-mbedtls:
 
 fetch-gumbo:
 	./scripts/fetch-gumbo.sh
+
+fetch-stb:
+	./scripts/fetch-stb.sh
 
 print-toolchain:
 	@echo "$(ARM_CC)"

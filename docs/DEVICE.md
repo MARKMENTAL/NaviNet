@@ -112,9 +112,11 @@ statically linked; only libc/libm/libpthread should be dynamic.
 
 - M3 device test: example.com / info.cern.ch fetch in about 1 second including
   startup; Hacker News loads via Gumbo and uses ~4.1 MB RSS while idle.
-- Binary is ~4.5 MB with the default mbedTLS 3.6.2 and Gumbo 0.10.1
-  configurations (static, `--gc-sections`); trimming unused TLS/PSA modules is
-  a planned M5 task.
+- M4b device test: the local image fixture page rendered on device with
+  floated/inline images, border, linked image and alt fallback.
+- Binary is ~4.7 MB with the default mbedTLS 3.6.2, Gumbo 0.10.1 and
+  stb_image v2.34 configurations (static, `--gc-sections`); trimming unused
+  TLS/PSA modules is a planned M5 task.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).
 - Scrolling still redraws the full 640×480 frame at 30 fps (~25% of one
   Cortex-A7 core when actively scrolling); dirty-rect updates are planned.

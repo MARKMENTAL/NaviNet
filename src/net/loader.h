@@ -1,6 +1,7 @@
 #ifndef NAVINET_NET_LOADER_H
 #define NAVINET_NET_LOADER_H
 
+#include <stdbool.h>
 #include <stddef.h>
 
 struct document;
@@ -14,6 +15,6 @@ struct document *error_document(const char *url, const char *message);
  * transport/TLS/unsupported-content errors and fills err. HTTP 4xx/5xx
  * responses produce an error document (the server's body is not shown). */
 struct document *load_url_document(struct net_ctx *net, const char *url,
-                                   char *err, size_t errlen);
+                                   bool images_enabled, char *err, size_t errlen);
 
 #endif

@@ -157,7 +157,7 @@ void block_add_image_run(struct block *block, const struct image *image, const c
     }
     run->image = image;
     run->href = href;
-    run->style = STYLE_BODY;
+    run->style = href != NULL ? STYLE_LINK : STYLE_BODY;
 }
 
 void block_add_control_run(struct block *block, const struct form_control *control)

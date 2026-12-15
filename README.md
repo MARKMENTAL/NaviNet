@@ -20,11 +20,14 @@ forms, and presentational markup. No JavaScript, no modern CSS engine, no SDL.
 The app starts on the built-in start page; press **Y** to enter an address, or
 move the pointer onto a link and press **A**.
 
-**M4 is in progress:** 4a is done — recursive block lists, image/form run
-structures, `OP_IMAGE`/`OP_CONTROL` display ops, `canvas_blit_image`, and
-float-aware layout are in place, with existing pages unchanged. Image
-fetching/decoding (4b), tables (4c), form interaction (4d) and bookmarks/start
-page (4e) are next.
+**M4 is in progress:** 4a (recursive block lists, image/form runs, float-aware
+layout) and 4b (real image loading) are done. Images are fetched and decoded
+with stb_image (PNG/GIF/JPEG/BMP), laid out inline or as left/right floats
+with text wrapping, support `width`/`height`/`hspace`/`vspace`/`border`/
+`align`, link-click images, and fall back to `[alt]`/`[image]` text when
+missing, failed, oversized, or disabled (**SELECT+X** toggles images and
+reloads; persisted in `data/settings.txt`). Tables (4c), forms (4d) and
+bookmarks/start page (4e) are next.
 
 What works:
 
@@ -48,21 +51,28 @@ What works:
   TLS 1.3. `--insecure` exists for debugging only.
 - **Text & encoding:** Terminus bitmap fonts (8×16, 12×24, 16×32; regular and
   bold), UTF-8 with Latin-1/Windows-1252 fallback, entity decoding via Gumbo.
+- **Images:** PNG, GIF (first frame), JPEG and BMP via vendored stb_image.
+  Relative `src` URLs are fetched after the HTML with a 1.5 MB download cap,
+  1.5 MP per image, 20 images per page and an 8 MB decoded budget. Inline
+  images are baseline aligned; `align=left/right` floats wrap text; `width`/
+  `height` scale (fit-to-width for oversized images), `border` draws a 1 px
+  frame, `alt` shows when an image cannot be loaded or is disabled.
 - **On-screen keyboard:** 10-column D-pad keyboard with a QWERTY letter layer,
   symbols layer, one-shot shift, caret movement, backspace, shortcut keys,
   and a horizontal-scrolling address field.
 - **Rendering:** wrapping viewport, scrollbar, pointer acceleration, edge
   scrolling, idle redraw suppression, body/font colors, hover outlines.
 
-Still to come: **M4** real images (PNG/GIF/JPEG), table layout, forms and GET
-submission, bookmarks and a generated start page. **M5** performance (dirty
-rects / partial redraw), a smaller mbedTLS configuration, packaging polish.
+Still to come: **M4c** real table layout, **M4d** forms and GET submission,
+**M4e** bookmarks and a generated start page. **M5** performance (dirty rects /
+partial redraw), a smaller mbedTLS configuration, packaging polish.
 
 Known limits: no JavaScript or author CSS; tables are flattened into text rows
-with cell separators; images are shown as `[alt]`/`[image]`; only Latin-1
-glyphs are in the bitmap fonts (other Unicode shows `?`); gzip responses,
-cookies and POST are not implemented; link clicks for `mailto:`/`javascript:`
-and other unsupported schemes are non-clickable.
+with cell separators; inline forms controls are rendered as placeholders and
+are not interactive yet; images have no SVG or animated GIF support; only
+Latin-1 glyphs are in the bitmap fonts (other Unicode shows `?`); gzip
+responses, cookies and POST are not implemented; link clicks for
+`mailto:`/`javascript:` and other unsupported schemes are non-clickable.
 
 The roadmap is in [`docs/PLAN.md`](docs/PLAN.md); device quirks are in
 [`docs/DEVICE.md`](docs/DEVICE.md).
@@ -91,6 +101,8 @@ Vendored dependencies:
   re-downloads the pinned tarball.
 - **mbedTLS 3.6.2** under `third_party/mbedtls/` (Apache-2.0); `make
   fetch-mbedtls` refreshes it.
+- **stb_image v2.34** under `third_party/stb/` (public domain/MIT); `make
+  fetch-stb` refreshes it.
 - **Terminus 4.49.1** glyphs generated into `src/text/fonts_data.c`; `make
   fonts` regenerates them.
 - **CA bundle:** `app/res/cacert.pem` (Mozilla bundle via curl.se).
@@ -127,6 +139,7 @@ Useful runtime options (`navinet --help`): `--url URL` / `NAVINET_URL`,
 | SELECT + L1 / R1 | Page up / down |
 | SELECT + D-pad up/down | Scroll 32 px |
 | Y or X | Open the address bar and on-screen keyboard |
+| SELECT + X | Toggle image loading on/off and reload the page |
 | START | Reload current URL |
 | MENU | Start page (`navinet://start`) |
 | SELECT + MENU | Quit |
@@ -165,8 +178,10 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
 - `src/layout/`: recursive block layout, float context for left/right images,
   line breaking, draw ops (`OP_TEXT`, `OP_RECT`, `OP_HLINE`, `OP_IMAGE`,
   `OP_CONTROL`).
-- `src/image/`, `src/form/`: image and form/control data structures (4a
-  foundation; fetch/decode and interaction arrive in 4b/4d).
+- `src/image/`: image data model, stb_image wrapper (`image_probe`/
+  `image_decode`, 4096 max dimension, 1.5 MP cap), and loader-side fetching.
+- `src/form/`: form/control data structures (4a foundation; interaction
+  arrives in 4d).
 - `src/text/`: bitmap fonts and UTF-8.
 - `src/ui/osk.*`: keyboard layers and labels; `src/ui/browser.c`: chrome, OSK,
   editing, pointer/hover hit-testing, history, navigation requests.
@@ -179,9 +194,10 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
   SELECT=rightctrl, START=enter, MENU=esc). `keymon` keeps working.
 - Apps live in `/mnt/SDCARD/App/<name>/`; NaviNet ships `res/cacert.pem` and
   `licenses/` inside its folder.
-- Device measurements (M3): example.com / info.cern.ch fetch in ~1 s including
+- Device measurements (M4b): example.com / info.cern.ch fetch in ~1 s including
   startup; Hacker News loads via Gumbo with ~4.1 MB RSS while idle and ~0 CPU
-  when idle. Binary ~4.5 MB (default mbedTLS + Gumbo configurations).
+  when idle. Local image fixture page renders inline/floated images, borders
+  and alt fallback on device. Binary ~4.7 MB (default mbedTLS + Gumbo + stb_image).
 
 ## Third-party
 

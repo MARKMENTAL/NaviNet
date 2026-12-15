@@ -2,9 +2,11 @@
 #include "ui/browser.h"
 #include "ui/demo.h"
 #include "ui/osk.h"
+#include "ui/settings.h"
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void send_key(struct browser *b, enum navinet_key key, bool pressed, double now)
@@ -18,11 +20,15 @@ static void send_key(struct browser *b, enum navinet_key key, bool pressed, doub
 
 int main(void)
 {
+    setenv("NAVINET_DATA_DIR", "build/host/browser-data", 1);
+    remove("build/host/browser-data/settings.txt");
+
     struct document *doc = demo_document();
     assert(doc != NULL);
 
     struct browser b;
     browser_init(&b, doc, 640, 480);
+    assert(b.images_enabled);
     assert(b.viewport_h > 300);
     assert(b.max_scroll > 0);
     assert(b.pointer_x > 0 && b.pointer_y > 0);
@@ -212,6 +218,26 @@ int main(void)
                             message_document("https://other.example/", "Other", "x"));
     assert(b.history_count == 2 && b.history_index == 1);
     assert(strcmp(b.history[1], "https://other.example/") == 0);
+
+    /* SELECT + X toggles images, persists the setting and reloads. */
+    assert(b.images_enabled);
+    send_key(&b, NK_SELECT, true, 5.6);
+    send_key(&b, NK_X, true, 5.61);
+    send_key(&b, NK_X, false, 5.62);
+    send_key(&b, NK_SELECT, false, 5.63);
+    assert(!b.images_enabled);
+    assert(!settings_images_enabled());
+    assert(browser_take_pending(&b, pending, sizeof(pending)));
+    assert(strcmp(pending, "https://other.example/") == 0);
+
+    send_key(&b, NK_SELECT, true, 5.7);
+    send_key(&b, NK_X, true, 5.71);
+    send_key(&b, NK_X, false, 5.72);
+    send_key(&b, NK_SELECT, false, 5.73);
+    assert(b.images_enabled);
+    assert(settings_images_enabled());
+    assert(browser_take_pending(&b, pending, sizeof(pending)));
+    assert(strcmp(pending, "https://other.example/") == 0);
 
     /* SELECT + MENU quits. */
     assert(!b.quit);

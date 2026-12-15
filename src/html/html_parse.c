@@ -2,6 +2,7 @@
 
 #include "gumbo.h"
 #include "html/color.h"
+#include "image/image.h"
 #include "net/url.h"
 #include "platform/log.h"
 
@@ -10,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define MAX_DEPTH 160
 
@@ -272,6 +274,118 @@ static void resolve_link(struct builder *b, GumboElement *el,
     (void)st;
 }
 
+
+static int parse_dim_attr(const GumboAttribute *attr)
+{
+    if (attr == NULL || attr->value == NULL) {
+        return 0;
+    }
+    const char *s = attr->value;
+    while (*s == ' ' || *s == '\t') {
+        s++;
+    }
+    if (!isdigit((unsigned char)*s)) {
+        return 0;
+    }
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (end != NULL) {
+        while (*end == ' ' || *end == '\t') {
+            end++;
+        }
+        if (*end == '%') {
+            return 0;
+        }
+    }
+    if (v < 1) {
+        return 0;
+    }
+    if (v > IMAGE_MAX_DIMENSION) {
+        v = IMAGE_MAX_DIMENSION;
+    }
+    return (int)v;
+}
+
+static int parse_space_attr(const GumboAttribute *attr)
+{
+    if (attr == NULL || attr->value == NULL) {
+        return 0;
+    }
+    const char *s = attr->value;
+    while (*s == ' ' || *s == '\t') {
+        s++;
+    }
+    if (!isdigit((unsigned char)*s)) {
+        return 0;
+    }
+    long v = strtol(s, NULL, 10);
+    if (v < 0) {
+        v = 0;
+    }
+    if (v > 200) {
+        v = 200;
+    }
+    return (int)v;
+}
+
+static char parse_align_attr(const GumboAttribute *attr)
+{
+    if (attr == NULL || attr->value == NULL) {
+        return 0;
+    }
+    if (strcasecmp(attr->value, "left") == 0) {
+        return 'L';
+    }
+    if (strcasecmp(attr->value, "right") == 0) {
+        return 'R';
+    }
+    return 0;
+}
+
+static struct image *find_or_create_image(struct document *doc, const char *url,
+                                          const char *alt, int aw, int ah, char align,
+                                          int hspace, int vspace, bool border)
+{
+    if (url == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < doc->nimages; i++) {
+        struct image *img = doc->images[i];
+        if (img->url != NULL && strcmp(img->url, url) == 0 &&
+            ((img->alt == NULL && alt == NULL) ||
+             (img->alt != NULL && alt != NULL && strcmp(img->alt, alt) == 0)) &&
+            img->attr_width == aw && img->attr_height == ah &&
+            img->align == align && img->hspace == hspace &&
+            img->vspace == vspace && img->border == border) {
+            return img;
+        }
+    }
+    struct image *img = doc_add_image(doc);
+    if (img == NULL) {
+        return NULL;
+    }
+    image_set_url(img, url);
+    image_set_alt(img, alt);
+    size_t alen = alt != NULL ? strlen(alt) : 0;
+    char *fb = malloc(alen + 8);
+    if (fb != NULL) {
+        if (alen > 0) {
+            snprintf(fb, alen + 8, "[%s]", alt);
+        } else {
+            snprintf(fb, alen + 8, "[image]");
+        }
+        image_set_fallback(img, fb);
+        free(fb);
+    }
+    img->attr_width = aw;
+    img->attr_height = ah;
+    img->align = align;
+    img->hspace = hspace;
+    img->vspace = vspace;
+    img->border = border;
+    return img;
+}
+
 static void walk_element(struct builder *b, GumboNode *node, const struct style_state *st,
                          int depth)
 {
@@ -453,10 +567,39 @@ static void walk_element(struct builder *b, GumboNode *node, const struct style_
     }
     if (tag == GUMBO_TAG_IMG) {
         GumboAttribute *alt = gumbo_get_attribute(&el->attributes, "alt");
-        if (alt != NULL && alt->value != NULL && alt->value[0] != '\0') {
-            add_placeholder(b, "[", alt->value, "]", st);
-        } else {
-            add_placeholder(b, "[", "image", "]", st);
+        const char *alt_val = (alt != NULL && alt->value != NULL) ? alt->value : "";
+        GumboAttribute *src = gumbo_get_attribute(&el->attributes, "src");
+        if (src == NULL || src->value == NULL || src->value[0] == '\0') {
+            add_placeholder(b, "[", alt_val[0] != '\0' ? alt_val : "image", "]", st);
+            return;
+        }
+        struct url u;
+        char err[128];
+        char abs_url[URL_MAX];
+        if (url_resolve(b->base_url, src->value, &u, err, sizeof(err)) != 0 ||
+            (strcmp(u.scheme, "http") != 0 && strcmp(u.scheme, "https") != 0) ||
+            url_to_string(&u, abs_url, sizeof(abs_url)) != 0) {
+            add_placeholder(b, "[", alt_val[0] != '\0' ? alt_val : "image", "]", st);
+            return;
+        }
+        int aw = parse_dim_attr(gumbo_get_attribute(&el->attributes, "width"));
+        int ah = parse_dim_attr(gumbo_get_attribute(&el->attributes, "height"));
+        char align = parse_align_attr(gumbo_get_attribute(&el->attributes, "align"));
+        int hspace = parse_space_attr(gumbo_get_attribute(&el->attributes, "hspace"));
+        int vspace = parse_space_attr(gumbo_get_attribute(&el->attributes, "vspace"));
+        GumboAttribute *border_attr = gumbo_get_attribute(&el->attributes, "border");
+        bool border = border_attr != NULL &&
+                      (border_attr->value == NULL || border_attr->value[0] == '\0' ||
+                       atoi(border_attr->value) > 0);
+        struct image *img = find_or_create_image(b->doc, abs_url, alt_val, aw, ah, align,
+                                                 hspace, vspace, border);
+        if (img == NULL) {
+            add_placeholder(b, "[", alt_val[0] != '\0' ? alt_val : "image", "]", st);
+            return;
+        }
+        struct block *block = ensure_block(b);
+        if (block != NULL) {
+            block_add_image_run(block, img, st->href);
         }
         return;
     }

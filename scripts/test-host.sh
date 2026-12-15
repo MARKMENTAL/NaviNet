@@ -38,3 +38,4 @@ PY
 ./build/host/test_charset
 ./build/host/test_html
 ./build/host/test_foundation
+./build/host/test_image

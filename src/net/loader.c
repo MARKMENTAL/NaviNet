@@ -2,6 +2,7 @@
 
 #include "doc/document.h"
 #include "html/html_parse.h"
+#include "image/image.h"
 #include "net/charset.h"
 #include "net/http.h"
 #include "net/url.h"
@@ -76,8 +77,85 @@ static bool starts_with_html(const unsigned char *body, size_t len)
     return i < len && body[i] == '<';
 }
 
+#define IMAGE_MAX_DOWNLOAD (1536u * 1024u)
+#define IMAGE_DECODED_BUDGET (8u * 1024u * 1024u)
+#define IMAGE_MAX_FETCHES 20
+
+static void load_document_images(struct document *doc, struct net_ctx *net, bool enabled)
+{
+    if (doc == NULL) {
+        return;
+    }
+    size_t budget = IMAGE_DECODED_BUDGET;
+    int attempts = 0;
+    for (int i = 0; i < doc->nimages; i++) {
+        struct image *img = doc->images[i];
+        if (img == NULL) {
+            continue;
+        }
+        if (!enabled) {
+            img->failed = true;
+            continue;
+        }
+        if (img->loaded && img->pixels != NULL) {
+            continue;
+        }
+        if (img->url == NULL || img->url[0] == '\0') {
+            img->failed = true;
+            continue;
+        }
+        if (attempts >= IMAGE_MAX_FETCHES) {
+            img->failed = true;
+            continue;
+        }
+        attempts++;
+
+        struct http_opts opts;
+        memset(&opts, 0, sizeof(opts));
+        opts.timeout_ms = 15000;
+        opts.max_body = IMAGE_MAX_DOWNLOAD;
+        struct http_response resp;
+        char ierr[160];
+        ierr[0] = '\0';
+        if (http_get(net, img->url, &opts, &resp, ierr, sizeof(ierr)) != 0) {
+            log_info("image %s: %s", img->url, ierr[0] != '\0' ? ierr : "fetch failed");
+            img->failed = true;
+            continue;
+        }
+        if (resp.status < 200 || resp.status >= 300) {
+            log_info("image %s: HTTP %d", img->url, resp.status);
+            img->failed = true;
+            http_response_free(&resp);
+            continue;
+        }
+        int w = 0;
+        int h = 0;
+        if (image_probe(resp.body, resp.body_len, &w, &h) != 0) {
+            log_info("image %s: unsupported or too large", img->url);
+            img->failed = true;
+            http_response_free(&resp);
+            continue;
+        }
+        size_t need = (size_t)w * (size_t)h * sizeof(uint32_t);
+        if (need > budget) {
+            log_info("image %s: page image budget exceeded", img->url);
+            img->failed = true;
+            http_response_free(&resp);
+            continue;
+        }
+        if (image_decode(img, resp.body, resp.body_len, ierr, sizeof(ierr)) != 0) {
+            log_info("image %s: %s", img->url, ierr[0] != '\0' ? ierr : "decode failed");
+            img->failed = true;
+            http_response_free(&resp);
+            continue;
+        }
+        budget -= need;
+        http_response_free(&resp);
+    }
+}
+
 struct document *load_url_document(struct net_ctx *net, const char *url,
-                                   char *err, size_t errlen)
+                                   bool images_enabled, char *err, size_t errlen)
 {
     struct http_response resp;
     if (http_get(net, url, NULL, &resp, err, errlen) != 0) {
@@ -138,6 +216,9 @@ struct document *load_url_document(struct net_ctx *net, const char *url,
     struct document *doc;
     if (is_html) {
         doc = html_parse_document(utf8, utf8_len, resp.final_url, fallback_title);
+        if (doc != NULL) {
+            load_document_images(doc, net, images_enabled);
+        }
     } else if (is_plain) {
         doc = doc_create("", "");
         if (doc != NULL) {
