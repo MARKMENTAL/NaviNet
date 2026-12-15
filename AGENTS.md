@@ -30,7 +30,9 @@ generated start page) are done. M5 is complete (NaviNet v0.1.0): 5a
 (dirty-rect rendering, partial presents, scroll-shifting backbuffer redraws),
 5b (measure-only layout efficiency), 5c (trimmed mbedTLS config + stripped
 release binary), 5d (text size presets + fit-to-width polish) and 5e
-(packaging polish, GPLv3 licensing and device soak) are done. See
+(packaging polish, GPLv3 licensing and device soak) are done. M6 is complete:
+start-page settings, terminal color themes (page + chrome), selectable
+Terminus/Nerd font families and broader BMP UTF-8/Nerd glyph support. See
 `docs/PLAN.md` for the full architecture, feature scope and roadmap.
 
 ## Layout
@@ -39,7 +41,7 @@ release binary), 5d (text size presets + fit-to-width polish) and 5e
 src/main.c             app modes, navigation glue, loading/error flow
 src/platform/          fbdev, evdev, logging
 src/canvas/            clipping canvas, PPM screenshots, VGA canvas_text helper
-src/text/              UTF-8, font metrics/draw, generated Terminus data, text-size enum
+src/text/              UTF-8, font metrics/draw, Terminus/Nerd generated data, font-family/text-size enums
 src/doc/               recursive block_list document tree; owns text/urls/images/forms
 src/layout/            recursive layout, float context, line breaking, OP_TEXT/RECT/HLINE/IMAGE/CONTROL
 src/image/             image model, stb_image decode/probe, fallback/attrs; fetch in loader (4b)
@@ -47,11 +49,13 @@ src/form/              form/form_control model, options, defaults/reset, GET que
 third_party/stb/       vendored stb_image.h v2.34 + LICENSE
 src/net/               url, charset, HTTP/1.1, mbedTLS TLS/config, fetch-to-document loader
 src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names
-src/ui/                browser chrome/state, OSK, start page, bookmarks, settings, storage, pointer, test pattern
+src/ui/                browser chrome/state, OSK, start page, themes, bookmarks, settings, storage, pointer, test pattern
 third_party/gumbo/     vendored Gumbo 0.10.1 (src/, COPYING)
 third_party/mbedtls/   vendored mbedTLS 3.6.2 (library/, include/, LICENSE)
+nerd-fonts/           source TTF/OTF for selectable Nerd Font families
+themes.toml           source terminal color themes (39)
 app/                   OnionOS app (config.json, launch.sh, icon.png, res/cacert.pem, licenses/)
-scripts/               toolchain, fonts, mbedTLS, deploy, run, screenshot, icon
+scripts/               toolchain, font/theme generators, mbedTLS, deploy, run, screenshot, icon
 docs/                  device notes and plan
 ```
 
@@ -60,9 +64,11 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 15 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, textsize, input, 180° blit)
+make test-host         # native tests: 17 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, textsize, theme, font, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
-make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1
+make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1 (all BMP glyphs)
+make nerd-fonts        # regenerate src/text/nerd_fonts_data.c from nerd-fonts/ (Pillow)
+make themes            # regenerate src/ui/themes_data.c from themes.toml
 make fetch-mbedtls     # re-vendor third_party/mbedtls from pinned mbedTLS 3.6.2
 make fetch-gumbo       # re-vendor third_party/gumbo from pinned Gumbo 0.10.1
 make fetch-stb         # re-vendor third_party/stb/stb_image.h (pinned v2.34)
@@ -109,7 +115,8 @@ dynamically; vendor everything else statically.
 - All app writes go under `app/data/` on the device (logs, screenshots,
   settings, bookmarks). Use `ui/storage.*` for `NAVINET_DATA_DIR`/`data` paths.
 - Prefer bitmap fonts and 1-bit glyph blits; this device has no GPU.
-- Fonts are `const struct font` objects; pass `&font_body`, `&font_small`, etc.
+- Fonts are `const struct font` objects; use `layout_fonts_for_family()` for
+  page faces and `&font_small`/`&font_body` for chrome controls as appropriate.
 - Layout ops (`OP_TEXT`, `OP_RECT`, `OP_HLINE`) use page coordinates; the
   browser translates by `viewport_y - scroll_y` and clips to the viewport.
 - Browser controls (M3): D-pad moves the pointer, hovering a link outlines it
@@ -240,14 +247,42 @@ dynamically; vendor everything else statically.
   builds. Soak: 12-URL matrix x2 rounds (24 loads) all exit 0; local fixtures +
   remote sites verified; idle example.com 0 CPU ticks/5s, ~3.3 MB VmHWM;
   Hacker News ~4.2 MB VmHWM, 2 ticks/5s, stable RSS.
+- M6 settings/fonts/themes: `struct navinet_settings` holds images, text_size,
+  font_family and theme_index; `settings_load`/`settings_save` atomically write
+  `images=`, `text_size=`, `font=0..3`, `theme=<name>` to `settings.txt` with
+  existing wrappers preserved. Start page (`ui/start_page.c`) generates Search,
+  Settings (font/text size/images selects + Apply, action
+  `navinet://settings`), Bookmarks, Quick links and a 2-column Themes table of
+  `navinet://settings?theme=N` links. Browser intercepts internal
+  `navinet://settings` form submits and link clicks, applies/validates fields,
+  updates in-memory state, relayouts and requests `navinet://start` reload.
+  `src/text/text_size.h`/`font_family.h` define enums; `layout_fonts_for_family`
+  prebuilds Compact/Normal/Large role maps for Terminus + ProggyClean CE +
+  BigBlueTermPlus + DepartureMono. Terminus `scripts/gen-fonts.py` now embeds
+  all ~1355 BMP glyphs per face with sparse ranges; Nerd bitmap faces in
+  `src/text/nerd_fonts_data.c` are generated from `nerd-fonts/` TTF/OTF by
+  `scripts/gen-nerd-fonts.py` (Pillow/FreeType; BMP U+0020..FFFF only, no
+  supplementary Material Design U+F0001..F1AF0), three roles matching 16/24/32
+  line heights, shared regular/synthetic-bold structs, Nerd→Terminus fallback.
+  `struct font` has 32-bit glyph bit offsets, sorted `font_range` tables,
+  fallback pointer and `synthetic_bold`; `font_glyph_from` resolves source for
+  width/draw. `themes.toml` (39 themes) is compiled by `scripts/gen-themes.py`
+  into `src/ui/themes_data.c`; `ui/theme.c` exposes Default + named lookup.
+  `struct ui_theme` covers page/chrome/controls/OSK/scrollbars; named themes
+  override site colors and chrome, Default keeps original behavior. Browser and
+  layout use runtime theme pointers through `layout_options`; tests:
+  `tests/test_theme.c`, `tests/test_font.c`, `tests/fixtures/utf8_nerd.html`.
+  Source Nerd font licenses/notice are in `app/licenses/`; current stripped
+  package ~3.9 MB (~6.8 MB unstripped), release zip ~1.6 MB (M6 approved 3–4 MB
+  binary budget).
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body
   cap.
 - Gumbo uses its default build; mbedTLS uses the NaviNet user config above.
-  `build/arm/navinet` is ~3.7 MB unstripped with debug info (~750 KB text);
-  `app/navinet` is stripped to ~739 KB in v0.1.0. Peak RAM remains dominated
-  by image decoded budget (8 MB cap).
+  After M6 `build/arm/navinet` is ~6.8 MB unstripped and `app/navinet` ~3.9 MB
+  stripped (font bitmap data dominates rodata); release zip ~1.6 MB. Peak RAM
+  remains dominated by image decoded budget (8 MB cap).
 - Project license: GNU GPLv3 (`LICENSE`; packaged in
   `app/licenses/NaviNet-GPL-3.0.txt`). Bundled third-party components are
   GPLv3-compatible and documented in `THIRD_PARTY.md` / `app/licenses/`.

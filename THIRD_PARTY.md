@@ -18,6 +18,10 @@ GPLv3 redistribution and are used under their respective licenses.
 | CA root bundle | Mozilla bundle via [curl.se/ca](https://curl.se/ca/) dated 2026-12-03 (113 certs) | MPL-2.0 | TLS trust anchors, `app/res/cacert.pem`; license in `app/licenses/MPL-2.0.txt` |
 | [Terminus Font](https://terminus-font.sourceforge.net/) | 4.49.1 | SIL OFL 1.1 | Browser bitmap fonts (sizes 8×16, 12×24, 16×32; regular + bold). Generated data lives in `src/text/fonts_data.c`; license text is in `app/licenses/`. |
 | VGA 8×16 bitmap font | Debian `console-setup` `Lat15-VGA16.psf.gz` | Public-domain VGA glyphs | M0 diagnostic screen and `canvas_text` helper |
+| [ProggyClean CE Nerd Font](https://github.com/ryanoasis/nerd-fonts) | 3.5.1 (based on ProggyClean) | MIT | Selectable page font / Nerd glyphs; source in `nerd-fonts/`, generated bitmaps in `src/text/nerd_fonts_data.c`; notice/license in `app/licenses/NerdFonts-NOTICE.txt` and `ProggyClean-MIT.txt` |
+| [BigBlueTermPlus Nerd Font](https://github.com/ryanoasis/nerd-fonts) | 3.4.0 | CC BY-SA 4.0 (GPLv3-compatible) | Selectable page font / Nerd glyphs; source in `nerd-fonts/`, generated bitmaps in `src/text/nerd_fonts_data.c`; notice/license in `app/licenses/NerdFonts-NOTICE.txt` and `BigBlueTermPlus-CC-BY-SA-4.0.txt` |
+| [DepartureMono Nerd Font](https://github.com/ryanoasis/nerd-fonts) | 3.5.1 | SIL OFL 1.1 | Selectable page font / Nerd glyphs; source in `nerd-fonts/`, generated bitmaps in `src/text/nerd_fonts_data.c`; notice/license in `app/licenses/NerdFonts-NOTICE.txt` and `DepartureMono-OFL.txt` |
+| `themes.toml` color palettes | project-supplied | GPLv3 | Terminal-style page/chrome color themes; generated data in `src/ui/themes_data.c` |
 
 Pinned tarball hashes:
 
@@ -36,4 +40,6 @@ Regenerate/update vendor sources with `make fonts`, `make fetch-mbedtls`,
 Nothing GPL-incompatible is linked into the browser. The GPLv3 toolchain is
 used only as a build tool; release binaries link libc/libm dynamically against
 the device glibc 2.28. The full license texts for NaviNet and all bundled
-components ship in `app/licenses/`.
+components ship in `app/licenses/`. The bundled Nerd Font files are rasterized
+into BMP-only bitmap tables (supplementary-plane Material Design icons are
+omitted); source TTF/OTF files live in `nerd-fonts/` for regeneration.

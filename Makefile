@@ -40,7 +40,8 @@ LDLIBS        := -lm
 STRIP         ?= $(CROSS)strip
 
 .PHONY: all arm host clean package deploy run shot dist icon fetch-toolchain \
-        fetch-mbedtls fetch-gumbo fetch-stb host-smoke test-host print-toolchain
+        fetch-mbedtls fetch-gumbo fetch-stb host-smoke test-host print-toolchain \
+        themes nerd-fonts
 
 all: arm
 
@@ -89,7 +90,8 @@ HOST_TESTS   := build/host/test_text build/host/test_layout \
                 build/host/test_foundation build/host/test_image \
                 build/host/test_table build/host/test_form \
                 build/host/test_bookmarks build/host/test_render \
-                build/host/test_textsize
+                build/host/test_textsize build/host/test_theme \
+                build/host/test_font
 
 -include $(ARM_OBJ:.o=.d) $(HOST_OBJ:.o=.d) $(HOST_TESTS:=.d)
 
@@ -142,6 +144,12 @@ fetch-toolchain:
 
 fonts:
 	./scripts/fetch-fonts.sh
+
+nerd-fonts:
+	python3 scripts/gen-nerd-fonts.py --root . --out src/text/nerd_fonts_data.c
+
+themes:
+	python3 scripts/gen-themes.py --toml themes.toml --out src/ui/themes_data.c
 
 fetch-mbedtls:
 	./scripts/fetch-mbedtls.sh

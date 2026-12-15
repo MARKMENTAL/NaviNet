@@ -172,9 +172,15 @@ static void test_start_page(void)
     assert(doc != NULL);
     assert(doc->url != NULL && strcmp(doc->url, "navinet://start") == 0);
     assert(doc->title != NULL && strcmp(doc->title, "NaviNet - Start") == 0);
-    assert(doc->nforms == 1);
-    struct form *form = doc->forms[0];
-    assert(strcmp(form->action, "http://frogfind.com/") == 0);
+    assert(doc->nforms == 2);
+    struct form *form = NULL;
+    for (int i = 0; i < doc->nforms; i++) {
+        if (doc->forms[i]->action != NULL &&
+            strcmp(doc->forms[i]->action, "http://frogfind.com/") == 0) {
+            form = doc->forms[i];
+        }
+    }
+    assert(form != NULL);
     assert(strcmp(form->method, "get") == 0);
     struct form_control *q = find_control_by_name(form, "q");
     assert(q != NULL && q->kind == FC_TEXT);
@@ -197,7 +203,7 @@ static void test_start_page(void)
             if (l.ops[i].control == submit) saw_submit = true;
         }
     }
-    assert(controls == 2 && saw_q && saw_submit);
+    assert(controls == 6 && saw_q && saw_submit);
     layout_free(&l);
 
     /* Submitting the generated start-page form goes to FrogFind. */

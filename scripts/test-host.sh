@@ -44,3 +44,5 @@ PY
 ./build/host/test_bookmarks
 ./build/host/test_render
 ./build/host/test_textsize
+./build/host/test_theme
+./build/host/test_font

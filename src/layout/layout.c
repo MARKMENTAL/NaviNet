@@ -17,43 +17,56 @@
 #define TEXT_LEADING 3
 #define MAX_TABLE_COLS 64
 
-static const struct layout_fonts fonts_compact = {
-    &font_small,
-    &font_small_bold,
-    &font_small,
-    &font_small_bold,
-    &font_body,
-    &font_body_bold,
-};
+#define LAYOUT_FONT_PRESETS(prefix, small, small_bold, body, body_bold, heading, heading_bold) \
+    static const struct layout_fonts prefix##_compact = { \
+        small, small_bold, small, small_bold, body, body_bold }; \
+    static const struct layout_fonts prefix##_normal = { \
+        small, small_bold, body, body_bold, heading, heading_bold }; \
+    static const struct layout_fonts prefix##_large = { \
+        body, body_bold, heading, heading_bold, heading, heading_bold };
 
-static const struct layout_fonts fonts_normal = {
-    &font_small,
-    &font_small_bold,
-    &font_body,
-    &font_body_bold,
-    &font_heading,
-    &font_heading_bold,
-};
-
-static const struct layout_fonts fonts_large = {
-    &font_body,
-    &font_body_bold,
-    &font_heading,
-    &font_heading_bold,
-    &font_heading,
-    &font_heading_bold,
-};
+LAYOUT_FONT_PRESETS(terminus, &font_small, &font_small_bold, &font_body, &font_body_bold,
+                    &font_heading, &font_heading_bold)
+LAYOUT_FONT_PRESETS(proggy, &font_proggy_small, &font_proggy_small_bold,
+                    &font_proggy_body, &font_proggy_body_bold,
+                    &font_proggy_heading, &font_proggy_heading_bold)
+LAYOUT_FONT_PRESETS(bigblue, &font_bigblue_small, &font_bigblue_small_bold,
+                    &font_bigblue_body, &font_bigblue_body_bold,
+                    &font_bigblue_heading, &font_bigblue_heading_bold)
+LAYOUT_FONT_PRESETS(departure, &font_departure_small, &font_departure_small_bold,
+                    &font_departure_body, &font_departure_body_bold,
+                    &font_departure_heading, &font_departure_heading_bold)
 
 const struct layout_fonts *layout_fonts_for(enum text_size_mode mode)
 {
-    switch (mode) {
-    case TEXT_SIZE_COMPACT:
-        return &fonts_compact;
-    case TEXT_SIZE_LARGE:
-        return &fonts_large;
-    case TEXT_SIZE_NORMAL:
+    return layout_fonts_for_family(mode, FONT_FAMILY_TERMINUS);
+}
+
+const struct layout_fonts *layout_fonts_for_family(enum text_size_mode mode,
+                                                   enum font_family family)
+{
+    int index = (int)mode;
+    if (index < TEXT_SIZE_COMPACT || index > TEXT_SIZE_LARGE) {
+        index = TEXT_SIZE_NORMAL;
+    }
+    switch (family) {
+    case FONT_FAMILY_PROGGY_CLEAN:
+        return index == TEXT_SIZE_COMPACT ? &proggy_compact
+                                          : (index == TEXT_SIZE_LARGE ? &proggy_large
+                                                                      : &proggy_normal);
+    case FONT_FAMILY_BIGBLUE_TERM:
+        return index == TEXT_SIZE_COMPACT ? &bigblue_compact
+                                          : (index == TEXT_SIZE_LARGE ? &bigblue_large
+                                                                      : &bigblue_normal);
+    case FONT_FAMILY_DEPARTURE_MONO:
+        return index == TEXT_SIZE_COMPACT ? &departure_compact
+                                          : (index == TEXT_SIZE_LARGE ? &departure_large
+                                                                      : &departure_normal);
+    case FONT_FAMILY_TERMINUS:
     default:
-        return &fonts_normal;
+        return index == TEXT_SIZE_COMPACT ? &terminus_compact
+                                          : (index == TEXT_SIZE_LARGE ? &terminus_large
+                                                                      : &terminus_normal);
     }
 }
 
@@ -112,6 +125,7 @@ struct layout_float {
 struct layout_ctx {
     const struct document *doc;
     const struct layout_fonts *fonts;
+    const struct ui_theme *theme;
     struct layout *out;
     struct layout_float floats[LAYOUT_MAX_FLOATS];
     int align_override;
@@ -394,12 +408,12 @@ static void flush_line(struct layout *out, struct line *ln, const struct font *b
 }
 
 static void block_style_for(enum block_kind kind, const struct layout_fonts *fonts,
-                            struct block_style *bs)
+                            const struct ui_theme *theme, struct block_style *bs)
 {
     memset(bs, 0, sizeof(*bs));
     bs->fonts = fonts;
     bs->font = fonts->body;
-    bs->color = THEME_TEXT;
+    bs->color = theme->text;
     bs->leading = TEXT_LEADING;
     bs->align = ALIGN_LEFT;
 
@@ -412,7 +426,7 @@ static void block_style_for(enum block_kind kind, const struct layout_fonts *fon
         break;
     case BLOCK_H2:
         bs->font = fonts->body_bold;
-        bs->color = THEME_ACCENT;
+        bs->color = theme->accent;
         bs->leading = 4;
         bs->margin_top = 16;
         bs->margin_bottom = 6;
@@ -483,16 +497,25 @@ static const struct font *run_font(const struct block_style *bs, enum block_kind
 }
 
 static uint32_t run_color(const struct document *doc, const struct block_style *bs,
-                          const struct text_run *run)
+                          const struct text_run *run, const struct ui_theme *theme)
 {
+    if (theme->override_page_colors) {
+        if (run->style == STYLE_LINK) {
+            return theme->link;
+        }
+        if (run->style == STYLE_MUTED) {
+            return theme->muted;
+        }
+        return bs->color;
+    }
     if (run->color & DOC_COLOR_SET) {
         return DOC_COLOR_RGB(run->color);
     }
     if (run->style == STYLE_LINK) {
-        return (doc->link_color & DOC_COLOR_SET) ? DOC_COLOR_RGB(doc->link_color) : THEME_LINK;
+        return (doc->link_color & DOC_COLOR_SET) ? DOC_COLOR_RGB(doc->link_color) : theme->link;
     }
     if (run->style == STYLE_MUTED) {
-        return THEME_MUTED;
+        return theme->muted;
     }
     if (doc->text_color & DOC_COLOR_SET) {
         return DOC_COLOR_RGB(doc->text_color);
@@ -819,7 +842,7 @@ static void layout_inline(struct layout_ctx *ctx, const struct block *block,
                     (img->fallback != NULL && img->fallback[0] != '\0') ? img->fallback
                                                                          : "[image]";
                 const struct font *ffont = run_font(bs, block->kind, run->style);
-                uint32_t fcolor = run_color(ctx->doc, bs, run);
+                uint32_t fcolor = run_color(ctx->doc, bs, run, ctx->theme);
                 bool funderline = run->underline || run->style == STYLE_LINK;
                 layout_inline_text(&st, fallback, ffont, fcolor, funderline, href);
                 continue;
@@ -885,7 +908,7 @@ static void layout_inline(struct layout_ctx *ctx, const struct block *block,
         }
 
         const struct font *font = run_font(bs, block->kind, run->style);
-        uint32_t color = run_color(ctx->doc, bs, run);
+        uint32_t color = run_color(ctx->doc, bs, run, ctx->theme);
         bool underline = run->underline || run->style == STYLE_LINK;
         layout_inline_text(&st, run->text, font, color, underline, href);
     }
@@ -917,9 +940,9 @@ static void layout_pre(struct layout_ctx *ctx, const struct block *block,
     int block_h = lines * line_h + pad * 2;
     struct layout *out = ctx->out;
 
-    layout_rect(out, x, *line_top, width, block_h, THEME_PRE_BG);
-    layout_hline(out, x, *line_top, width, THEME_PRE_BORDER);
-    layout_hline(out, x, *line_top + block_h - 1, width, THEME_PRE_BORDER);
+    layout_rect(out, x, *line_top, width, block_h, ctx->theme->pre_bg);
+    layout_hline(out, x, *line_top, width, ctx->theme->pre_border);
+    layout_hline(out, x, *line_top + block_h - 1, width, ctx->theme->pre_border);
 
     int text_x = x + pad;
     int text_w = width - pad * 2;
@@ -936,7 +959,7 @@ static void layout_pre(struct layout_ctx *ctx, const struct block *block,
         if (p == NULL) {
             continue;
         }
-        uint32_t color = run_color(ctx->doc, bs, run);
+        uint32_t color = run_color(ctx->doc, bs, run, ctx->theme);
         bool underline = run->underline || run->style == STYLE_LINK;
         const char *href = run->href;
         const char *line_start = p;
@@ -1110,7 +1133,7 @@ static void measure_block_list_minmax(const struct block_list *list, int *min_w,
             continue;
         }
         struct block_style bs;
-        block_style_for(block->kind, fonts, &bs);
+        block_style_for(block->kind, fonts, ui_theme_default(), &bs);
         int bmin = 0;
         int bmax = 0;
         if (block->kind == BLOCK_TABLE && block->table != NULL) {
@@ -1316,6 +1339,7 @@ static int measure_block_list_height(const struct layout_ctx *ctx,
     memset(&mctx, 0, sizeof(mctx));
     mctx.doc = ctx->doc;
     mctx.fonts = ctx->fonts;
+    mctx.theme = ctx->theme;
     mctx.out = NULL;
     mctx.align_override = ctx->align_override;
     mctx.table_depth = ctx->table_depth;
@@ -1619,8 +1643,9 @@ static void layout_table(struct layout_ctx *ctx, const struct table *table, int 
 
     struct layout *out = ctx->out;
     if (table->bg_color & DOC_COLOR_SET) {
-        layout_rect(out, table_x, table_top, table_total_w, table_total_h,
-                    DOC_COLOR_RGB(table->bg_color));
+        uint32_t bg = ctx->theme->override_page_colors ? ctx->theme->pre_bg
+                                                        : DOC_COLOR_RGB(table->bg_color);
+        layout_rect(out, table_x, table_top, table_total_w, table_total_h, bg);
     }
     for (int r = 0; r < nrows; r++) {
         if (row_refs[r] == NULL) {
@@ -1636,14 +1661,16 @@ static void layout_table(struct layout_ctx *ctx, const struct table *table, int 
                 outer_h += row_h[r + k];
             }
             if (ref->cell->bg_color & DOC_COLOR_SET) {
-                layout_rect(out, col_x[ref->col], row_y[r], ref->outer_w, outer_h,
-                            DOC_COLOR_RGB(ref->cell->bg_color));
+                uint32_t bg = ctx->theme->override_page_colors
+                                  ? ctx->theme->pre_bg
+                                  : DOC_COLOR_RGB(ref->cell->bg_color);
+                layout_rect(out, col_x[ref->col], row_y[r], ref->outer_w, outer_h, bg);
             }
         }
     }
     if (table->border > 0) {
         layout_border_rect(out, table_x, table_top, table_total_w, table_total_h,
-                           THEME_RULE);
+                           ctx->theme->rule);
         for (int r = 0; r < nrows; r++) {
             if (row_refs[r] == NULL) {
                 continue;
@@ -1658,7 +1685,7 @@ static void layout_table(struct layout_ctx *ctx, const struct table *table, int 
                     outer_h += row_h[r + k];
                 }
                 layout_border_rect(out, col_x[ref->col], row_y[r], ref->outer_w,
-                                   outer_h, THEME_RULE);
+                                   outer_h, ctx->theme->rule);
             }
         }
     }
@@ -1723,7 +1750,7 @@ static int layout_block_list(struct layout_ctx *ctx, const struct block_list *li
     for (int i = 0; i < list->nblocks; i++) {
         const struct block *block = &list->blocks[i];
         struct block_style bs;
-        block_style_for(block->kind, ctx->fonts, &bs);
+        block_style_for(block->kind, ctx->fonts, ctx->theme, &bs);
         if (ctx->align_override == HALIGN_CENTER) {
             bs.align = ALIGN_CENTER;
         } else if (ctx->align_override == HALIGN_RIGHT) {
@@ -1732,7 +1759,7 @@ static int layout_block_list(struct layout_ctx *ctx, const struct block_list *li
 
         if (block->kind == BLOCK_HR) {
             line_top += 8;
-            layout_hline(ctx->out, x, line_top, width, THEME_RULE);
+            layout_hline(ctx->out, x, line_top, width, ctx->theme->rule);
             line_top += 1 + 8;
             continue;
         }
@@ -1758,7 +1785,7 @@ static int layout_block_list(struct layout_ctx *ctx, const struct block_list *li
             }
             if (block->kind == BLOCK_LIST) {
                 int baseline = line_top + ctx->fonts->body->ascent;
-                layout_rect(ctx->out, x + 5, baseline - 5, 4, 4, THEME_ACCENT);
+                layout_rect(ctx->out, x + 5, baseline - 5, 4, 4, ctx->theme->accent);
             }
             layout_inline(ctx, block, &bs, content_x, content_w, &line_top);
         }
@@ -1768,8 +1795,8 @@ static int layout_block_list(struct layout_ctx *ctx, const struct block_list *li
     return line_top;
 }
 
-int layout_document_sized(const struct document *doc, int x, int y, int width,
-                          enum text_size_mode size, struct layout *out)
+int layout_document_opts(const struct document *doc, int x, int y, int width,
+                         const struct layout_options *options, struct layout *out)
 {
     if (out == NULL) {
         return -1;
@@ -1782,10 +1809,19 @@ int layout_document_sized(const struct document *doc, int x, int y, int width,
         return 0;
     }
 
+    struct layout_options defaults = {
+        .text_size = TEXT_SIZE_NORMAL,
+        .font_family = FONT_FAMILY_TERMINUS,
+        .theme = ui_theme_default(),
+    };
+    const struct layout_options *opts = options != NULL ? options : &defaults;
+    const struct ui_theme *theme = opts->theme != NULL ? opts->theme : ui_theme_default();
+
     struct layout_ctx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.doc = doc;
-    ctx.fonts = layout_fonts_for(size);
+    ctx.fonts = layout_fonts_for_family(opts->text_size, opts->font_family);
+    ctx.theme = theme;
     ctx.out = out;
 
     int bottom = layout_block_list(&ctx, &doc->body, x, y + PAGE_PAD_TOP, width);
@@ -1795,6 +1831,17 @@ int layout_document_sized(const struct document *doc, int x, int y, int width,
     }
     out->height = bottom + PAGE_PAD_BOTTOM;
     return 0;
+}
+
+int layout_document_sized(const struct document *doc, int x, int y, int width,
+                          enum text_size_mode size, struct layout *out)
+{
+    struct layout_options opts = {
+        .text_size = size,
+        .font_family = FONT_FAMILY_TERMINUS,
+        .theme = ui_theme_default(),
+    };
+    return layout_document_opts(doc, x, y, width, &opts, out);
 }
 
 int layout_document(const struct document *doc, int x, int y, int width,

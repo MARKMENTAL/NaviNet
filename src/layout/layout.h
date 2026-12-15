@@ -3,12 +3,14 @@
 
 #include "doc/document.h"
 #include "text/font.h"
+#include "text/font_family.h"
 #include "text/text_size.h"
 
 #include <stdint.h>
 
 struct image;
 struct form_control;
+struct ui_theme;
 
 struct layout_fonts {
     const struct font *small;
@@ -20,6 +22,14 @@ struct layout_fonts {
 };
 
 const struct layout_fonts *layout_fonts_for(enum text_size_mode mode);
+const struct layout_fonts *layout_fonts_for_family(enum text_size_mode mode,
+                                                  enum font_family family);
+
+struct layout_options {
+    enum text_size_mode text_size;
+    enum font_family font_family;
+    const struct ui_theme *theme;
+};
 
 enum op_type {
     OP_TEXT = 0,
@@ -61,7 +71,9 @@ void layout_free(struct layout *layout);
  * Returns 0 on success; layout->height is the full document height. */
 int layout_document_sized(const struct document *doc, int x, int y, int width,
                           enum text_size_mode size, struct layout *out);
-/* Convenience wrapper using TEXT_SIZE_NORMAL. */
+int layout_document_opts(const struct document *doc, int x, int y, int width,
+                         const struct layout_options *options, struct layout *out);
+/* Convenience wrapper using TEXT_SIZE_NORMAL / Terminus / Default theme. */
 int layout_document(const struct document *doc, int x, int y, int width,
                     struct layout *out);
 

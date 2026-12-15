@@ -153,9 +153,17 @@ statically linked; only libc/libm/libpthread should be dynamic.
   RSS. Release zip: ~486 KB, containing `LICENSE`, `README.md`,
   `THIRD_PARTY.md`, `licenses/`, `res/`, `config.json`, `launch.sh`, `icon.png`,
   stripped `navinet` and empty `data/`; launch.sh/navinet are 755 in the zip.
-- Shipped binary is ~739 KB stripped after M5d/M5e (under the 2 MB budget);
-  unstripped `build/arm/navinet` is ~3.7 MB with debug sections (~750 KB text).
-  Static mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,
+- M6 device test: expanded font/theme build verified on device for the start
+  page (Dracula theme + ProggyClean CE Nerd Font showing selected font control),
+  and `tests/fixtures/utf8_nerd.html` rendered with ProggyClean CE (Nerd icons),
+  Terminus + Nord (Powerline native to Terminus, non-Terminus icons fall back to
+  `?`) and DepartureMono + Gruvbox Light — all exit 0. Bundled fonts include
+  Terminus all-BMP plus BMP-only Nerd Fonts (supplementary Material Design
+  fonts omitted); theme changes recolor header/footer/page/controls/OSK.
+- M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
+  binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
+  mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,
   `--gc-sections`. Project license: GPLv3 (`LICENSE` and
-  `licenses/NaviNet-GPL-3.0.txt`).
+  `licenses/NaviNet-GPL-3.0.txt`); Nerd font licenses/notice also in
+  `licenses/`.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).

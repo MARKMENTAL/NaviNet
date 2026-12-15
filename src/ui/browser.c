@@ -333,10 +333,96 @@ static void request_navigation(struct browser *b, const char *url,
     b->nav_mode = mode;
 }
 
+static void browser_relayout(struct browser *b);
+
+static bool query_value(const char *query, const char *key, char *out, size_t outlen)
+{
+    if (query == NULL || key == NULL || out == NULL || outlen == 0) {
+        return false;
+    }
+    size_t klen = strlen(key);
+    const char *p = query;
+    while (*p != '\0') {
+        const char *amp = strchr(p, '&');
+        size_t seg_len = amp != NULL ? (size_t)(amp - p) : strlen(p);
+        if (seg_len > klen && strncmp(p, key, klen) == 0 && p[klen] == '=') {
+            size_t vlen = seg_len - klen - 1;
+            if (vlen >= outlen) {
+                vlen = outlen - 1;
+            }
+            memcpy(out, p + klen + 1, vlen);
+            out[vlen] = '\0';
+            return true;
+        }
+        if (amp == NULL) {
+            break;
+        }
+        p = amp + 1;
+    }
+    return false;
+}
+
+static void apply_settings_query(struct browser *b, const char *query, double now)
+{
+    struct navinet_settings s;
+    settings_load(&s);
+    char val[64];
+    bool layout_changed = false;
+    if (query_value(query, "images", val, sizeof(val))) {
+        s.images_enabled = atoi(val) != 0;
+        b->images_enabled = s.images_enabled;
+    }
+    if (query_value(query, "text_size", val, sizeof(val))) {
+        int v = atoi(val);
+        if (v >= TEXT_SIZE_COMPACT && v <= TEXT_SIZE_LARGE) {
+            s.text_size = (enum text_size_mode)v;
+            if (b->text_size != s.text_size) {
+                layout_changed = true;
+            }
+            b->text_size = s.text_size;
+        }
+    }
+    if (query_value(query, "font", val, sizeof(val))) {
+        int v = atoi(val);
+        if (v >= FONT_FAMILY_TERMINUS && v <= FONT_FAMILY_DEPARTURE_MONO) {
+            s.font_family = (enum font_family)v;
+            if (b->font_family != s.font_family) {
+                layout_changed = true;
+            }
+            b->font_family = s.font_family;
+        }
+    }
+    if (query_value(query, "theme", val, sizeof(val))) {
+        int v = atoi(val);
+        if (v >= 0 && v < ui_theme_count()) {
+            s.theme_index = v;
+            if (b->theme_index != v) {
+                layout_changed = true;
+            }
+            b->theme_index = v;
+        }
+    }
+    settings_save(&s);
+    if (layout_changed) {
+        browser_relayout(b);
+    }
+    request_navigation(b, "navinet://start", NAV_RELOAD);
+    set_status(b, now, "Settings saved");
+}
+
 static void submit_form(struct browser *b, struct form *form,
                         struct form_control *submit, double now)
 {
     if (b == NULL || form == NULL) {
+        return;
+    }
+    if (form->action != NULL && strcmp(form->action, "navinet://settings") == 0) {
+        char query[1024];
+        if (form_build_query(form, submit, query, sizeof(query)) != 0) {
+            set_status(b, now, "Settings data is too long");
+            return;
+        }
+        apply_settings_query(b, query, now);
         return;
     }
     const char *method = (form->method != NULL && form->method[0] != '\0')
@@ -567,7 +653,12 @@ static void browser_relayout(struct browser *b)
     if (content_w < 1) {
         content_w = 1;
     }
-    layout_document_sized(b->doc, b->content_x, 0, content_w, b->text_size, &b->layout);
+    struct layout_options options = {
+        .text_size = b->text_size,
+        .font_family = b->font_family,
+        .theme = ui_theme_at(b->theme_index),
+    };
+    layout_document_opts(b->doc, b->content_x, 0, content_w, &options, &b->layout);
     b->max_scroll = b->layout.height - b->viewport_h;
     if (b->max_scroll < 0) {
         b->max_scroll = 0;
@@ -595,8 +686,12 @@ void browser_init(struct browser *b, struct document *doc, int screen_w, int scr
 
     b->pointer_x = b->viewport_w / 2;
     b->pointer_y = b->viewport_h / 2;
-    b->images_enabled = settings_images_enabled();
-    b->text_size = settings_text_size();
+    struct navinet_settings initial_settings;
+    settings_load(&initial_settings);
+    b->images_enabled = initial_settings.images_enabled;
+    b->text_size = initial_settings.text_size;
+    b->font_family = initial_settings.font_family;
+    b->theme_index = initial_settings.theme_index;
     clamp_pointer(b);
     browser_relayout(b);
     if (doc != NULL && doc->url != NULL && doc->url[0] != '\0') {
@@ -1153,7 +1248,11 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
             break;
         }
         browser_update_hover(b);
-        if (b->hover_href != NULL) {
+        if (b->hover_href != NULL &&
+            strncmp(b->hover_href, "navinet://settings", 18) == 0) {
+            const char *q = strchr(b->hover_href, '?');
+            apply_settings_query(b, q != NULL ? q + 1 : "", now);
+        } else if (b->hover_href != NULL) {
             request_navigation(b, b->hover_href, NAV_NORMAL);
             set_status(b, now, "Opening link...");
         } else if (b->hover_control_op >= 0 &&
@@ -1352,25 +1451,26 @@ static bool clip_intersects(const struct canvas *c, int x, int y, int w, int h)
 
 static void draw_top_bar(struct browser *b, struct canvas *c)
 {
+    const struct ui_theme *theme = ui_theme_at(b->theme_index);
     if (!clip_intersects(c, 0, 0, b->screen_w, CHROME_TOP)) {
         return;
     }
     struct canvas_clip saved;
     canvas_get_clip(c, &saved);
     int w = b->screen_w;
-    canvas_fill_rect(c, 0, 0, w, CHROME_TOP, THEME_CHROME_BG);
-    canvas_fill_rect(c, 0, CHROME_TOP - 1, w, 1, THEME_CHROME_BG2);
+    canvas_fill_rect(c, 0, 0, w, CHROME_TOP, theme->chrome_bg);
+    canvas_fill_rect(c, 0, CHROME_TOP - 1, w, 1, theme->chrome_bg2);
 
-    canvas_fill_rect(c, 6, 4, 22, 22, THEME_CHROME_ACCENT);
+    canvas_fill_rect(c, 6, 4, 22, 22, theme->chrome_accent);
     font_draw_text(c, &font_small_bold, 13, 5 + (&font_small_bold)->ascent, "N", 1,
-                   THEME_CHROME_BG);
+                   theme->chrome_bg);
     int baseline = 6 + (&font_small_bold)->ascent;
-    font_draw_text(c, &font_small_bold, 34, baseline, "NaviNet", -1, THEME_CHROME_TEXT);
-    uint32_t back_color = (b->history_index > 0) ? THEME_CHROME_ACCENT : THEME_CHROME_DIM;
+    font_draw_text(c, &font_small_bold, 34, baseline, "NaviNet", -1, theme->chrome_text);
+    uint32_t back_color = (b->history_index > 0) ? theme->chrome_accent : theme->chrome_dim;
     uint32_t forward_color =
         (b->history_index >= 0 && b->history_index + 1 < b->history_count)
-            ? THEME_CHROME_ACCENT
-            : THEME_CHROME_DIM;
+            ? theme->chrome_accent
+            : theme->chrome_dim;
     font_draw_text(c, &font_small, 98, baseline, "<", 1, back_color);
     font_draw_text(c, &font_small, 112, baseline, ">", 1, forward_color);
 
@@ -1378,8 +1478,8 @@ static void draw_top_bar(struct browser *b, struct canvas *c)
     int fy = 4;
     int fw = w - fx - 8;
     int fh = 22;
-    canvas_fill_rect(c, fx, fy, fw, fh, THEME_FIELD_BG);
-    canvas_rect(c, fx, fy, fw, fh, b->editing ? THEME_CHROME_ACCENT : THEME_FIELD_BORDER);
+    canvas_fill_rect(c, fx, fy, fw, fh, theme->field_bg);
+    canvas_rect(c, fx, fy, fw, fh, b->editing ? theme->chrome_accent : theme->field_border);
 
     int inner_x = fx + 8;
     int inner_w = fw - 16;
@@ -1388,12 +1488,12 @@ static void draw_top_bar(struct browser *b, struct canvas *c)
 
     if (!b->editing) {
         const char *url = (b->doc != NULL && b->doc->url != NULL) ? b->doc->url : "";
-        font_draw_text(c, &font_small, inner_x, text_baseline, url, -1, THEME_CHROME_TEXT);
+        font_draw_text(c, &font_small, inner_x, text_baseline, url, -1, theme->chrome_text);
     } else {
         if (b->edit_url[0] == '\0') {
             font_draw_text(c, &font_small, inner_x + 5, text_baseline,
                            b->edit_control != NULL ? "Type text..." : "Type an address...",
-                           -1, THEME_CHROME_DIM);
+                           -1, theme->chrome_dim);
         }
         char masked[BROWSER_URL_MAX];
         const char *shown = b->edit_url;
@@ -1420,19 +1520,19 @@ static void draw_top_bar(struct browser *b, struct canvas *c)
         }
         if (shown[0] != '\0') {
             font_draw_text(c, &font_small, inner_x - scroll_off, text_baseline,
-                           shown, -1, THEME_CHROME_TEXT);
+                           shown, -1, theme->chrome_text);
         }
         int caret_x = inner_x + caret_w - scroll_off;
-        canvas_fill_rect(c, caret_x, 6, 2, fh - 4, THEME_CHROME_ACCENT);
+        canvas_fill_rect(c, caret_x, 6, 2, fh - 4, theme->chrome_accent);
     }
     canvas_restore_clip(c, &saved);
 }
 
-static void draw_image_placeholder(struct canvas *c, const struct draw_op *op,
-                                   int screen_y)
+static void draw_image_placeholder(struct canvas *c, const struct ui_theme *theme,
+                                   const struct draw_op *op, int screen_y)
 {
-    canvas_fill_rect(c, op->x, screen_y, op->w, op->h, THEME_PRE_BG);
-    canvas_rect(c, op->x, screen_y, op->w, op->h, THEME_PRE_BORDER);
+    canvas_fill_rect(c, op->x, screen_y, op->w, op->h, theme->pre_bg);
+    canvas_rect(c, op->x, screen_y, op->w, op->h, theme->pre_border);
     if (op->h < (&font_small)->line_height) {
         return;
     }
@@ -1440,7 +1540,7 @@ static void draw_image_placeholder(struct canvas *c, const struct draw_op *op,
                           ? op->image->alt
                           : "[image]";
     font_draw_text(c, &font_small, op->x + 4, screen_y + 4 + (&font_small)->ascent,
-                   alt, -1, THEME_MUTED);
+                   alt, -1, theme->muted);
 }
 
 static void draw_form_control(struct browser *b, struct canvas *c,
@@ -1450,15 +1550,17 @@ static void draw_form_control(struct browser *b, struct canvas *c,
     if (ctrl == NULL) {
         return;
     }
-    const struct font *ui_font = layout_fonts_for(b->text_size)->small;
+    const struct ui_theme *theme = ui_theme_at(b->theme_index);
+    const struct font *ui_font = layout_fonts_for_family(b->text_size, b->font_family)->small;
     bool disabled = ctrl->disabled;
     bool editing = b->editing && b->edit_control == ctrl;
     int x = op->x;
     int y = screen_y;
     int w = op->w;
     int h = op->h;
-    uint32_t border = editing ? THEME_ACCENT
-                              : (disabled ? 0x00c0c8ce : 0x00838f99u);
+    uint32_t border = editing ? theme->accent
+                              : (disabled ? theme->control_disabled_border
+                                          : theme->control_border);
     if (ctrl->kind == FC_CHECKBOX || ctrl->kind == FC_RADIO) {
         int box = w < h ? w : h;
         if (box > 16) {
@@ -1470,7 +1572,8 @@ static void draw_form_control(struct browser *b, struct canvas *c,
         int bx = x + (w - box) / 2;
         int by = y + (h - box) / 2;
         canvas_fill_rect(c, bx, by, box, box,
-                         disabled ? 0x00e4e8eb : 0x00ffffff);
+                         disabled ? theme->control_disabled_bg
+                                  : theme->control_check_bg);
         canvas_rect(c, bx, by, box, box, border);
         if (ctrl->checked) {
             int inset = ctrl->kind == FC_RADIO ? box / 3 : 3;
@@ -1480,7 +1583,8 @@ static void draw_form_control(struct browser *b, struct canvas *c,
             if (box > 2 * inset) {
                 canvas_fill_rect(c, bx + inset, by + inset, box - 2 * inset,
                                  box - 2 * inset,
-                                 disabled ? 0x008b98a3 : THEME_ACCENT);
+                                 disabled ? theme->control_disabled_check_fill
+                                          : theme->control_check_fill);
             }
         }
         return;
@@ -1488,7 +1592,7 @@ static void draw_form_control(struct browser *b, struct canvas *c,
 
     struct canvas_clip saved;
     canvas_get_clip(c, &saved);
-    uint32_t fg = disabled ? 0x008e98a1 : THEME_TEXT;
+    uint32_t fg = disabled ? theme->control_disabled_fg : theme->control_fg;
     int font_h = (ui_font)->line_height;
     int baseline = y + (h - font_h) / 2 + (ui_font)->ascent;
     if (baseline < y + (ui_font)->ascent) {
@@ -1498,8 +1602,8 @@ static void draw_form_control(struct browser *b, struct canvas *c,
     if (ctrl->kind == FC_SUBMIT || ctrl->kind == FC_RESET ||
         ctrl->kind == FC_BUTTON || ctrl->kind == FC_IMAGE) {
         canvas_fill_rect(c, x, y, w, h,
-                         disabled ? 0x00e4e8eb : 0x00dde4e9);
-        canvas_rect(c, x, y, w, h, editing ? THEME_ACCENT : 0x00838f99u);
+                         disabled ? theme->control_disabled_bg : theme->button_bg);
+        canvas_rect(c, x, y, w, h, editing ? theme->accent : theme->button_border);
         int clip_w = w - 4 > 0 ? w - 4 : 1;
         int clip_h = h - 2 > 0 ? h - 2 : 1;
         canvas_intersect_clip(c, x + 2, y + 1, clip_w, clip_h);
@@ -1514,7 +1618,8 @@ static void draw_form_control(struct browser *b, struct canvas *c,
         return;
     }
 
-    canvas_fill_rect(c, x, y, w, h, disabled ? 0x00e4e8eb : 0x00f7f9fb);
+    canvas_fill_rect(c, x, y, w, h,
+                     disabled ? theme->control_disabled_bg : theme->control_bg);
     canvas_rect(c, x, y, w, h, border);
     int field_clip_w = w - 4 > 0 ? w - 4 : 1;
     int field_clip_h = h - 2 > 0 ? h - 2 : 1;
@@ -1537,7 +1642,7 @@ static void draw_form_control(struct browser *b, struct canvas *c,
         const char *text = form_control_selected_text(ctrl);
         font_draw_text(c, ui_font, x + 4, baseline, text, -1, fg);
         font_draw_text(c, ui_font, x + w - 11, baseline, "v", 1,
-                       disabled ? 0x008e98a1 : THEME_MUTED);
+                       disabled ? theme->control_disabled_fg : theme->muted);
     } else {
         const char *text = ctrl->value != NULL ? ctrl->value : "";
         char mask[512];
@@ -1559,6 +1664,7 @@ static void draw_form_control(struct browser *b, struct canvas *c,
 
 static void draw_content(struct browser *b, struct canvas *c)
 {
+    const struct ui_theme *theme = ui_theme_at(b->theme_index);
     int vx = b->viewport_x;
     int vy = b->viewport_y;
     int vw = b->viewport_w;
@@ -1576,9 +1682,11 @@ static void draw_content(struct browser *b, struct canvas *c)
     int cx1 = cx0 + c->clip_w;
     int cy1 = cy0 + c->clip_h;
 
-    uint32_t page_bg = (b->doc != NULL && (b->doc->bg_color & DOC_COLOR_SET))
-                           ? DOC_COLOR_RGB(b->doc->bg_color)
-                           : THEME_PAGE_BG;
+    uint32_t page_bg = theme->page_bg;
+    if (!theme->override_page_colors && b->doc != NULL &&
+        (b->doc->bg_color & DOC_COLOR_SET)) {
+        page_bg = DOC_COLOR_RGB(b->doc->bg_color);
+    }
     canvas_fill_rect(c, vx, vy, vw, vh, page_bg);
 
     for (int i = 0; i < b->layout.nops; i++) {
@@ -1615,10 +1723,10 @@ static void draw_content(struct browser *b, struct canvas *c)
                 canvas_blit_image(c, op->image->pixels, op->image->src_width,
                                   op->image->src_height, op->x, y, op->w, op->h);
                 if (op->image->border) {
-                    canvas_rect(c, op->x, y, op->w, op->h, THEME_TEXT);
+                    canvas_rect(c, op->x, y, op->w, op->h, theme->text);
                 }
             } else {
-                draw_image_placeholder(c, op, y);
+                draw_image_placeholder(c, theme, op, y);
             }
         } else if (op->type == OP_CONTROL) {
             if (op->x + op->w <= cx0 || op->x >= cx1 || y + op->h <= cy0 || y >= cy1) {
@@ -1634,13 +1742,13 @@ static void draw_content(struct browser *b, struct canvas *c)
             int top = vy + op->y - b->scroll_y - op->font->ascent - 1;
             int h = op->font->line_height + 2;
             if (top + h >= vy && top <= vy + vh) {
-                canvas_rect(c, op->x - 1, top, op->w + 2, h, THEME_ACCENT);
+                canvas_rect(c, op->x - 1, top, op->w + 2, h, theme->accent);
             }
         } else if (op->type == OP_IMAGE && op->href != NULL) {
             int top = vy + op->y - b->scroll_y - 1;
             int h = op->h + 2;
             if (top + h >= vy && top <= vy + vh) {
-                canvas_rect(c, op->x - 1, top, op->w + 2, h, THEME_ACCENT);
+                canvas_rect(c, op->x - 1, top, op->w + 2, h, theme->accent);
             }
         }
     }
@@ -1651,7 +1759,7 @@ static void draw_content(struct browser *b, struct canvas *c)
             int top = vy + op->y - b->scroll_y - 1;
             int h = op->h + 2;
             if (top + h >= vy && top <= vy + vh) {
-                canvas_rect(c, op->x - 1, top, op->w + 2, h, THEME_ACCENT);
+                canvas_rect(c, op->x - 1, top, op->w + 2, h, theme->accent);
             }
         }
     }
@@ -1661,6 +1769,7 @@ static void draw_content(struct browser *b, struct canvas *c)
 
 static void draw_scrollbar(struct browser *b, struct canvas *c)
 {
+    const struct ui_theme *theme = ui_theme_at(b->theme_index);
     if (b->max_scroll <= 0 || b->layout.height <= 0) {
         return;
     }
@@ -1671,7 +1780,7 @@ static void draw_scrollbar(struct browser *b, struct canvas *c)
     if (!clip_intersects(c, track_x, track_y, track_w, track_h)) {
         return;
     }
-    canvas_fill_rect(c, track_x, track_y, track_w, track_h, THEME_SCROLL_TRACK);
+    canvas_fill_rect(c, track_x, track_y, track_w, track_h, theme->scroll_track);
 
     int thumb_h = (int)(((long long)track_h * b->viewport_h) / b->layout.height);
     if (thumb_h < 24) {
@@ -1684,11 +1793,12 @@ static void draw_scrollbar(struct browser *b, struct canvas *c)
     if (b->max_scroll > 0) {
         thumb_y += (int)(((long long)(track_h - thumb_h) * b->scroll_y) / b->max_scroll);
     }
-    canvas_fill_rect(c, track_x, thumb_y, track_w, thumb_h, THEME_SCROLL_THUMB);
+    canvas_fill_rect(c, track_x, thumb_y, track_w, thumb_h, theme->scroll_thumb);
 }
 
 static void draw_status_bar(struct browser *b, struct canvas *c)
 {
+    const struct ui_theme *theme = ui_theme_at(b->theme_index);
     int w = b->screen_w;
     int h = b->screen_h;
     int y0 = h - STATUS_H;
@@ -1697,8 +1807,8 @@ static void draw_status_bar(struct browser *b, struct canvas *c)
     }
     struct canvas_clip saved;
     canvas_get_clip(c, &saved);
-    canvas_fill_rect(c, 0, y0, w, STATUS_H, THEME_CHROME_BG);
-    canvas_fill_rect(c, 0, y0, w, 1, THEME_CHROME_BG2);
+    canvas_fill_rect(c, 0, y0, w, STATUS_H, theme->chrome_bg);
+    canvas_fill_rect(c, 0, y0, w, 1, theme->chrome_bg2);
 
     char right[80];
     if (b->editing) {
@@ -1714,22 +1824,22 @@ static void draw_status_bar(struct browser *b, struct canvas *c)
     int right_w = font_text_width(&font_small, right, -1);
     int right_x = w - 6 - right_w;
     int baseline = y0 + 2 + (&font_small)->ascent;
-    font_draw_text(c, &font_small, right_x, baseline, right, -1, THEME_CHROME_ACCENT);
+    font_draw_text(c, &font_small, right_x, baseline, right, -1, theme->chrome_accent);
 
     const char *left;
     uint32_t color;
     char control_status[160];
     if (b->status[0] != '\0') {
         left = b->status;
-        color = THEME_CHROME_ACCENT;
+        color = theme->chrome_accent;
     } else if (b->editing) {
         left = b->edit_control != NULL
                    ? "A type  B del  Y space  START done  SELECT shift  L2/R2 sym  X cancel"
                    : "A type  B del  Y space  START go  SELECT shift  L2/R2 sym  X cancel";
-        color = THEME_CHROME_DIM;
+        color = theme->chrome_dim;
     } else if (b->hover_href != NULL) {
         left = b->hover_href;
-        color = THEME_CHROME_ACCENT;
+        color = theme->chrome_accent;
     } else if (b->hover_control_op >= 0 &&
                b->hover_control_op < b->layout.nops &&
                b->layout.ops[b->hover_control_op].type == OP_CONTROL &&
@@ -1779,10 +1889,10 @@ static void draw_status_bar(struct browser *b, struct canvas *c)
             }
         }
         left = control_status;
-        color = THEME_CHROME_ACCENT;
+        color = theme->chrome_accent;
     } else {
         left = "D-pad move  A open  SEL+A bookmark  Y address  MENU home  SEL+MENU quit";
-        color = THEME_CHROME_DIM;
+        color = theme->chrome_dim;
     }
     canvas_intersect_clip(c, 6, y0 + 1, right_x - 12, STATUS_H - 1);
     font_draw_text(c, &font_small, 6, baseline, left, -1, color);
@@ -1791,13 +1901,14 @@ static void draw_status_bar(struct browser *b, struct canvas *c)
 
 static void draw_osk(struct browser *b, struct canvas *c)
 {
+    const struct ui_theme *theme = ui_theme_at(b->theme_index);
     int w = b->screen_w;
     int y0 = b->screen_h - STATUS_H - OSK_PANEL_H;
     if (!clip_intersects(c, 0, y0, w, OSK_PANEL_H)) {
         return;
     }
-    canvas_fill_rect(c, 0, y0, w, OSK_PANEL_H, 0x000b1a28u);
-    canvas_fill_rect(c, 0, y0, w, 1, THEME_FIELD_BORDER);
+    canvas_fill_rect(c, 0, y0, w, OSK_PANEL_H, theme->osk_bg);
+    canvas_fill_rect(c, 0, y0, w, 1, theme->field_border);
 
     const int key_w = OSK_KEY_W;
     const int key_h = OSK_KEY_H;
@@ -1817,9 +1928,9 @@ static void draw_osk(struct browser *b, struct canvas *c)
             if (!clip_intersects(c, x, y, key_w, key_h)) {
                 continue;
             }
-            uint32_t bg = selected ? THEME_CHROME_ACCENT : 0x001b3347u;
-            uint32_t border = selected ? THEME_CHROME_ACCENT : 0x00304c63u;
-            uint32_t fg = selected ? 0x000b1a28u : THEME_CHROME_TEXT;
+            uint32_t bg = selected ? theme->chrome_accent : theme->osk_key_bg;
+            uint32_t border = selected ? theme->chrome_accent : theme->osk_key_border;
+            uint32_t fg = selected ? theme->osk_selected_fg : theme->osk_key_fg;
 
             canvas_fill_rect(c, x, y, key_w, key_h, bg);
             canvas_rect(c, x, y, key_w, key_h, border);
@@ -1833,7 +1944,7 @@ static void draw_osk(struct browser *b, struct canvas *c)
             font_draw_text(c, &font_small, tx, baseline, label, -1, fg);
             if (key->shift && b->osk_shift) {
                 canvas_fill_rect(c, x + 6, y + key_h - 4, key_w - 12, 2,
-                                 THEME_CHROME_ACCENT);
+                                 theme->chrome_accent);
             }
         }
     }

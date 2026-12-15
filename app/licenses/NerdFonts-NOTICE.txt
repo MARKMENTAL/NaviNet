@@ -1,0 +1,20 @@
+NaviNet bundles rasterized bitmap glyph data derived from these Nerd Fonts:
+
+- ProggyClean CE Nerd Font
+  Copyright (c) 2004, 2005 Tristan Grimmer; Czech glyphs by Martin Dvorak.
+  License: MIT (see ProggyClean-MIT.txt).
+
+- BigBlueTermPlus Nerd Font
+  Copyright (c) 2015 VileR (http://int10h.org).
+  License: Creative Commons Attribution-ShareAlike 4.0 International
+  (see BigBlueTermPlus-CC-BY-SA-4.0.txt).
+
+- DepartureMono Nerd Font
+  Copyright 2022-2024 Helena Zhang.
+  License: SIL Open Font License, Version 1.1
+  (see DepartureMono-OFL.txt).
+
+The fonts were patched by the Nerd Fonts project (https://www.nerdfonts.com/)
+and rasterized into bitmap glyph tables for NaviNet. Only BMP codepoints
+(U+0020..U+FFFF) are included; supplementary-plane Material Design icons are
+not bundled.

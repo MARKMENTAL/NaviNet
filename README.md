@@ -16,7 +16,7 @@ forms, and presentational markup. No JavaScript, no modern CSS engine, no SDL.
 
 ## Status
 
-**NaviNet v0.1.0 — milestones M0–M5 complete.** The app starts on the
+**NaviNet v0.1.0 + M6 — milestones M0–M6 complete.** The app starts on the
 generated start page; press **Y** to enter an address, or move the pointer
 onto a link and press **A**.
 
@@ -42,6 +42,12 @@ table height passing / layout efficiency), 5c (trimmed client-only mbedTLS
 config + stripped release binary), 5d (Compact/Normal/Large text sizes and
 fit-to-width checks) and 5e (packaging polish, GPLv3 licensing and device
 soak) are done.
+
+**M6 is complete:** start-page settings (font, text size, images), 39
+terminal-style color themes from `themes.toml` plus Default that recolor both
+page and browser chrome (header/footer/scrollbars/forms/OSK), four selectable
+font families (Terminus + ProggyClean CE / BigBlueTermPlus / DepartureMono Nerd
+Fonts), and broader BMP UTF-8/Nerd glyph coverage. See `docs/PLAN.md`.
 
 What works:
 
@@ -74,8 +80,16 @@ What works:
   verification, TLS 1.2 and TLS 1.3. Unused DTLS/server/PKCS/legacy-cipher/
   write modules are disabled; the packaged binary is stripped to ~739 KB
   (from ~3.7 MB unstripped). `--insecure` exists for debugging only.
-- **Text & encoding:** Terminus bitmap fonts (8×16, 12×24, 16×32; regular and
-  bold), UTF-8 with Latin-1/Windows-1252 fallback, entity decoding via Gumbo.
+- **Text, fonts & encoding:** UTF-8 with Latin-1/Windows-1252 fallback, entity
+  decoding via Gumbo. Four selectable families in the start-page Settings
+  form: **Terminus** (full BMP BDF coverage: Latin Extended, Greek, Cyrillic,
+  Hebrew, arrows, math, box drawing, symbols; regular/bold 8×16/12×24/16×32),
+  **ProggyClean CE Nerd Font**, **BigBlueTermPlus Nerd Font** and
+  **DepartureMono Nerd Font** (BMP UTF-8 + Powerline/PUA/Nerd icons,
+  synthetic bold, fallback to Terminus for missing glyphs). Supplementary-plane
+  Material Design icons (`U+F0001–F1AF0`) are intentionally omitted. Sparse
+  Unicode range lookup plus full Latin-1 fast table; complex shaping/CJK
+  segmentation are not implemented.
 - **Images:** PNG, GIF (first frame), JPEG and BMP via vendored stb_image.
   Relative `src` URLs are fetched after the HTML with a 1.5 MB download cap,
   1.5 MP per image, 20 images per page and an 8 MB decoded budget. Inline
@@ -89,12 +103,18 @@ What works:
   content is a full block list (paragraphs, lists, pre, images, nested
   tables). Column widths use min/max content measurement; rows account for
   rowspans; cells without colour inherit the table background.
-- **Text size:** **L2/R2** cycles page content between Compact (8×16 faces),
-  Normal (12×24 body, 16×32 H1) and Large (16×32 body, 12×24 captions), using
-  the existing Terminus faces without pixel scaling. The selected preset is
-  persisted as `text_size=0/1/2` in `data/settings.txt` alongside `images=`,
-  triggers immediate relayout, and scales form-control sizing; images, tables
-  and controls remain clamped to the content width in all presets.
+- **Text size & fonts:** **L2/R2** changes page content between Compact,
+  Normal and Large presets for whichever font family is selected; the start
+  page Settings form offers Font (Terminus / ProggyClean CE / BigBlueTermPlus
+  / DepartureMono), Text size, Images and Apply, persisted in `data/settings.txt`
+  as `font=0..3`, `text_size=0/1/2`, `images=0/1`.
+- **Themes:** 39 terminal-style palettes ported from `themes.toml` plus
+  **Default** are listed on the start page under Themes; clicking a theme
+  applies it immediately (`navinet://settings?theme=N`) and recolors page
+  background/text/links/headings/rules/table/pre surfaces **and** the UI header,
+  footer, scrollbar, form controls and OSK. Named themes override site/CSS
+  colors; Default preserves site colors and the original NaviNet chrome.
+  Theme name is persisted as `theme=<name>` in `data/settings.txt`.
 - **Forms:** text, password, hidden, checkbox, radio, select, textarea,
   submit, reset, button and image controls. Hovering a control highlights it
   and explains the action in the status bar; **A** edits text fields via the
@@ -127,8 +147,9 @@ as a 1 px grid, table/cell `nowrap` and row-level align attributes are not
 implemented, and table layout uses an intrinsic-width estimator; forms are
 GET-only (POST shows an unsupported message), `<select>` cycles options rather
 than opening a popup, multi-select/file inputs and image-submit coordinates are
-not implemented; images have no SVG or animated GIF support; only Latin-1
-glyphs are in the bitmap fonts (other Unicode shows `?`); gzip responses,
+not implemented; images have no SVG or animated GIF support; bundled fonts
+cover BMP glyphs only (no supplementary-plane Material Design icons or general
+emoji/CJK, missing codepoints show `?`; no complex shaping); gzip responses,
 cookies and POST are not implemented; link clicks for `mailto:`/`javascript:`
 and other unsupported schemes are non-clickable.
 
@@ -161,8 +182,12 @@ Vendored dependencies:
   fetch-mbedtls` refreshes it.
 - **stb_image v2.34** under `third_party/stb/` (public domain/MIT); `make
   fetch-stb` refreshes it.
-- **Terminus 4.49.1** glyphs generated into `src/text/fonts_data.c`; `make
-  fonts` regenerates them.
+- **Terminus 4.49.1** full BMP glyph set generated into `src/text/fonts_data.c`;
+  `make fonts` regenerates it.
+- **Nerd Fonts** ProggyClean CE / BigBlueTermPlus / DepartureMono sources are
+  in `nerd-fonts/`; BMP glyph tables are generated into
+  `src/text/nerd_fonts_data.c` by `make nerd-fonts`. Their MIT / CC BY-SA 4.0 /
+  SIL OFL 1.1 licenses and notice ship in `app/licenses/`.
 - **CA bundle:** `app/res/cacert.pem` (Mozilla bundle via curl.se).
 
 ## Install and run
@@ -243,14 +268,17 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
   `image_decode`, 4096 max dimension, 1.5 MP cap), and loader-side fetching.
 - `src/form/`: form/control model, option selection, defaults/reset, display
   helpers and `application/x-www-form-urlencoded` GET query encoding.
-- `src/text/`: bitmap fonts and UTF-8.
+- `src/text/`: bitmap fonts, sparse Unicode lookup, UTF-8, Terminus/Nerd
+  generated data, font-family and text-size enums.
+- `src/ui/theme.*`: runtime `ui_theme` palette helpers; `themes_data.c` is
+  generated from `themes.toml` by `scripts/gen-themes.py`.
 - `src/ui/bookmarks.*`: persistent `bookmarks.txt` load/toggle/save list.
 - `src/ui/start_page.*`: generated start page with FrogFind search form,
-  bookmarks list and quick links.
+  Settings form, bookmark list, quick links and theme picker.
 - `src/ui/storage.*`: shared `NAVINET_DATA_DIR`/`data` path helpers.
 - `src/ui/osk.*`: keyboard layers and labels; `src/ui/browser.c`: chrome, OSK,
   editing, pointer/hover hit-testing, history, navigation requests, SELECT+A
-  bookmark toggle.
+  bookmark toggle, internal settings apply and theme rendering.
 
 ## Device notes
 
@@ -260,17 +288,23 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
   SELECT=rightctrl, START=enter, MENU=esc). `keymon` keeps working.
 - Apps live in `/mnt/SDCARD/App/<name>/`; NaviNet ships `res/cacert.pem` and
   `licenses/` inside its folder.
-- Device measurements (M5e / v0.1.0): the final release binary passed a
-  12-URL site/fixture matrix for two rounds (24 loads) with exit status 0 on
-  every load: example.com, info.cern.ch, Hacker News, lite.duckduckgo.com,
-  wiby.me, 68k.news (redirects to FrogFind), mobile Wikipedia, FrogFind search,
-  and local images/tables/forms/large-table fixtures. TLS 1.3 and a local
-  OpenSSL TLS 1.2 test both pass; the generated start page renders in all
-  three text presets. After load, example.com idled at 0 CPU ticks over a 5 s
-  window with ~3.3 MB `VmHWM`; Hacker News settled at ~4.2 MB `VmHWM` with
-  2 CPU ticks over 5 s, with no RSS growth while idle. The packaged stripped
-  `app/navinet` is ~739 KB (unstripped `build/arm/navinet` ~3.7 MB); the release
-  zip is ~486 KB (both well under their 2 MB budgets).
+- Device measurements (M5e / v0.1.0): the M5 release binary passed a 12-URL
+  site/fixture matrix for two rounds (24 loads) with exit status 0 on every
+  load: example.com, info.cern.ch, Hacker News, lite.duckduckgo.com, wiby.me,
+  68k.news (redirects to FrogFind), mobile Wikipedia, FrogFind search, and local
+  images/tables/forms/large-table fixtures. TLS 1.3 and a local OpenSSL TLS 1.2
+  test both pass; the generated start page rendered in all three text presets.
+  After load, example.com idled at 0 CPU ticks over a 5 s window with ~3.3 MB
+  `VmHWM`; Hacker News settled at ~4.2 MB `VmHWM` with 2 CPU ticks over 5 s,
+  with no RSS growth while idle.
+- Device measurements (M6): expanded font/theme build verified on device:
+  start page under Dracula theme with ProggyClean CE Nerd Font, and
+  `tests/fixtures/utf8_nerd.html` rendered with ProggyClean CE, Terminus+Nord
+  (Powerline native to Terminus; non-Terminus Nerd icons fall back to `?`) and
+  DepartureMono+Gruvbox Light — all exit 0. Current packaged stripped
+  `app/navinet` is ~3.9 MB (unstripped `build/arm/navinet` ~6.8 MB); release zip
+  is ~1.6 MB. M6 approved expanding the binary budget to 3–4 MB for the bundled
+  font data; the release zip remains under its 2 MB budget.
 
 ## Third-party
 

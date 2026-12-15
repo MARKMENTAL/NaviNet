@@ -90,6 +90,8 @@ struct browser {
     enum browser_nav_mode nav_mode;
     bool images_enabled;
     enum text_size_mode text_size;
+    enum font_family font_family;
+    int theme_index;
 
     const char *hover_href;
     int hover_op;
