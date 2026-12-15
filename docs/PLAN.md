@@ -1,0 +1,128 @@
+# NaviNet plan
+
+A from-scratch graphical browser for the Miyoo Mini Plus / OnionOS. It targets
+HTML 3.2: headings, paragraphs, lists, tables, images, forms, colors and the
+presentational attributes of the era. No JavaScript. Minimal CSS comes later.
+
+## Architecture
+
+```
+evdev ──► input ──► browser state (history, pointer, viewport)
+                         │ URL / form
+                         ▼
+                 net: URL → DNS → HTTP/1.1 → TLS (mbedTLS)
+                         │ UTF-8 HTML
+                         ▼
+                 Gumbo (HTML5-tolerant parse) → compact NaviNet node tree
+                         ▼
+                 style: UA defaults + HTML presentational hints
+                         ▼
+                 layout: block flow, inline line boxes, floats, tables
+                         ▼
+                 display list ──► canvas ──► backbuffer ──180°──► /dev/fb0
+```
+
+Design constraints:
+
+- Single-threaded event loop; network reads use timeouts and keep the UI
+  responsive without threads.
+- Framebuffer is 640×480×32bpp XRGB, panel mounted upside down. Keep a logical
+  backbuffer, rotate dirty rectangles when blitting.
+- Raw evdev, no input grab, so OnionOS `keymon` hotkeys keep working.
+- Arena allocation per page; free everything on navigation. Hard caps on page
+  bytes, nodes, images and document height.
+- No SDL and no device shared libraries beyond libc/libm.
+- Virtual pointer navigation (NetSurf-inspired): D-pad moves the pointer, A
+  clicks, B goes back; shoulder buttons scroll; Y opens the address bar/OSK.
+- On-screen keyboard for URLs and form fields.
+
+## HTML 3.2 scope
+
+Blocks: `html head title body p div center blockquote address pre h1-h6 hr ul ol
+dl li dt dd table caption tr th td form`.
+
+Inline: `a img br font b i u tt big small strike s em strong cite code kbd samp
+var sub sup`.
+
+Attributes: `body bgcolor/text/link/vlink/background`, `font color/size/face`,
+`align`, `width/height`, `border`, `cellpadding/cellspacing`, `colspan/rowspan`,
+`hspace/vspace`, `alt`, `start/type`.
+
+Text: HTML 3.2 entities, numeric entities, `&nbsp;`, whitespace collapsing,
+`<pre>`.
+
+Charsets: UTF-8, ISO-8859-1, Windows-1252, detected from the HTTP header or a
+`meta` tag, converted to UTF-8 before Gumbo sees it.
+
+Links: relative resolution, `<base>`, fragments/anchors.
+
+Images: GIF/PNG/JPEG/BMP via `stb_image`, `alt` fallback, width/height,
+left/right floats, fit-to-width, images on/off.
+
+Tables: auto layout, colspan/rowspan, border/cellspacing/cellpadding,
+alignment, bgcolor, nested tables. Gumbo inserts `tbody`, so treat
+`thead/tbody/tfoot` as transparent.
+
+Forms: rendered and interactive; text/password/radio/checkbox/select/textarea,
+GET submission through the on-screen keyboard.
+
+HTTP: GET/POST, redirects, chunked transfer, content-type charset, timeouts,
+size caps, TLS with a bundled CA root store and hostname verification.
+
+Out of scope for v0.1: JavaScript, frames, applets/objects, CSS layout,
+cookies, HTTP/2, authentication, downloads, media, tabs, SVG.
+
+## Milestones
+
+| # | Deliverable |
+|---|---|
+| 0 | Scaffolding, pinned toolchain, fb/input/canvas bring-up, deploy/shot scripts, Apps entry |
+| 1 | Bitmap font pipeline, text, clipping, scrolling viewport, chrome, pointer rendering |
+| 2 | URL/HTTP/TLS, CA bundle, error pages, OSK, HTML-as-text view |
+| 3 | Gumbo integration, style resolution, block/inline layout, headings/lists/pre/hr/links/colors, pointer hit-testing, history |
+| 4 | Images with floats/alt, tables with spans, forms + GET submission, bookmarks, start page |
+| 5 | Performance/memory tuning, text sizes, fit-to-width, packaging, docs, device soak |
+| 6 | Optional: minimal CSS subset, gzip, cookies, POST, meta-refresh, downloads |
+
+## Planned controls
+
+| Input | Action |
+|---|---|
+| D-pad | Move pointer (accelerates while held) |
+| A | Click link / control / submit |
+| B | Back |
+| X | Show/hide on-screen keyboard |
+| Y | Focus address bar and open keyboard |
+| L1 / R1 | Scroll under pointer |
+| SELECT + L1 / R1 | Page up/down |
+| SELECT + D-pad | Scroll without moving pointer |
+| START | Reload |
+| SELECT + START | Stop loading |
+| MENU | Start page |
+| SELECT + MENU | Quit |
+
+On-screen keyboard: D-pad selects, A types, B backspace, Y space, START go,
+SELECT shift, L1/R1 move caret, L2/R2 switch layer, X/MENU hide.
+
+## Text and look
+
+Bitmap mono fonts (Terminus or the current VGA 8×16) at several sizes:
+8×16 small, 12×24 body, 16×32 heading, 24×48 title. Bold from a real BDF;
+italic may be synthesized. Colors: white page, dark text, classic blue links.
+
+## Budgets
+
+- Startup to start page: < 400 ms.
+- Layout of a 100 KB page on device: < 250 ms.
+- Scroll redraw: < 16 ms.
+- Peak RAM: < 24 MB; page cap 4 MB; image cap 8 MB.
+- Binary: < 2 MB; release zip < 2 MB.
+
+## Testing
+
+Host renderer writes PPM/PNG fixtures; unit tests cover URL parsing, entities,
+tokenizer/tree conversion, line breaking and table sizing. Device smoke tests
+run through SSH, with autoshot screenshots and `VmHWM` checks. Site matrix:
+example.com, info.cern.ch, Hacker News, lite.duckduckgo.com, wiby.me, 68k.news,
+mobile Wikipedia, plus local fixtures for tables, floats, forms and malformed
+HTML.

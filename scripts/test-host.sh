@@ -1,0 +1,33 @@
+#!/bin/sh
+# Host-side M0 checks: input decoding and the 180-degree framebuffer blit.
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+make -s host
+
+mkdir -p build/host
+truncate -s $((640 * 480 * 4)) build/host/fb.raw
+
+NAVINET_FB=build/host/fb.raw NAVINET_AUTOSHOT=1 \
+    NAVINET_SHOT=build/host/screen.ppm \
+    build/host/navinet >/dev/null
+
+python3 - <<'PY'
+from PIL import Image
+
+shot = Image.open("build/host/screen.ppm").convert("RGB")
+raw = open("build/host/fb.raw", "rb").read()
+assert len(raw) == 640 * 480 * 4, len(raw)
+
+fb = Image.frombytes("RGBA", (640, 480), raw, "raw", "BGRA").convert("RGB")
+expected = shot.rotate(180)
+if fb.tobytes() != expected.tobytes():
+    fb.save("build/host/fb.png")
+    expected.save("build/host/fb-expected.png")
+    raise SystemExit("framebuffer 180-degree blit mismatch")
+
+print("test_fb: ok (logical shot rotated 180 matches fb memory)")
+PY
+
+./build/host/test_input

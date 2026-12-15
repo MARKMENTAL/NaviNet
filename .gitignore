@@ -1,0 +1,18 @@
+# Build output
+build/
+dist/
+app/navinet
+app/data/
+
+# Toolchain and vendored downloads
+.toolchain/
+third_party/downloads/
+
+# Local screenshots / PPM dumps
+*.ppm
+*.png.tmp
+
+# Editor noise
+*.swp
+*.swo
+.DS_Store
