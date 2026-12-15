@@ -14,11 +14,12 @@ MBEDTLS_DIR   ?= $(ROOT)/third_party/mbedtls
 GUMBO_DIR     ?= $(ROOT)/third_party/gumbo
 STB_DIR       ?= $(ROOT)/third_party/stb
 
+MBEDTLS_USER_CONFIG := -DMBEDTLS_USER_CONFIG_FILE=\"net/mbedtls_navinet_config.h\"
 COMMON_CFLAGS := -std=c11 -O2 -g -MMD -MP \
                  -Wall -Wextra -Wshadow -Wpointer-arith -Wstrict-prototypes \
                  -Wmissing-prototypes -Wno-unused-parameter \
                  -Isrc -I$(MBEDTLS_DIR)/include -I$(GUMBO_DIR)/src -I$(STB_DIR) -D_GNU_SOURCE \
-                 -DNAVINET_VERSION=\"$(VERSION)\"
+                 $(MBEDTLS_USER_CONFIG) -DNAVINET_VERSION=\"$(VERSION)\"
 ARM_CFLAGS    := -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard
 HOST_CFLAGS   :=
 
@@ -36,6 +37,7 @@ HOST_GUMBO_OBJ := $(patsubst $(GUMBO_DIR)/src/%.c,build/host/obj/gumbo/%.o,$(GUM
 
 ARM_LDFLAGS   := -Wl,--gc-sections
 LDLIBS        := -lm
+STRIP         ?= $(CROSS)strip
 
 .PHONY: all arm host clean package deploy run shot dist icon fetch-toolchain \
         fetch-mbedtls fetch-gumbo fetch-stb host-smoke test-host print-toolchain
@@ -52,8 +54,8 @@ build/arm/obj/%.o: src/%.c
 
 build/arm/obj/mbedtls/%.o: $(MBEDTLS_DIR)/library/%.c
 	@mkdir -p $(dir $@)
-	$(ARM_CC) -O2 -g $(ARM_CFLAGS) -I$(MBEDTLS_DIR)/include \
-		-ffunction-sections -fdata-sections -c $< -o $@
+	$(ARM_CC) -O2 -g $(ARM_CFLAGS) -I$(MBEDTLS_DIR)/include -Isrc \
+		$(MBEDTLS_USER_CONFIG) -ffunction-sections -fdata-sections -c $< -o $@
 
 build/arm/obj/gumbo/%.o: $(GUMBO_DIR)/src/%.c
 	@mkdir -p $(dir $@)
@@ -70,7 +72,7 @@ build/host/obj/%.o: src/%.c
 
 build/host/obj/mbedtls/%.o: $(MBEDTLS_DIR)/library/%.c
 	@mkdir -p $(dir $@)
-	$(HOST_CC) -O2 -g -I$(MBEDTLS_DIR)/include -c $< -o $@
+	$(HOST_CC) -O2 -g -I$(MBEDTLS_DIR)/include -Isrc $(MBEDTLS_USER_CONFIG) -c $< -o $@
 
 build/host/obj/gumbo/%.o: $(GUMBO_DIR)/src/%.c
 	@mkdir -p $(dir $@)
@@ -109,6 +111,7 @@ host-smoke: build/host/navinet
 
 package: arm
 	@cp build/arm/navinet app/navinet
+	@$(STRIP) app/navinet
 
 deploy: package
 	./scripts/deploy.sh

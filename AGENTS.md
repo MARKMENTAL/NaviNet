@@ -27,9 +27,9 @@ block/image/form foundation + float-aware layout), 4b (image fetching,
 stb_image decoding, floats/alt fallback, SELECT+X image toggle), 4c (real
 table layout), 4d (interactive forms + GET submission) and 4e (bookmarks +
 generated start page) are done. M5 is in progress: 5a (dirty-rect rendering,
-partial presents, scroll-shifting backbuffer redraws) and 5b (measure-only
-layout efficiency) are done. See `docs/PLAN.md` for the full architecture,
-feature scope and roadmap.
+partial presents, scroll-shifting backbuffer redraws), 5b (measure-only layout
+efficiency) and 5c (trimmed mbedTLS config + stripped release binary) are
+done. See `docs/PLAN.md` for the full architecture, feature scope and roadmap.
 
 ## Layout
 
@@ -43,7 +43,7 @@ src/layout/            recursive layout, float context, line breaking, OP_TEXT/R
 src/image/             image model, stb_image decode/probe, fallback/attrs; fetch in loader (4b)
 src/form/              form/form_control model, options, defaults/reset, GET query encoding
 third_party/stb/       vendored stb_image.h v2.34 + LICENSE
-src/net/               url, charset, HTTP/1.1, mbedTLS TLS, fetch-to-document loader
+src/net/               url, charset, HTTP/1.1, mbedTLS TLS/config, fetch-to-document loader
 src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names
 src/ui/                browser chrome/state, OSK, start page, bookmarks, settings, storage, pointer, test pattern
 third_party/gumbo/     vendored Gumbo 0.10.1 (src/, COPYING)
@@ -64,7 +64,7 @@ make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1
 make fetch-mbedtls     # re-vendor third_party/mbedtls from pinned mbedTLS 3.6.2
 make fetch-gumbo       # re-vendor third_party/gumbo from pinned Gumbo 0.10.1
 make fetch-stb         # re-vendor third_party/stb/stb_image.h (pinned v2.34)
-make package           # copy binary into app/
+make package           # copy stripped ARM binary into app/
 make deploy            # scp app/ (binary, res/, licenses/) -> /mnt/SDCARD/App/NaviNet
 make run               # run over SSH with MainUI stopped; SELECT+MENU quits
 make shot              # autoshot on device + pull build/shot/shot.png
@@ -213,11 +213,25 @@ dynamically; vendor everything else statically.
   table; a 300-row / 48 KB fixture rendered on device with VmHWM ~6000 KB.
   Existing caps remain (2 MB page body, image budgets, table depth 8, 64
   columns); no extra layout cap was needed after profiling.
+- 5c TLS/binary: `src/net/mbedtls_navinet_config.h` is passed as
+  `MBEDTLS_USER_CONFIG_FILE` to app and mbedTLS builds; it trims mbedTLS to a
+  TLS 1.2/1.3 client (no DTLS/server/tickets/ALPN/renegotiation/PKCS/x509
+  write/legacy ciphers/PKCS#5/7/12/PSA storage/net/timing/debug/self-test;
+  keeps ECDHE-RSA/ECDSA, AES-GCM/AES-CBC, ChaCha20-Poly1305, NIST P-256/384/521
+  and X25519, RSA/ECDSA, PEM/X.509 cert parse, SHA1/256/384/512, entropy/
+  CTR_DRBG/PSA crypto). `http.c` loads the CA bundle with stdio and
+  `mbedtls_x509_crt_parse` (allowing `MBEDTLS_FS_IO` off). Makefile sets
+  `STRIP ?= $(CROSS)strip`; `make package` copies then strips `app/navinet`
+  while `build/arm/navinet` remains unstripped. Verified TLS 1.3 on
+  example.com/Hacker News, TLS 1.2 via local OpenSSL s_server (`--insecure`)
+  on host + device, FrogFind HTTP, and CA bundle parsing. ARM text ~736 KB
+  (was ~983 KB), stripped package ~723 KB.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body
   cap.
-- mbedTLS/Gumbo currently use their default configurations (binary ~4.9 MB
-  unstripped with debug info; ~978 KB text); trimming unused TLS modules and
-  release stripping are M5c tasks.
+- Gumbo uses its default build; mbedTLS uses the NaviNet user config above.
+  `build/arm/navinet` is ~3.7 MB unstripped with debug info (~736 KB text);
+  `app/navinet` is stripped to ~723 KB. Peak RAM remains dominated by image
+  decoded budget (8 MB cap).
 

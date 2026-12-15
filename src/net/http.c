@@ -173,7 +173,64 @@ struct net_ctx *net_init(const char *ca_bundle_path, int timeout_ms, bool insecu
         log_error("%s", ctx->tls_error);
         return ctx;
     }
-    ret = mbedtls_x509_crt_parse_file(&ctx->ca, ca_bundle_path);
+    {
+        FILE *f = fopen(ca_bundle_path, "rb");
+        if (f == NULL) {
+            snprintf(ctx->tls_error, sizeof(ctx->tls_error), "cannot open CA bundle %s: %s",
+                     ca_bundle_path, strerror(errno));
+            log_error("%s", ctx->tls_error);
+            return ctx;
+        }
+        size_t cap = 64 * 1024;
+        size_t len = 0;
+        unsigned char *buf = malloc(cap + 1);
+        if (buf == NULL) {
+            fclose(f);
+            snprintf(ctx->tls_error, sizeof(ctx->tls_error), "cannot allocate CA buffer");
+            log_error("%s", ctx->tls_error);
+            return ctx;
+        }
+        for (;;) {
+            if (len == cap) {
+                if (cap >= 2 * 1024 * 1024) {
+                    free(buf);
+                    fclose(f);
+                    snprintf(ctx->tls_error, sizeof(ctx->tls_error),
+                             "CA bundle %s is too large", ca_bundle_path);
+                    log_error("%s", ctx->tls_error);
+                    return ctx;
+                }
+                cap *= 2;
+                unsigned char *nbuf = realloc(buf, cap + 1);
+                if (nbuf == NULL) {
+                    free(buf);
+                    fclose(f);
+                    snprintf(ctx->tls_error, sizeof(ctx->tls_error),
+                             "cannot allocate CA buffer");
+                    log_error("%s", ctx->tls_error);
+                    return ctx;
+                }
+                buf = nbuf;
+            }
+            size_t n = fread(buf + len, 1, cap - len, f);
+            len += n;
+            if (n == 0) {
+                if (ferror(f)) {
+                    free(buf);
+                    fclose(f);
+                    snprintf(ctx->tls_error, sizeof(ctx->tls_error),
+                             "cannot read CA bundle %s", ca_bundle_path);
+                    log_error("%s", ctx->tls_error);
+                    return ctx;
+                }
+                break;
+            }
+        }
+        fclose(f);
+        buf[len] = '\0';
+        ret = mbedtls_x509_crt_parse(&ctx->ca, buf, len + 1);
+        free(buf);
+    }
     if (ret < 0) {
         char mbuf[128];
         mbed_error_string(ret, mbuf, sizeof(mbuf));

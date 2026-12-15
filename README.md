@@ -37,10 +37,10 @@ GET submission. **SELECT+A** toggles a bookmark for the current page
 FrogFind GET search and lists saved bookmarks and quick links.
 
 **M5 is in progress:** 5a (dirty-rect rendering, partial framebuffer presents
-and scroll-shifting backbuffer redraws) and 5b (measure-only table height
-passing / layout efficiency) are done. Remaining M5 work covers a smaller
-mbedTLS configuration, text sizes/fit-to-width polish, packaging and device
-soak.
+and scroll-shifting backbuffer redraws), 5b (measure-only table height
+passing / layout efficiency) and 5c (trimmed client-only mbedTLS config +
+stripped release binary) are done. Remaining M5 work covers text sizes and
+fit-to-width polish, packaging and device soak.
 
 What works:
 
@@ -67,9 +67,12 @@ What works:
 - **Networking (M2):** URL parsing/normalisation (bare hosts default to
   `https://`), DNS, HTTP/1.1 GET, redirects, chunked bodies, 2 MB page cap,
   per-hop timeouts, loading and error pages.
-- **TLS:** vendored mbedTLS 3.6.2 with the bundled Mozilla CA root store
-  (`app/res/cacert.pem`, 113 roots), SNI, hostname verification, TLS 1.2 and
-  TLS 1.3. `--insecure` exists for debugging only.
+- **TLS:** vendored mbedTLS 3.6.2 with a NaviNet-specific client-only config
+  (`src/net/mbedtls_navinet_config.h`), bundled Mozilla CA root store
+  (`app/res/cacert.pem`, 113 roots, loaded manually from PEM), SNI, hostname
+  verification, TLS 1.2 and TLS 1.3. Unused DTLS/server/PKCS/legacy-cipher/
+  write modules are disabled; the packaged binary is stripped to ~723 KB
+  (from ~3.7 MB unstripped). `--insecure` exists for debugging only.
 - **Text & encoding:** Terminus bitmap fonts (8×16, 12×24, 16×32; regular and
   bold), UTF-8 with Latin-1/Windows-1252 fallback, entity decoding via Gumbo.
 - **Images:** PNG, GIF (first frame), JPEG and BMP via vendored stb_image.
@@ -112,8 +115,8 @@ What works:
   a stress test; a 300-row / 48 KB nested table renders on device at ~6.0 MB
   `VmHWM`.
 
-Still to come in M5: smaller mbedTLS configuration/release binary, text
-sizes and fit-to-width polish, packaging and device soak.
+Still to come in M5: text sizes and fit-to-width polish, packaging and
+device soak.
 
 Known limits: no JavaScript or author CSS; table `border` thickness is drawn
 as a 1 px grid, table/cell `nowrap` and row-level align attributes are not
@@ -134,7 +137,7 @@ The roadmap is in [`docs/PLAN.md`](docs/PLAN.md); device quirks are in
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross-compiles build/arm/navinet
 make test-host         # native unit tests + 180° blit check
-make package           # copies the binary into app/
+make package           # copies the stripped ARM binary into app/
 ```
 
 Host-only preview (no device or framebuffer needed):
@@ -218,7 +221,8 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
 - `src/net/url.*`: RFC-3986-style parsing, normalisation and resolution.
 - `src/net/charset.*`: Content-Type/meta charset detection and UTF-8 fallback.
 - `src/net/http.*`: sockets, DNS, HTTP/1.1, chunked decoding, redirects,
-  timeouts, TLS via mbedTLS, CA verification.
+  timeouts, TLS via mbedTLS, CA verification; `mbedtls_navinet_config.h` holds
+  the client-only mbedTLS overrides.
 - `src/net/loader.*`: response → document (HTML, plain text, error/loading
   pages).
 - `src/html/html_parse.*`: Gumbo DOM → block/run document, style state (bold,
@@ -252,15 +256,13 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
   SELECT=rightctrl, START=enter, MENU=esc). `keymon` keeps working.
 - Apps live in `/mnt/SDCARD/App/<name>/`; NaviNet ships `res/cacert.pem` and
   `licenses/` inside its folder.
-- Device measurements (M5b): example.com / info.cern.ch fetch in ~1 s including
-  startup; Hacker News loads via Gumbo with ~4.1 MB RSS while idle and ~0 CPU
-  when idle. Local image, table and form fixture pages, the generated start
-  page and live FrogFind search render correctly on host and device. Damage
-  redraws and scroll-shifted backbuffer rendering are verified pixel-for-pixel
-  against full redraw in host tests. A 300-row / 48 KB nested table fixture
-  renders on device with ~6.0 MB `VmHWM`. Binary ~4.9 MB unstripped (default
-  mbedTLS + Gumbo + stb_image; stripping/custom TLS config is planned for
-  M5c).
+- Device measurements (M5c): example.com / news.ycombinator.com negotiate
+  TLS 1.3; a local OpenSSL TLS 1.2 server connects via `--insecure` on host and
+  device; FrogFind HTTP search works. CA bundle parsing and hostname
+  verification remain enabled. ARM text size is ~736 KB (down from ~983 KB);
+  the packaged stripped `app/navinet` is ~723 KB (under the 2 MB budget) while
+  `build/arm/navinet` stays unstripped (~3.7 MB) for debugging. Hacker News
+  idle RSS remains ~4.1 MB with ~0 CPU when idle.
 
 ## Third-party
 
