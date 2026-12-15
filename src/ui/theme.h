@@ -1,0 +1,25 @@
+#ifndef NAVINET_UI_THEME_H
+#define NAVINET_UI_THEME_H
+
+/* Page palette */
+#define THEME_PAGE_BG 0x00faf9f4u
+#define THEME_TEXT 0x001a1f24u
+#define THEME_MUTED 0x005b6672u
+#define THEME_LINK 0x001a4fb5u
+#define THEME_ACCENT 0x00237a8cu
+#define THEME_RULE 0x00c9d2d8u
+#define THEME_PRE_BG 0x00eef1f4u
+#define THEME_PRE_BORDER 0x00d4dde3u
+
+/* Browser chrome */
+#define THEME_CHROME_BG 0x00101f2eu
+#define THEME_CHROME_BG2 0x00192e42u
+#define THEME_CHROME_TEXT 0x00eaf2f7u
+#define THEME_CHROME_DIM 0x008aa3b8u
+#define THEME_CHROME_ACCENT 0x0033c3d8u
+#define THEME_FIELD_BG 0x00081422u
+#define THEME_FIELD_BORDER 0x00324c63u
+#define THEME_SCROLL_TRACK 0x00d8dfe4u
+#define THEME_SCROLL_THUMB 0x009aa8b3u
+
+#endif

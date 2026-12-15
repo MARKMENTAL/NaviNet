@@ -1,0 +1,123 @@
+#include "doc/document.h"
+#include "layout/layout.h"
+#include "ui/theme.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static int count_text_ops(const struct layout *l)
+{
+    int n = 0;
+    for (int i = 0; i < l->nops; i++) {
+        if (l->ops[i].type == OP_TEXT && l->ops[i].len > 0) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static int has_op(const struct layout *l, enum op_type type, uint32_t color)
+{
+    for (int i = 0; i < l->nops; i++) {
+        if (l->ops[i].type == type && l->ops[i].color == color) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int main(void)
+{
+    /* Wrapping: repeated words must produce multiple baselines. */
+    struct document *doc = doc_create("test", "navinet://test");
+    assert(doc != NULL);
+    struct block *b = doc_add_block(doc, BLOCK_P);
+    block_add_run(b,
+                  "the quick brown fox jumps over the lazy dog and keeps running far away ",
+                  STYLE_BODY);
+    block_add_run(b, "link text", STYLE_LINK);
+
+    struct layout l;
+    layout_init(&l);
+    layout_document(doc, 10, 0, 150, &l);
+    assert(l.nops > 4);
+    assert(l.height > 50);
+    assert(has_op(&l, OP_HLINE, THEME_LINK));
+
+    int baselines = 0;
+    int last_y = -1;
+    for (int i = 0; i < l.nops; i++) {
+        if (l.ops[i].type == OP_TEXT && l.ops[i].len > 0 && l.ops[i].y != last_y) {
+            baselines++;
+            last_y = l.ops[i].y;
+        }
+    }
+    assert(baselines >= 3);
+    layout_free(&l);
+    doc_free(doc);
+
+    /* Over-long words hard-break at glyph boundaries. */
+    doc = doc_create("test", "navinet://test");
+    doc_add_text(doc, BLOCK_P, STYLE_BODY, "abcdefghijklmnopqrstuvwxyz0123456789");
+    layout_init(&l);
+    layout_document(doc, 0, 0, 72, &l);
+    int text_ops = count_text_ops(&l);
+    assert(text_ops >= 5);
+    for (int i = 0; i < l.nops; i++) {
+        if (l.ops[i].type == OP_TEXT) {
+            assert(l.ops[i].w <= 72);
+        }
+    }
+    layout_free(&l);
+    doc_free(doc);
+
+    /* Center alignment pushes a short line toward the middle. */
+    doc = doc_create("test", "navinet://test");
+    doc_add_text(doc, BLOCK_CENTER, STYLE_BODY, "abc");
+    layout_init(&l);
+    layout_document(doc, 10, 0, 300, &l);
+    int found = 0;
+    for (int i = 0; i < l.nops; i++) {
+        if (l.ops[i].type == OP_TEXT) {
+            assert(l.ops[i].x > 100);
+            found = 1;
+        }
+    }
+    assert(found);
+    layout_free(&l);
+    doc_free(doc);
+
+    /* Pre blocks keep each source line and draw a background panel. */
+    doc = doc_create("test", "navinet://test");
+    doc_add_text(doc, BLOCK_PRE, STYLE_CODE, "one\ntwo\nthree");
+    layout_init(&l);
+    layout_document(doc, 0, 0, 300, &l);
+    assert(count_text_ops(&l) == 3);
+    assert(has_op(&l, OP_RECT, THEME_PRE_BG));
+    layout_free(&l);
+    doc_free(doc);
+
+    /* Mixed font sizes on one line share the baseline and keep the taller line box. */
+    doc = doc_create("test", "navinet://test");
+    b = doc_add_block(doc, BLOCK_P);
+    block_add_run(b, "big ", STYLE_BODY);
+    block_add_run(b, "small", STYLE_SMALL);
+    layout_init(&l);
+    layout_document(doc, 0, 0, 300, &l);
+    int first_y = -1;
+    for (int i = 0; i < l.nops; i++) {
+        if (l.ops[i].type == OP_TEXT) {
+            if (first_y < 0) {
+                first_y = l.ops[i].y;
+            } else {
+                assert(l.ops[i].y == first_y);
+            }
+        }
+    }
+    layout_free(&l);
+    doc_free(doc);
+
+    printf("test_layout: ok\n");
+    return 0;
+}

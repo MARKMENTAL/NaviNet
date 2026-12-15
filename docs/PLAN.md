@@ -74,15 +74,15 @@ cookies, HTTP/2, authentication, downloads, media, tabs, SVG.
 
 ## Milestones
 
-| # | Deliverable |
-|---|---|
-| 0 | Scaffolding, pinned toolchain, fb/input/canvas bring-up, deploy/shot scripts, Apps entry |
-| 1 | Bitmap font pipeline, text, clipping, scrolling viewport, chrome, pointer rendering |
-| 2 | URL/HTTP/TLS, CA bundle, error pages, OSK, HTML-as-text view |
-| 3 | Gumbo integration, style resolution, block/inline layout, headings/lists/pre/hr/links/colors, pointer hit-testing, history |
-| 4 | Images with floats/alt, tables with spans, forms + GET submission, bookmarks, start page |
-| 5 | Performance/memory tuning, text sizes, fit-to-width, packaging, docs, device soak |
-| 6 | Optional: minimal CSS subset, gzip, cookies, POST, meta-refresh, downloads |
+| # | Status | Deliverable |
+|---|---|---|
+| 0 | done | Scaffolding, pinned toolchain, fb/input/canvas bring-up, deploy/shot scripts, Apps entry |
+| 1 | done | Terminus bitmap font pipeline, text, wrapping, clipping, scrolling viewport, chrome, pointer |
+| 2 | next | URL/HTTP/TLS, CA bundle, error pages, OSK, HTML-as-text view |
+| 3 | planned | Gumbo integration, style resolution, block/inline layout, headings/lists/pre/hr/links/colors, pointer hit-testing, history |
+| 4 | planned | Images with floats/alt, tables with spans, forms + GET submission, bookmarks, start page |
+| 5 | planned | Performance/memory tuning, text sizes, fit-to-width, packaging, docs, device soak |
+| 6 | optional | Minimal CSS subset, gzip, cookies, POST, meta-refresh, downloads |
 
 ## Planned controls
 

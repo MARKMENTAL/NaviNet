@@ -9,37 +9,52 @@ forms, and presentational markup. No JavaScript, no modern CSS engine, no SDL.
         ▲
    gamepad evdev ──► virtual pointer + on-screen keyboard
         ▲
-   HTML 3.2 ──► Gumbo DOM ──► style ──► box layout ──► display list
+   HTML/block tree ──► style ──► line layout ──► display list
         ▲
-   HTTP/1.1 + mbedTLS ──► bundled CA roots
+   HTTP/1.1 + mbedTLS (M2) ──► bundled CA roots
 ```
 
 ## Status
 
-**M0: framebuffer and input bring-up.** The current binary is a diagnostic
-screen, not a browser yet. It proves:
+**M1: text engine, scrolling viewport, and browser chrome.** The app now boots
+into a scrollable demo page with:
 
-- cross-compilation with the OnionOS toolchain (GCC 8.3, glibc 2.28),
-- `/dev/fb0` mapping at 640×480×32bpp with the 180° panel rotation,
-- raw evdev input without grabbing the device (keymon keeps working),
-- screenshot capture to PPM and the OnionOS Apps entry.
+- bundled **Terminus** bitmap fonts in three sizes plus bold (8×16, 12×24,
+  16×32), Latin-1 glyph coverage and UTF-8 decoding,
+- block/inline layout: headings, paragraphs, bullet lists, preformatted
+  panels, horizontal rules, alignment, bold/muted/link runs,
+- word wrapping, over-long word breaking, mixed-size baseline alignment,
+- a scrolling viewport with thin scrollbar, pointer with acceleration and
+  edge auto-scroll, and a status bar,
+- browser chrome: app badge, back/forward glyphs, URL field, key hints,
+  pointer coordinates and scroll percentage.
 
-The roadmap and architecture notes are in [`docs/PLAN.md`](docs/PLAN.md).
+**M0 (still available)** is the framebuffer/input diagnostic screen; run with
+`--test-pattern`.
+
+The roadmap and feature scope are in [`docs/PLAN.md`](docs/PLAN.md); device
+quirks are in [`docs/DEVICE.md`](docs/DEVICE.md).
 
 ## Build
 
 ```sh
-make fetch-toolchain   # downloads GCC 8.3 / glibc 2.28 into .toolchain/
+make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross-compiles build/arm/navinet
-make icon              # generates app/icon.png
+make test-host         # native tests: fonts, layout, browser, input, 180° blit
 make package           # copies the binary into app/
 ```
 
-Host-side checks (no device, no framebuffer needed):
+Host-only preview (no device or framebuffer needed):
 
 ```sh
-make host-smoke        # renders build/host/screen.png from a fake 640x480 fb
-make test-host         # input keymap + 180° blit regression checks
+make host-smoke        # builds and renders build/host/screen.png
+```
+
+Fonts are committed as `src/text/fonts_data.c`. To regenerate from the pinned
+Terminus 4.49.1 release:
+
+```sh
+make fonts             # downloads to .toolchain/fonts and rewrites fonts_data.c
 ```
 
 ## Install and run
@@ -48,21 +63,50 @@ The device is reachable over SSH (see `AGENTS.md`).
 
 ```sh
 make deploy            # copies app/ to /mnt/SDCARD/App/NaviNet
-make run               # runs it via SSH with MainUI suspended; MENU exits
-make shot              # autoshot mode + pulls build/shot/shot.png
+make run               # runs via SSH with MainUI suspended; SELECT+MENU quits
+make shot              # autoshot of the demo page → build/shot/shot.png
+make dist              # dist/NaviNet.zip
 ```
 
-Or copy `dist/NaviNet/` (from `make dist`) to `/mnt/SDCARD/App/NaviNet/` on the
-SD card, then launch **Apps → NaviNet**.
+On the device, use `./navinet --test-pattern` for the M0 diagnostic screen,
+or `./navinet --scroll 850` to start part-way down the demo page. The same
+options exist as environment variables (`NAVINET_TEST_PATTERN`,
+`NAVINET_SCROLL`).
 
-## Controls (M0 test screen)
+## Controls (M1 demo)
 
 | Button | Action |
 |---|---|
-| MENU | Quit |
-| START | Toggle the 180° rotation |
-| SELECT | Save `data/shot.ppm` |
-| Any key | Shown as the last keycode on screen |
+| D-pad | Move pointer (accelerates while held) |
+| A | Click placeholder (link hit-testing is M3) |
+| B | Back placeholder |
+| L1 / R1 | Scroll up / down (hold repeats) |
+| SELECT + L1 / R1 | Page up / down |
+| SELECT + D-pad up/down | Scroll 32 px |
+| MENU | Jump to top of page (Start page) |
+| SELECT + MENU | Quit |
+| Y / X | Address bar / keyboard placeholders (M2) |
+| START | Reload placeholder |
+| L2 / R2 | Text size placeholder (M2) |
+
+Moving the pointer near the top or bottom of the viewport auto-scrolls.
+
+## Layout and fonts
+
+- `src/doc/`: block/run document model (`BLOCK_P`, `H1`–`H3`, `PRE`, `HR`,
+  `LIST`, `CENTER`; `STYLE_BODY`, `BOLD`, `SMALL`, `MUTED`, `LINK`, `CODE`).
+- `src/layout/`: line builder, whitespace collapsing, wrapping and hard-break,
+  alignment, pre panels, link underlines; emits `OP_TEXT`, `OP_RECT`,
+  `OP_HLINE` display ops.
+- `src/text/`: UTF-8 decoder, font metrics, glyph lookup and drawing.
+- `src/ui/browser.c`: chrome, scrollbar, pointer state, key mapping.
+- `src/ui/demo.c`: temporary built-in page until HTML parsing lands.
+- `src/ui/test_pattern.c`: M0 diagnostics.
+
+The binary is ~220 KB and uses about 2.3 MB RSS on the device. Redraws are
+skipped while the page is idle; continuous full-screen scrolling at 30 fps
+uses roughly a quarter of one Cortex-A7 core. Dirty-rect presentation and
+partial redraw are planned for the polish pass.
 
 ## Device notes
 
@@ -71,21 +115,17 @@ SD card, then launch **Apps → NaviNet**.
 - Buttons are raw evdev: A=space, B=leftctrl, X=leftshift, Y=leftalt,
   SELECT=rightctrl, START=enter, MENU=esc. Full map in `src/platform/input.h`.
 - `keymon` continues to handle OnionOS hotkeys; NaviNet does not grab input.
-- Apps live in `/mnt/SDCARD/App/<name>/` with a `config.json` and `launch.sh`.
-
-## Planned controls (browser)
-
-Virtual pointer with the D-pad; A clicks; B back; Y opens the address bar and
-on-screen keyboard; L1/R1 scroll; SELECT+L1/R1 page; START reload; MENU home;
-SELECT+MENU quit. See `docs/PLAN.md`.
+- Apps live in `/mnt/SDCARD/App/<name>/` with `config.json` and `launch.sh`.
+- The framebuffer's vertical offset (`vi.yoffset`) can be 0 or 480 depending on
+  MainUI's last page; the blit honours the current offset.
 
 ## Third-party
 
 - Toolchain: [shauninman/miyoomini-toolchain-buildroot](https://github.com/shauninman/miyoomini-toolchain-buildroot) v0.0.3 (GCC 8.3, glibc 2.28).
-- Gumbo, mbedTLS, and the bitmap font will be vendored under `third_party/`
-  as the engine comes online. See `THIRD_PARTY.md`.
-- The M0 diagnostic font is the VGA 8×16 PSF extracted from Debian's
-  `console-setup` fonts (public-domain VGA glyphs).
+- Fonts: [Terminus](https://terminus-font.sourceforge.net/) 4.49.1 (SIL OFL
+  1.1). The license ships in `app/licenses/`.
+- Gumbo, mbedTLS, and image decoding will be vendored under `third_party/` as
+  the engine comes online. See `THIRD_PARTY.md`.
 
 ## License
 

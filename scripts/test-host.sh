@@ -31,3 +31,6 @@ print("test_fb: ok (logical shot rotated 180 matches fb memory)")
 PY
 
 ./build/host/test_input
+./build/host/test_text
+./build/host/test_layout
+./build/host/test_browser

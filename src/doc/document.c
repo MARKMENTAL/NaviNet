@@ -1,0 +1,79 @@
+#include "doc/document.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+static int grow(void **items, int *capacity, int count, size_t item_size)
+{
+    if (count < *capacity) {
+        return 0;
+    }
+    int new_capacity = *capacity == 0 ? 8 : *capacity * 2;
+    void *p = realloc(*items, (size_t)new_capacity * item_size);
+    if (p == NULL) {
+        return -1;
+    }
+    *items = p;
+    *capacity = new_capacity;
+    return 0;
+}
+
+struct document *doc_create(const char *title, const char *url)
+{
+    struct document *doc = calloc(1, sizeof(*doc));
+    if (doc == NULL) {
+        return NULL;
+    }
+    doc->title = title;
+    doc->url = url;
+    return doc;
+}
+
+void doc_free(struct document *doc)
+{
+    if (doc == NULL) {
+        return;
+    }
+    for (int i = 0; i < doc->nblocks; i++) {
+        free(doc->blocks[i].runs);
+    }
+    free(doc->blocks);
+    free(doc);
+}
+
+struct block *doc_add_block(struct document *doc, enum block_kind kind)
+{
+    if (doc == NULL) {
+        return NULL;
+    }
+    if (grow((void **)&doc->blocks, &doc->capacity, doc->nblocks, sizeof(*doc->blocks)) != 0) {
+        return NULL;
+    }
+    struct block *b = &doc->blocks[doc->nblocks++];
+    memset(b, 0, sizeof(*b));
+    b->kind = kind;
+    return b;
+}
+
+void block_add_run(struct block *block, const char *text, enum text_style style)
+{
+    if (block == NULL || text == NULL) {
+        return;
+    }
+    if (grow((void **)&block->runs, &block->capacity, block->nruns, sizeof(*block->runs)) != 0) {
+        return;
+    }
+    block->runs[block->nruns].text = text;
+    block->runs[block->nruns].style = style;
+    block->nruns++;
+}
+
+struct block *doc_add_text(struct document *doc, enum block_kind kind,
+                           enum text_style style, const char *text)
+{
+    struct block *b = doc_add_block(doc, kind);
+    if (b != NULL) {
+        block_add_run(b, text, style);
+    }
+    return b;
+}

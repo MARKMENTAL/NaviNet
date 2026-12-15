@@ -29,8 +29,11 @@ the time of testing (important for TLS certificate validation).
   row) when blitting; keep the logical backbuffer unrotated.
 - `fbset`: `geometry 640 480 640 960 32`, stride 2560 bytes.
 - `fb0/rotate` is 0; do not expect hardware rotation.
+- `vi.yoffset` is 0 or 480 depending on which of the two virtual pages MainUI
+  left active. Read it at open and add it to the destination row in the blit;
+  the sysfs `pan` file may still say `0,0`.
 - Full-frame backbuffer is 1,228,800 bytes. Dirty rectangles avoid rewriting it
-  every frame.
+  every frame (M1 still redraws the full frame at 30 fps).
 
 ## Input
 
@@ -97,3 +100,12 @@ statically linked; only libc/libm/libpthread should be dynamic.
 - `example.com`, `info.cern.ch`, Hacker News, `lite.duckduckgo.com`,
   `wiby.me` were reachable during bring-up.
 - 68k.news failed the crosware curl CA path check; retest with our TLS stack.
+
+## Performance notes
+
+- M1 demo page on the device: ~2.3 MB RSS, ~220 KB binary.
+- The browser skips rendering when nothing changed, so an idle page costs
+  almost no CPU. Continuous full-screen scrolling at 30 fps (640×480 canvas +
+  180° blit) measured 124 CPU ticks over 5 seconds, roughly 25% of one
+  Cortex-A7 core. Dirty-rect updates and partial redraw are the next
+  optimization.
