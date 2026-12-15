@@ -154,6 +154,34 @@ static void test_nerd_glyph_and_fallback(void)
            draw_and_count(&font_proggy_body, "ABC", 64, 48));
 }
 
+static void assert_glyph_row(const struct font *font, uint32_t cp, int row,
+                             const unsigned char *expected, size_t len)
+{
+    const struct font *src = NULL;
+    const struct font_glyph *g = font_glyph_from(font, cp, &src);
+    assert(g != NULL && src == font);
+    assert(g->row_bytes == len);
+    assert(row >= 0 && row < g->height);
+    const unsigned char *bits = src->bits + g->bits_offset + (size_t)row * g->row_bytes;
+    assert(memcmp(bits, expected, len) == 0);
+}
+
+static void test_nerd_row_packing(void)
+{
+    static const unsigned char proggy_body_e[] = {0x1f, 0x80};
+    static const unsigned char proggy_heading_e[] = {0x07, 0xf0, 0x00};
+    static const unsigned char bigblue_body_e[] = {0x3f, 0xf0};
+    static const unsigned char departure_body_e[] = {0x1f, 0x80};
+    assert_glyph_row(&font_proggy_body, 'e', 0, proggy_body_e,
+                     sizeof(proggy_body_e));
+    assert_glyph_row(&font_proggy_heading, 'e', 0, proggy_heading_e,
+                     sizeof(proggy_heading_e));
+    assert_glyph_row(&font_bigblue_body, 'e', 0, bigblue_body_e,
+                     sizeof(bigblue_body_e));
+    assert_glyph_row(&font_departure_body, 'e', 0, departure_body_e,
+                     sizeof(departure_body_e));
+}
+
 static void test_font_family_layout(void)
 {
     struct document *doc = doc_create("font family", "navinet://test");
@@ -191,6 +219,7 @@ int main(void)
     test_utf8_glyph_lookup();
     test_font_families();
     test_nerd_glyph_and_fallback();
+    test_nerd_row_packing();
     test_font_family_layout();
     printf("test_font: ok\n");
     return 0;

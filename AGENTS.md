@@ -264,6 +264,11 @@ dynamically; vendor everything else statically.
   `scripts/gen-nerd-fonts.py` (Pillow/FreeType; BMP U+0020..FFFF only, no
   supplementary Material Design U+F0001..F1AF0), three roles matching 16/24/32
   line heights, shared regular/synthetic-bold structs, Nerd→Terminus fallback.
+  M6.1 fixed row packing in gen-nerd-fonts.py (each output byte now packs only
+  its own 8-pixel slice instead of wrapping `x & 7` into byte 0 for widths >8),
+  added an unpack-vs-Pillow-mask self-check for every generated glyph, and
+  added `test_nerd_row_packing` regression checks for `e` in Proggy/BigBlue/
+  Departure body/heading faces.
   `struct font` has 32-bit glyph bit offsets, sorted `font_range` tables,
   fallback pointer and `synthetic_bold`; `font_glyph_from` resolves source for
   width/draw. `themes.toml` (39 themes) is compiled by `scripts/gen-themes.py`

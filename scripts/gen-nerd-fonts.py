@@ -92,20 +92,25 @@ def rasterize(path, size, cps):
         offset = len(bits)
         if w > 0 and h > 0:
             for y in range(h):
-                row = 0
                 base = y * w
-                for x in range(w):
-                    if pixels[base + x]:
-                        row |= 0x80 >> (x & 7)
-                bits.append(row & 0xFF)
-                # Emit row bytes for widths > 8 bits.
-                for bi in range(1, row_bytes):
-                    shift = 8 * bi
+                for bi in range(row_bytes):
+                    shift = bi * 8
                     byte = 0
                     for x in range(shift, min(shift + 8, w)):
                         if pixels[base + x]:
                             byte |= 0x80 >> (x - shift)
                     bits.append(byte)
+            # Self-check: unpack each packed row and compare with Pillow's mask.
+            for y in range(h):
+                base = y * w
+                for bi in range(row_bytes):
+                    byte = bits[offset + y * row_bytes + bi]
+                    for x in range(bi * 8, min(bi * 8 + 8, w)):
+                        packed = bool(byte & (0x80 >> (x - bi * 8)))
+                        if packed != bool(pixels[base + x]):
+                            raise SystemExit(
+                                "glyph packing mismatch for U+%04X at %d,%d" % (cp, x, y)
+                            )
         idx = len(entries)
         cp_to_index[cp] = idx
         entries.append((offset, row_bytes, w, h, xoff, yoff, adv))

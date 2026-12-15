@@ -160,6 +160,11 @@ statically linked; only libc/libm/libpthread should be dynamic.
   `?`) and DepartureMono + Gruvbox Light — all exit 0. Bundled fonts include
   Terminus all-BMP plus BMP-only Nerd Fonts (supplementary Material Design
   fonts omitted); theme changes recolor header/footer/page/controls/OSK.
+- M6.1 device test: row-packing fix verified on device with ProggyClean CE on
+  `tests/fixtures/utf8_nerd.html` and the reported `https://mentalnet.xyz/hobby.php`
+  page; repeated `e` artifacts in Projects/Retro/Console/Forgejo are gone,
+  Nerd icons and UTF-8 text render cleanly. Host generator now self-checks
+  packed rows against Pillow masks for every glyph.
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
   mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,
