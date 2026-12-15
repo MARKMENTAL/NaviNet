@@ -2,6 +2,7 @@
 
 #include "form/form.h"
 #include "image/image.h"
+#include "net/url.h"
 #include "text/font.h"
 #include "ui/osk.h"
 #include "ui/pointer.h"
@@ -12,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define CHROME_TOP 30
 #define STATUS_H 20
@@ -32,6 +34,77 @@ static void request_navigation(struct browser *b, const char *url,
     snprintf(b->pending_url, sizeof(b->pending_url), "%s", url != NULL ? url : "");
     b->has_pending = b->pending_url[0] != '\0';
     b->nav_mode = mode;
+}
+
+static void submit_form(struct browser *b, struct form *form,
+                        struct form_control *submit, double now)
+{
+    if (b == NULL || form == NULL) {
+        return;
+    }
+    const char *method = (form->method != NULL && form->method[0] != '\0')
+                             ? form->method
+                             : "get";
+    if (strcasecmp(method, "post") == 0) {
+        set_status(b, now, "POST forms are not supported");
+        b->status_until = now + 3.0;
+        return;
+    }
+    if (strcasecmp(method, "get") != 0) {
+        set_status(b, now, "Unsupported form method: %s", method);
+        b->status_until = now + 3.0;
+        return;
+    }
+    char query[4096];
+    if (form_build_query(form, submit, query, sizeof(query)) != 0) {
+        set_status(b, now, "Form data is too long");
+        b->status_until = now + 3.0;
+        return;
+    }
+    const char *base = (b->doc != NULL && b->doc->url != NULL) ? b->doc->url : "";
+    if (base[0] == '\0') {
+        set_status(b, now, "No page URL for form");
+        return;
+    }
+    const char *action =
+        (form->action != NULL && form->action[0] != '\0') ? form->action : base;
+    char err[128];
+    err[0] = '\0';
+    struct url u;
+    if (url_resolve(base, action, &u, err, sizeof(err)) != 0) {
+        set_status(b, now, "Form error: %s", err[0] != '\0' ? err : "bad action");
+        b->status_until = now + 3.0;
+        return;
+    }
+    if (!url_is_http(&u)) {
+        set_status(b, now, "Unsupported form action");
+        b->status_until = now + 3.0;
+        return;
+    }
+    u.fragment[0] = '\0';
+    char *existing = strchr(u.path, '?');
+    if (existing != NULL) {
+        *existing = '\0';
+    }
+    if (query[0] != '\0') {
+        size_t plen = strlen(u.path);
+        size_t qlen = strlen(query);
+        if (plen + 1 + qlen >= sizeof(u.path)) {
+            set_status(b, now, "Form URL is too long");
+            b->status_until = now + 3.0;
+            return;
+        }
+        u.path[plen] = '?';
+        memcpy(u.path + plen + 1, query, qlen + 1);
+    }
+    char target[BROWSER_URL_MAX];
+    if (url_to_string(&u, target, sizeof(target)) != 0) {
+        set_status(b, now, "Form URL is too long");
+        b->status_until = now + 3.0;
+        return;
+    }
+    request_navigation(b, target, NAV_NORMAL);
+    set_status(b, now, "Submitting...");
 }
 
 static void history_replace(struct browser *b, int index, const char *url)
@@ -141,6 +214,7 @@ static void browser_update_hover(struct browser *b)
     }
     b->hover_href = NULL;
     b->hover_op = -1;
+    b->hover_control_op = -1;
     if (b->editing || b->layout.nops <= 0) {
         return;
     }
@@ -148,7 +222,13 @@ static void browser_update_hover(struct browser *b)
     int py = b->pointer_y + b->scroll_y;
     for (int i = 0; i < b->layout.nops; i++) {
         const struct draw_op *op = &b->layout.ops[i];
-        if (op->href == NULL) {
+        if (op->type == OP_CONTROL && b->hover_control_op < 0) {
+            if (px >= op->x && px < op->x + op->w && py >= op->y &&
+                py < op->y + op->h) {
+                b->hover_control_op = i;
+            }
+        }
+        if (op->href == NULL || b->hover_op >= 0) {
             continue;
         }
         if (op->type == OP_TEXT && op->font != NULL) {
@@ -157,13 +237,11 @@ static void browser_update_hover(struct browser *b)
             if (px >= op->x && px < op->x + op->w && py >= top && py < bottom) {
                 b->hover_href = op->href;
                 b->hover_op = i;
-                return;
             }
         } else if (op->type == OP_IMAGE) {
             if (px >= op->x && px < op->x + op->w && py >= op->y && py < op->y + op->h) {
                 b->hover_href = op->href;
                 b->hover_op = i;
-                return;
             }
         }
     }
@@ -245,8 +323,10 @@ void browser_load_document(struct browser *b, struct document *doc)
     doc_free(b->doc);
     b->doc = doc;
     b->editing = false;
+    b->edit_control = NULL;
     b->edit_url[0] = '\0';
     b->edit_cursor = 0;
+    b->hover_control_op = -1;
     b->status[0] = '\0';
     b->status_until = 0.0;
     clear_held(b);
@@ -314,6 +394,7 @@ bool browser_take_pending(struct browser *b, char *out, size_t outlen)
 static void open_editor(struct browser *b)
 {
     b->editing = true;
+    b->edit_control = NULL;
     b->edit_url[0] = '\0';
     b->edit_cursor = 0;
     b->osk_row = 0;
@@ -324,6 +405,30 @@ static void open_editor(struct browser *b)
     b->status_until = 0.0;
     b->hover_href = NULL;
     b->hover_op = -1;
+    b->hover_control_op = -1;
+    clear_held(b);
+    b->dirty = true;
+}
+
+static void open_control_edit(struct browser *b, struct form_control *control)
+{
+    if (b == NULL || control == NULL) {
+        return;
+    }
+    b->editing = true;
+    b->edit_control = control;
+    snprintf(b->edit_url, sizeof(b->edit_url), "%s",
+             control->value != NULL ? control->value : "");
+    b->edit_cursor = (int)strlen(b->edit_url);
+    b->osk_row = 0;
+    b->osk_col = 0;
+    b->osk_layer = 0;
+    b->osk_shift = false;
+    b->status[0] = '\0';
+    b->status_until = 0.0;
+    b->hover_href = NULL;
+    b->hover_op = -1;
+    b->hover_control_op = -1;
     clear_held(b);
     b->dirty = true;
 }
@@ -446,9 +551,19 @@ static void handle_editing_key(struct browser *b, const struct key_event *ev, do
         edit_insert(b, " ", 1);
         break;
     case NK_START:
-        if (b->edit_url[0] != '\0') {
+        if (b->edit_control != NULL) {
+            struct form_control *control = b->edit_control;
+            form_control_set_value(control, b->edit_url);
+            b->editing = false;
+            b->edit_control = NULL;
+            b->edit_url[0] = '\0';
+            b->edit_cursor = 0;
+            b->osk_shift = false;
+            set_status(b, now, "Field updated");
+        } else if (b->edit_url[0] != '\0') {
             request_navigation(b, b->edit_url, NAV_NORMAL);
             b->editing = false;
+            b->edit_control = NULL;
             b->status[0] = '\0';
             b->status_until = 0.0;
         } else {
@@ -468,8 +583,88 @@ static void handle_editing_key(struct browser *b, const struct key_event *ev, do
     case NK_X:
     case NK_MENU:
         b->editing = false;
-        set_status(b, now, "Address edit cancelled");
+        if (b->edit_control != NULL) {
+            b->edit_control = NULL;
+            set_status(b, now, "Field edit cancelled");
+        } else {
+            set_status(b, now, "Address edit cancelled");
+        }
+        b->osk_shift = false;
         break;
+    default:
+        break;
+    }
+}
+
+static void activate_form_control(struct browser *b, struct form_control *control,
+                                  double now)
+{
+    if (control == NULL) {
+        return;
+    }
+    if (control->disabled) {
+        set_status(b, now, "Control is disabled");
+        return;
+    }
+    switch (control->kind) {
+    case FC_TEXT:
+    case FC_PASSWORD:
+    case FC_TEXTAREA:
+        open_control_edit(b, control);
+        break;
+    case FC_CHECKBOX:
+        control->checked = !control->checked;
+        set_status(b, now, control->checked ? "Checked" : "Unchecked");
+        break;
+    case FC_RADIO:
+        if (control->form != NULL) {
+            const char *name = control->name != NULL ? control->name : "";
+            for (int i = 0; i < control->form->ncontrols; i++) {
+                struct form_control *other = control->form->controls[i];
+                if (other == NULL || other == control || other->kind != FC_RADIO) {
+                    continue;
+                }
+                const char *oname = other->name != NULL ? other->name : "";
+                if (strcmp(name, oname) == 0) {
+                    other->checked = false;
+                }
+            }
+        }
+        control->checked = true;
+        break;
+    case FC_SELECT:
+        if (control->noptions > 0) {
+            int cur = 0;
+            for (int i = 0; i < control->noptions; i++) {
+                if (control->options[i].selected) {
+                    cur = i;
+                    break;
+                }
+            }
+            int next = (cur + 1) % control->noptions;
+            form_control_select_option(control, next);
+            form_control_set_value(control, form_control_selected_value(control));
+            const char *txt = form_control_selected_text(control);
+            set_status(b, now, "%s", txt[0] != '\0' ? txt : "Option selected");
+        }
+        break;
+    case FC_RESET:
+        if (control->form != NULL) {
+            form_reset(control->form);
+            browser_relayout(b);
+            set_status(b, now, "Form reset");
+        }
+        break;
+    case FC_SUBMIT:
+    case FC_IMAGE:
+        if (control->form != NULL) {
+            submit_form(b, control->form, control, now);
+        }
+        break;
+    case FC_BUTTON:
+        set_status(b, now, "Button: %s", form_control_label(control));
+        break;
+    case FC_HIDDEN:
     default:
         break;
     }
@@ -578,6 +773,14 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         if (b->hover_href != NULL) {
             request_navigation(b, b->hover_href, NAV_NORMAL);
             set_status(b, now, "Opening link...");
+        } else if (b->hover_control_op >= 0 &&
+                   b->hover_control_op < b->layout.nops) {
+            const struct draw_op *op = &b->layout.ops[b->hover_control_op];
+            if (op->type == OP_CONTROL && op->control != NULL) {
+                activate_form_control(b, (struct form_control *)op->control, now);
+            } else {
+                set_status(b, now, "No link under pointer");
+            }
         } else {
             set_status(b, now, "No link under pointer");
         }
@@ -651,6 +854,7 @@ void browser_tick(struct browser *b, double now)
     int old_py = b->pointer_y;
     int old_scroll = b->scroll_y;
     const char *old_hover = b->hover_href;
+    int old_hover_control = b->hover_control_op;
     bool had_status = b->status_until > 0.0;
 
     int dx = 0;
@@ -729,6 +933,7 @@ void browser_tick(struct browser *b, double now)
 
     if (b->pointer_x != old_px || b->pointer_y != old_py ||
         b->scroll_y != old_scroll || b->hover_href != old_hover ||
+        b->hover_control_op != old_hover_control ||
         (had_status && b->status_until == 0.0)) {
         b->dirty = true;
     }
@@ -771,16 +976,35 @@ static void draw_top_bar(struct browser *b, struct canvas *c)
     } else {
         if (b->edit_url[0] == '\0') {
             font_draw_text(c, &font_small, inner_x + 5, text_baseline,
-                           "Type an address...", -1, THEME_CHROME_DIM);
+                           b->edit_control != NULL ? "Type text..." : "Type an address...",
+                           -1, THEME_CHROME_DIM);
         }
-        int caret_w = font_text_width_n(&font_small, b->edit_url, b->edit_cursor);
+        char masked[BROWSER_URL_MAX];
+        const char *shown = b->edit_url;
+        int shown_len = (int)strlen(b->edit_url);
+        if (b->edit_control != NULL && b->edit_control->kind == FC_PASSWORD) {
+            if (shown_len >= (int)sizeof(masked)) {
+                shown_len = (int)sizeof(masked) - 1;
+            }
+            memset(masked, '*', (size_t)shown_len);
+            masked[shown_len] = '\0';
+            shown = masked;
+        }
+        int cursor = b->edit_cursor;
+        if (cursor > (int)strlen(shown)) {
+            cursor = (int)strlen(shown);
+        }
+        if (cursor < 0) {
+            cursor = 0;
+        }
+        int caret_w = font_text_width_n(&font_small, shown, cursor);
         int scroll_off = 0;
         if (caret_w > inner_w - 8) {
             scroll_off = caret_w - (inner_w - 8);
         }
-        if (b->edit_url[0] != '\0') {
+        if (shown[0] != '\0') {
             font_draw_text(c, &font_small, inner_x - scroll_off, text_baseline,
-                           b->edit_url, -1, THEME_CHROME_TEXT);
+                           shown, -1, THEME_CHROME_TEXT);
         }
         int caret_x = inner_x + caret_w - scroll_off;
         canvas_fill_rect(c, caret_x, 6, 2, fh - 4, THEME_CHROME_ACCENT);
@@ -803,42 +1027,119 @@ static void draw_image_placeholder(struct canvas *c, const struct draw_op *op,
                    alt, -1, THEME_MUTED);
 }
 
-static void draw_control_placeholder(struct canvas *c, const struct draw_op *op,
-                                     int screen_y)
+static void draw_form_control(struct browser *b, struct canvas *c,
+                              const struct draw_op *op, int screen_y)
 {
     const struct form_control *ctrl = op->control;
     if (ctrl == NULL) {
         return;
     }
-    canvas_fill_rect(c, op->x, screen_y, op->w, op->h, 0x00eef1f4u);
-    canvas_rect(c, op->x, screen_y, op->w, op->h, THEME_PRE_BORDER);
+    bool disabled = ctrl->disabled;
+    bool editing = b->editing && b->edit_control == ctrl;
+    int x = op->x;
+    int y = screen_y;
+    int w = op->w;
+    int h = op->h;
+    uint32_t border = editing ? THEME_ACCENT
+                              : (disabled ? 0x00c0c8ce : 0x00838f99u);
     if (ctrl->kind == FC_CHECKBOX || ctrl->kind == FC_RADIO) {
+        int box = w < h ? w : h;
+        if (box > 16) {
+            box = 16;
+        }
+        if (box < 4) {
+            box = 4;
+        }
+        int bx = x + (w - box) / 2;
+        int by = y + (h - box) / 2;
+        canvas_fill_rect(c, bx, by, box, box,
+                         disabled ? 0x00e4e8eb : 0x00ffffff);
+        canvas_rect(c, bx, by, box, box, border);
         if (ctrl->checked) {
-            int inset = ctrl->kind == FC_RADIO ? 5 : 4;
-            if (op->w > 2 * inset && op->h > 2 * inset) {
-                canvas_fill_rect(c, op->x + inset, screen_y + inset, op->w - 2 * inset,
-                                 op->h - 2 * inset, THEME_ACCENT);
+            int inset = ctrl->kind == FC_RADIO ? box / 3 : 3;
+            if (inset < 2) {
+                inset = 2;
+            }
+            if (box > 2 * inset) {
+                canvas_fill_rect(c, bx + inset, by + inset, box - 2 * inset,
+                                 box - 2 * inset,
+                                 disabled ? 0x008b98a3 : THEME_ACCENT);
             }
         }
         return;
     }
-    const char *label = ctrl->value;
-    if (label == NULL || label[0] == '\0') {
-        switch (ctrl->kind) {
-        case FC_SUBMIT: label = "Submit"; break;
-        case FC_RESET: label = "Reset"; break;
-        case FC_BUTTON: label = "Button"; break;
-        default: label = ""; break;
+
+    int sx = c->clip_x;
+    int sy = c->clip_y;
+    int sw = c->clip_w;
+    int sh = c->clip_h;
+    uint32_t fg = disabled ? 0x008e98a1 : THEME_TEXT;
+    int font_h = (&font_small)->line_height;
+    int baseline = y + (h - font_h) / 2 + (&font_small)->ascent;
+    if (baseline < y + (&font_small)->ascent) {
+        baseline = y + (&font_small)->ascent;
+    }
+
+    if (ctrl->kind == FC_SUBMIT || ctrl->kind == FC_RESET ||
+        ctrl->kind == FC_BUTTON || ctrl->kind == FC_IMAGE) {
+        canvas_fill_rect(c, x, y, w, h,
+                         disabled ? 0x00e4e8eb : 0x00dde4e9);
+        canvas_rect(c, x, y, w, h, editing ? THEME_ACCENT : 0x00838f99u);
+        int clip_w = w - 4 > 0 ? w - 4 : 1;
+        int clip_h = h - 2 > 0 ? h - 2 : 1;
+        canvas_set_clip(c, x + 2, y + 1, clip_w, clip_h);
+        const char *label = form_control_label(ctrl);
+        int tw = font_text_width(&font_small, label, -1);
+        int tx = x + (w - tw) / 2;
+        if (tx < x + 3) {
+            tx = x + 3;
+        }
+        font_draw_text(c, &font_small, tx, baseline, label, -1, fg);
+        canvas_set_clip(c, sx, sy, sw, sh);
+        return;
+    }
+
+    canvas_fill_rect(c, x, y, w, h, disabled ? 0x00e4e8eb : 0x00f7f9fb);
+    canvas_rect(c, x, y, w, h, border);
+    int field_clip_w = w - 4 > 0 ? w - 4 : 1;
+    int field_clip_h = h - 2 > 0 ? h - 2 : 1;
+    canvas_set_clip(c, x + 2, y + 1, field_clip_w, field_clip_h);
+    if (ctrl->kind == FC_TEXTAREA) {
+        const char *p = ctrl->value != NULL ? ctrl->value : "";
+        int ty = y + 2;
+        while (*p != '\0' && ty < y + h - 2) {
+            const char *e = strchr(p, '\n');
+            int len = e != NULL ? (int)(e - p) : (int)strlen(p);
+            font_draw_text(c, &font_small, x + 4, ty + (&font_small)->ascent, p,
+                           len, fg);
+            ty += (&font_small)->line_height;
+            if (e == NULL) {
+                break;
+            }
+            p = e + 1;
+        }
+    } else if (ctrl->kind == FC_SELECT) {
+        const char *text = form_control_selected_text(ctrl);
+        font_draw_text(c, &font_small, x + 4, baseline, text, -1, fg);
+        font_draw_text(c, &font_small, x + w - 11, baseline, "v", 1,
+                       disabled ? 0x008e98a1 : THEME_MUTED);
+    } else {
+        const char *text = ctrl->value != NULL ? ctrl->value : "";
+        char mask[512];
+        if (ctrl->kind == FC_PASSWORD) {
+            size_t n = strlen(text);
+            if (n >= sizeof(mask)) {
+                n = sizeof(mask) - 1;
+            }
+            memset(mask, '*', n);
+            mask[n] = '\0';
+            text = mask;
+        }
+        if (text[0] != '\0') {
+            font_draw_text(c, &font_small, x + 4, baseline, text, -1, fg);
         }
     }
-    if (label[0] != '\0') {
-        int baseline = screen_y + (op->h - (&font_small)->line_height) / 2 +
-                       (&font_small)->ascent;
-        if (baseline < screen_y + (&font_small)->ascent) {
-            baseline = screen_y + (&font_small)->ascent;
-        }
-        font_draw_text(c, &font_small, op->x + 4, baseline, label, -1, THEME_TEXT);
-    }
+    canvas_set_clip(c, sx, sy, sw, sh);
 }
 
 static void draw_content(struct browser *b, struct canvas *c)
@@ -894,7 +1195,7 @@ static void draw_content(struct browser *b, struct canvas *c)
             if (y + op->h < vy || y > vy + vh) {
                 continue;
             }
-            draw_control_placeholder(c, op, y);
+            draw_form_control(b, c, op, y);
         }
     }
 
@@ -907,6 +1208,17 @@ static void draw_content(struct browser *b, struct canvas *c)
                 canvas_rect(c, op->x - 1, top, op->w + 2, h, THEME_ACCENT);
             }
         } else if (op->type == OP_IMAGE && op->href != NULL) {
+            int top = vy + op->y - b->scroll_y - 1;
+            int h = op->h + 2;
+            if (top + h >= vy && top <= vy + vh) {
+                canvas_rect(c, op->x - 1, top, op->w + 2, h, THEME_ACCENT);
+            }
+        }
+    }
+    if (!b->editing && b->hover_control_op >= 0 &&
+        b->hover_control_op < b->layout.nops) {
+        const struct draw_op *op = &b->layout.ops[b->hover_control_op];
+        if (op->type == OP_CONTROL) {
             int top = vy + op->y - b->scroll_y - 1;
             int h = op->h + 2;
             if (top + h >= vy && top <= vy + vh) {
@@ -969,14 +1281,67 @@ static void draw_status_bar(struct browser *b, struct canvas *c)
 
     const char *left;
     uint32_t color;
+    char control_status[160];
     if (b->status[0] != '\0') {
         left = b->status;
         color = THEME_CHROME_ACCENT;
     } else if (b->editing) {
-        left = "A type  B del  Y space  START go  SELECT shift  L2/R2 sym  X cancel";
+        left = b->edit_control != NULL
+                   ? "A type  B del  Y space  START done  SELECT shift  L2/R2 sym  X cancel"
+                   : "A type  B del  Y space  START go  SELECT shift  L2/R2 sym  X cancel";
         color = THEME_CHROME_DIM;
     } else if (b->hover_href != NULL) {
         left = b->hover_href;
+        color = THEME_CHROME_ACCENT;
+    } else if (b->hover_control_op >= 0 &&
+               b->hover_control_op < b->layout.nops &&
+               b->layout.ops[b->hover_control_op].type == OP_CONTROL &&
+               b->layout.ops[b->hover_control_op].control != NULL) {
+        const struct form_control *ctrl =
+            b->layout.ops[b->hover_control_op].control;
+        const char *name = (ctrl->name != NULL && ctrl->name[0] != '\0')
+                               ? ctrl->name
+                               : form_control_label(ctrl);
+        if (name[0] == '\0') {
+            name = "field";
+        }
+        if (ctrl->disabled) {
+            snprintf(control_status, sizeof(control_status), "%s (disabled)", name);
+        } else {
+            switch (ctrl->kind) {
+            case FC_TEXT:
+            case FC_PASSWORD:
+            case FC_TEXTAREA:
+                snprintf(control_status, sizeof(control_status),
+                         "Text field: %s - A to edit", name);
+                break;
+            case FC_CHECKBOX:
+                snprintf(control_status, sizeof(control_status),
+                         "Checkbox: %s - A to toggle", name);
+                break;
+            case FC_RADIO:
+                snprintf(control_status, sizeof(control_status),
+                         "Radio: %s - A to select", name);
+                break;
+            case FC_SELECT:
+                snprintf(control_status, sizeof(control_status),
+                         "Menu: %s - A to change", name);
+                break;
+            case FC_SUBMIT:
+            case FC_IMAGE:
+                snprintf(control_status, sizeof(control_status),
+                         "Button: %s - A to submit", name);
+                break;
+            case FC_RESET:
+                snprintf(control_status, sizeof(control_status),
+                         "Reset: %s - A to reset", name);
+                break;
+            default:
+                snprintf(control_status, sizeof(control_status), "Control: %s", name);
+                break;
+            }
+        }
+        left = control_status;
         color = THEME_CHROME_ACCENT;
     } else {
         left = "D-pad move  A open  L/R scroll  Y address  MENU home  SELECT+MENU quit";

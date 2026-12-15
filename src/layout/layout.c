@@ -559,19 +559,7 @@ static void image_display_size(const struct image *img, int max_width, int *out_
 
 static const char *control_label(const struct form_control *control)
 {
-    if (control->value != NULL && control->value[0] != '\0') {
-        return control->value;
-    }
-    switch (control->kind) {
-    case FC_SUBMIT:
-        return "Submit";
-    case FC_RESET:
-        return "Reset";
-    case FC_BUTTON:
-        return "Button";
-    default:
-        return "";
-    }
+    return form_control_label(control);
 }
 
 static void control_display_size(const struct form_control *control, int max_width,
@@ -616,6 +604,7 @@ static void control_display_size(const struct form_control *control, int max_wid
     case FC_SUBMIT:
     case FC_RESET:
     case FC_BUTTON:
+    case FC_IMAGE:
         w = font_text_width(&font_body, control_label(control), -1) + 16;
         if (w < 40) {
             w = 40;

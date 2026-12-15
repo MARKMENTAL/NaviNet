@@ -9,6 +9,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+struct form_control;
+
 #define BROWSER_URL_MAX 2048
 #define BROWSER_HISTORY_MAX 32
 
@@ -59,6 +61,7 @@ struct browser {
     bool select_held;
 
     bool editing;
+    struct form_control *edit_control; /* non-NULL when editing a form field */
     char edit_url[BROWSER_URL_MAX];
     int edit_cursor;
     int osk_row;
@@ -73,6 +76,7 @@ struct browser {
 
     const char *hover_href;
     int hover_op;
+    int hover_control_op;
 
     char *history[BROWSER_HISTORY_MAX];
     int history_count;

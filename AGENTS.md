@@ -24,9 +24,9 @@ Executable Breakdown by Directory
 A from-scratch C browser for HTML 3.2 pages. M3 (Gumbo parsing, rich layout,
 link hit-testing, history) is complete. M4 is in progress: 4a (recursive
 block/image/form foundation + float-aware layout), 4b (image fetching,
-stb_image decoding, floats/alt fallback, SELECT+X image toggle) and 4c (real
-table layout) are done. See `docs/PLAN.md` for the full architecture, feature
-scope and roadmap.
+stb_image decoding, floats/alt fallback, SELECT+X image toggle), 4c (real
+table layout) and 4d (interactive forms + GET submission) are done. See
+`docs/PLAN.md` for the full architecture, feature scope and roadmap.
 
 ## Layout
 
@@ -38,7 +38,7 @@ src/text/              UTF-8, font metrics/draw, generated Terminus data
 src/doc/               recursive block_list document tree; owns text/urls/images/forms
 src/layout/            recursive layout, float context, line breaking, OP_TEXT/RECT/HLINE/IMAGE/CONTROL
 src/image/             image model, stb_image decode/probe, fallback/attrs; fetch in loader (4b)
-src/form/              form and form_control structs/options; parser/render/interaction in 4d
+src/form/              form/form_control model, options, defaults/reset, GET query encoding
 third_party/stb/       vendored stb_image.h v2.34 + LICENSE
 src/net/               url, charset, HTTP/1.1, mbedTLS TLS, fetch-to-document loader
 src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names
@@ -55,7 +55,7 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 11 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, input, 180° blit)
+make test-host         # native tests: 12 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1
 make fetch-mbedtls     # re-vendor third_party/mbedtls from pinned mbedTLS 3.6.2
@@ -113,8 +113,11 @@ dynamically; vendor everything else statically.
   SELECT+D-pad 32 px, Y/X opens the OSK/address bar, SELECT+X toggles images
   and reloads, START reloads, MENU loads `navinet://start`, SELECT+MENU quits.
   While editing: D-pad selects keys on the QWERTY/symbol layers, A types,
-  B backspace, Y space, START go, SELECT shift, L1/R1 caret, L2/R2 layer,
-  X/MENU cancel.
+  B backspace, Y space, START go (address bar) or done (form field), SELECT
+  shift, L1/R1 caret, L2/R2 layer, X/MENU cancel. Form controls are activated
+  with A under the pointer: text/password/textarea open the OSK, checkbox
+  toggles, radio selects exclusively by name within the form, select cycles
+  options, reset restores defaults, submit/image submits with GET.
 - Navigation uses a pending-URL handoff from browser to main:
   `browser_take_pending` → load → `browser_commit_document` (updates history
   based on `nav_mode`) for final pages; loading pages use
@@ -122,8 +125,9 @@ dynamically; vendor everything else statically.
   and calls `browser_load_document` for the loading page.
 - HTML parsing (`src/html/html_parse.c`) walks Gumbo's DOM with a style state
   (bold/small/code/underline/color/font size/href) and builds blocks/runs.
-  Text and hrefs are copied via `doc_strdup_len`. Images are placeholders until
-  M4; tables are flattened rows with cell separators until M4.
+  Text and hrefs are copied via `doc_strdup_len`. Tables build `BLOCK_TABLE`
+  structures; images and form controls become structured runs owned by the
+  document.
 - Document colors use `DOC_COLOR_SET | 0xRRGGBB` so explicit black differs from
   the default. Link ops carry `href`; browser hit-tests `OP_TEXT` and `OP_IMAGE`
   ops with href.
@@ -141,7 +145,6 @@ dynamically; vendor everything else statically.
   `OP_IMAGE`. Decoded pixels are 0xAARRGGBB via stb_image (`src/image/image_stb.c`).
   `src/ui/settings.*` stores `images=0/1` in `<NAVINET_DATA_DIR or data>/settings.txt`;
   browser_init reads it, SELECT+X toggles and requests a reload.
-  Controls are still non-interactive placeholders until 4d.
 - 4c tables: parser builds `BLOCK_TABLE` blocks with `struct table` (rows,
   cells, caption block list, border/cellpadding/cellspacing/width/align/bgcolor);
   cells hold a `block_list` (nested content, nested tables). Cell defaults:
@@ -155,6 +158,24 @@ dynamically; vendor everything else statically.
   cell content laid out recursively with isolated float contexts and optional
   center/right alignment override. Budgets/limits: table depth 8, cell counts
   not hard-capped beyond parser spans.
+- 4d forms: `html_parse.c` builds `struct form` (action/method) and
+  `form_control` entries (kind, name, value/default, label, checked/default,
+  disabled, size/rows/cols, options with selected/default); `input` types
+  text/password/hidden/checkbox/radio/submit/reset/button/image, `select`/
+  `optgroup`/`option`, `textarea`, `button`; controls become hidden or
+  `OP_CONTROL` runs. `src/form/form.c` provides labels/selected values,
+  `form_reset`, and `form_build_query` (x-www-form-urlencoded: safe bytes,
+  `+` spaces, `%HH`). Browser: hovering a control highlights it and shows a
+  status hint; A activates it. Text/password/textarea edit through the shared
+  OSK buffer (`edit_control`) and commit on START; password fields are masked
+  in the field and top edit bar. Checkbox toggles, radio unchecks same-name
+  radios in the form, select cycles, reset calls `form_reset` + relayout,
+  submit/image builds GET query and resolves action (missing action = current
+  page URL) via `url_resolve`, replaces existing query, requests navigation.
+  POST shows a status message and does not navigate; disabled controls ignore
+  activation. Layout sizes controls (text size chars, textarea rows/cols,
+  select widest option, buttons label); browser draw function renders fields,
+  buttons, checks/radios, disabled dimming and editing borders.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body

@@ -117,6 +117,9 @@ statically linked; only libc/libm/libpthread should be dynamic.
 - M4c device test: the local table fixture page rendered on device with
   border grid, caption, colspan/rowspan, cell background colours and nested
   tables.
+- M4d device test: the local form fixture page rendered on device with text,
+  masked password, disabled field, checkbox/radio, select, textarea and
+  button controls.
 - Binary is ~4.8 MB with the default mbedTLS 3.6.2, Gumbo 0.10.1 and
   stb_image v2.34 configurations (static, `--gc-sections`); trimming unused
   TLS/PSA modules is a planned M5 task.

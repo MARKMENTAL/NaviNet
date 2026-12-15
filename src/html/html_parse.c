@@ -1,6 +1,7 @@
 #include "html/html_parse.h"
 
 #include "gumbo.h"
+#include "form/form.h"
 #include "html/color.h"
 #include "image/image.h"
 #include "net/url.h"
@@ -32,6 +33,7 @@ struct builder {
     enum block_kind pending_kind;
     struct block *cur;
     struct block_list *target;
+    struct form *form;
     bool in_pre;
 };
 
@@ -645,6 +647,329 @@ static void parse_table(struct builder *b, GumboNode *node, const struct style_s
     finish_block(b);
 }
 
+
+static bool has_attr(const GumboElement *el, const char *name)
+{
+    return gumbo_get_attribute(&el->attributes, name) != NULL;
+}
+
+static void collect_flat_text_rec(GumboNode *node, char *buf, size_t cap, size_t *len,
+                                  bool *pending_space, int depth)
+{
+    if (node == NULL || depth > 64) {
+        return;
+    }
+    if (node->type == GUMBO_NODE_TEXT || node->type == GUMBO_NODE_WHITESPACE ||
+        node->type == GUMBO_NODE_CDATA) {
+        const char *t = node->v.text.text;
+        if (t == NULL) {
+            return;
+        }
+        for (; *t != '\0'; t++) {
+            unsigned char c = (unsigned char)*t;
+            if (isspace(c)) {
+                if (*len > 0) {
+                    *pending_space = true;
+                }
+                continue;
+            }
+            if (*pending_space && *len + 1 < cap) {
+                buf[(*len)++] = ' ';
+            }
+            *pending_space = false;
+            if (*len + 1 < cap) {
+                buf[(*len)++] = (char)c;
+            }
+        }
+        buf[*len] = '\0';
+    } else if (node->type == GUMBO_NODE_ELEMENT) {
+        GumboElement *el = &node->v.element;
+        if (el->tag == GUMBO_TAG_SCRIPT || el->tag == GUMBO_TAG_STYLE ||
+            el->tag == GUMBO_TAG_TEMPLATE) {
+            return;
+        }
+        for (unsigned int i = 0; i < el->children.length; i++) {
+            collect_flat_text_rec((GumboNode *)el->children.data[i], buf, cap, len,
+                                  pending_space, depth + 1);
+        }
+    }
+}
+
+static void collect_flat_text(GumboNode *node, char *buf, size_t cap)
+{
+    if (buf == NULL || cap == 0) {
+        return;
+    }
+    size_t len = 0;
+    bool pending = false;
+    buf[0] = '\0';
+    collect_flat_text_rec(node, buf, cap, &len, &pending, 0);
+    buf[len] = '\0';
+}
+
+static void collect_raw_text_rec(GumboNode *node, char *buf, size_t cap, size_t *len,
+                                 int depth)
+{
+    if (node == NULL || depth > 64) {
+        return;
+    }
+    if (node->type == GUMBO_NODE_TEXT || node->type == GUMBO_NODE_WHITESPACE ||
+        node->type == GUMBO_NODE_CDATA) {
+        const char *t = node->v.text.text;
+        if (t == NULL) {
+            return;
+        }
+        for (; *t != '\0'; t++) {
+            if (*t == '\r') {
+                continue;
+            }
+            if (*len + 1 < cap) {
+                buf[(*len)++] = *t;
+            }
+        }
+        buf[*len] = '\0';
+    } else if (node->type == GUMBO_NODE_ELEMENT) {
+        GumboElement *el = &node->v.element;
+        if (el->tag == GUMBO_TAG_SCRIPT || el->tag == GUMBO_TAG_STYLE) {
+            return;
+        }
+        for (unsigned int i = 0; i < el->children.length; i++) {
+            collect_raw_text_rec((GumboNode *)el->children.data[i], buf, cap, len,
+                                 depth + 1);
+        }
+    }
+}
+
+static struct form_control *new_control(struct builder *b, enum form_control_kind kind)
+{
+    struct form *form = b->form;
+    if (form == NULL) {
+        form = doc_add_form(b->doc);
+        if (form == NULL) {
+            return NULL;
+        }
+    }
+    return form_add_control(form, kind);
+}
+
+static void add_control_run(struct builder *b, const struct form_control *control)
+{
+    if (control == NULL || control->kind == FC_HIDDEN) {
+        return;
+    }
+    struct block *block = ensure_block(b);
+    if (block != NULL) {
+        block_add_control_run(block, control);
+    }
+}
+
+static void parse_input_control(struct builder *b, GumboNode *node)
+{
+    GumboElement *el = &node->v.element;
+    GumboAttribute *type = gumbo_get_attribute(&el->attributes, "type");
+    const char *ts = (type != NULL && type->value != NULL) ? type->value : "text";
+    enum form_control_kind kind = FC_TEXT;
+    if (strcasecmp(ts, "password") == 0) {
+        kind = FC_PASSWORD;
+    } else if (strcasecmp(ts, "hidden") == 0) {
+        kind = FC_HIDDEN;
+    } else if (strcasecmp(ts, "checkbox") == 0) {
+        kind = FC_CHECKBOX;
+    } else if (strcasecmp(ts, "radio") == 0) {
+        kind = FC_RADIO;
+    } else if (strcasecmp(ts, "submit") == 0) {
+        kind = FC_SUBMIT;
+    } else if (strcasecmp(ts, "reset") == 0) {
+        kind = FC_RESET;
+    } else if (strcasecmp(ts, "button") == 0) {
+        kind = FC_BUTTON;
+    } else if (strcasecmp(ts, "image") == 0) {
+        kind = FC_IMAGE;
+    }
+    struct form_control *control = new_control(b, kind);
+    if (control == NULL) {
+        return;
+    }
+    GumboAttribute *name = gumbo_get_attribute(&el->attributes, "name");
+    if (name != NULL && name->value != NULL) {
+        form_control_set_name(control, name->value);
+    }
+    GumboAttribute *value = gumbo_get_attribute(&el->attributes, "value");
+    const char *v = (value != NULL && value->value != NULL) ? value->value : "";
+    GumboAttribute *size = gumbo_get_attribute(&el->attributes, "size");
+    control->disabled = has_attr(el, "disabled");
+    switch (kind) {
+    case FC_TEXT:
+    case FC_PASSWORD:
+        form_control_set_value(control, v);
+        form_control_set_default_value(control, v);
+        control->size = parse_int_attr(size, 20, 1, 100);
+        break;
+    case FC_CHECKBOX:
+    case FC_RADIO:
+        if (v[0] == '\0') {
+            v = "on";
+        }
+        form_control_set_value(control, v);
+        form_control_set_default_value(control, v);
+        control->checked = has_attr(el, "checked");
+        control->default_checked = control->checked;
+        break;
+    case FC_SUBMIT:
+    case FC_RESET:
+    case FC_BUTTON: {
+        const char *label = v;
+        if (label[0] == '\0') {
+            label = kind == FC_SUBMIT ? "Submit" : (kind == FC_RESET ? "Reset" : "Button");
+        }
+        form_control_set_value(control, label);
+        form_control_set_default_value(control, label);
+        form_control_set_label(control, label);
+        break;
+    }
+    case FC_IMAGE:
+        form_control_set_value(control, v);
+        form_control_set_default_value(control, v);
+        form_control_set_label(control, "[image]");
+        break;
+    case FC_HIDDEN:
+        form_control_set_value(control, v);
+        form_control_set_default_value(control, v);
+        break;
+    default:
+        break;
+    }
+    add_control_run(b, control);
+}
+
+static void parse_textarea_control(struct builder *b, GumboNode *node)
+{
+    GumboElement *el = &node->v.element;
+    struct form_control *control = new_control(b, FC_TEXTAREA);
+    if (control == NULL) {
+        return;
+    }
+    GumboAttribute *name = gumbo_get_attribute(&el->attributes, "name");
+    if (name != NULL && name->value != NULL) {
+        form_control_set_name(control, name->value);
+    }
+    control->rows = parse_int_attr(gumbo_get_attribute(&el->attributes, "rows"), 4, 1, 100);
+    control->cols = parse_int_attr(gumbo_get_attribute(&el->attributes, "cols"), 40, 1, 200);
+    control->size = control->cols;
+    char value[2048];
+    size_t len = 0;
+    value[0] = '\0';
+    collect_raw_text_rec(node, value, sizeof(value), &len, 0);
+    form_control_set_value(control, value);
+    form_control_set_default_value(control, value);
+    control->disabled = has_attr(el, "disabled");
+    add_control_run(b, control);
+}
+
+static void parse_select_options(struct form_control *control, GumboNode *node, int depth)
+{
+    if (depth > 64) {
+        return;
+    }
+    GumboElement *el = &node->v.element;
+    for (unsigned int i = 0; i < el->children.length; i++) {
+        GumboNode *child = (GumboNode *)el->children.data[i];
+        if (child == NULL || child->type != GUMBO_NODE_ELEMENT) {
+            continue;
+        }
+        GumboElement *ce = &child->v.element;
+        if (ce->tag == GUMBO_TAG_OPTGROUP) {
+            parse_select_options(control, child, depth + 1);
+            continue;
+        }
+        if (ce->tag != GUMBO_TAG_OPTION) {
+            continue;
+        }
+        char label[512];
+        collect_flat_text(child, label, sizeof(label));
+        GumboAttribute *value = gumbo_get_attribute(&ce->attributes, "value");
+        const char *v = (value != NULL && value->value != NULL) ? value->value : label;
+        struct form_option *opt = form_control_add_option(control, label, v);
+        if (opt != NULL) {
+            bool selected = has_attr(ce, "selected");
+            opt->selected = selected;
+            opt->default_selected = selected;
+        }
+    }
+}
+
+static void parse_select_control(struct builder *b, GumboNode *node)
+{
+    GumboElement *el = &node->v.element;
+    struct form_control *control = new_control(b, FC_SELECT);
+    if (control == NULL) {
+        return;
+    }
+    GumboAttribute *name = gumbo_get_attribute(&el->attributes, "name");
+    if (name != NULL && name->value != NULL) {
+        form_control_set_name(control, name->value);
+    }
+    control->disabled = has_attr(el, "disabled");
+    control->size = parse_int_attr(gumbo_get_attribute(&el->attributes, "size"), 1, 1, 100);
+    parse_select_options(control, node, 0);
+    if (control->noptions > 0) {
+        int selected = -1;
+        for (int i = 0; i < control->noptions; i++) {
+            if (control->options[i].selected) {
+                selected = i;
+            }
+        }
+        if (selected < 0) {
+            selected = 0;
+        }
+        form_control_select_option(control, selected);
+        for (int i = 0; i < control->noptions; i++) {
+            control->options[i].default_selected = control->options[i].selected;
+        }
+        const char *val = form_control_selected_value(control);
+        form_control_set_value(control, val);
+        form_control_set_default_value(control, val);
+    }
+    add_control_run(b, control);
+}
+
+static void parse_button_control(struct builder *b, GumboNode *node)
+{
+    GumboElement *el = &node->v.element;
+    GumboAttribute *type = gumbo_get_attribute(&el->attributes, "type");
+    enum form_control_kind kind = FC_SUBMIT;
+    if (type != NULL && type->value != NULL) {
+        if (strcasecmp(type->value, "reset") == 0) {
+            kind = FC_RESET;
+        } else if (strcasecmp(type->value, "button") == 0) {
+            kind = FC_BUTTON;
+        }
+    }
+    struct form_control *control = new_control(b, kind);
+    if (control == NULL) {
+        return;
+    }
+    GumboAttribute *name = gumbo_get_attribute(&el->attributes, "name");
+    if (name != NULL && name->value != NULL) {
+        form_control_set_name(control, name->value);
+    }
+    char label[512];
+    collect_flat_text(node, label, sizeof(label));
+    GumboAttribute *value = gumbo_get_attribute(&el->attributes, "value");
+    const char *v = (value != NULL && value->value != NULL && value->value[0] != '\0')
+                        ? value->value
+                        : label;
+    form_control_set_value(control, v);
+    form_control_set_default_value(control, v);
+    if (label[0] != '\0') {
+        form_control_set_label(control, label);
+    } else if (v[0] != '\0') {
+        form_control_set_label(control, v);
+    }
+    control->disabled = has_attr(el, "disabled");
+    add_control_run(b, control);
+}
+
 static void walk_element(struct builder *b, GumboNode *node, const struct style_state *st,
                          int depth)
 {
@@ -691,6 +1016,28 @@ static void walk_element(struct builder *b, GumboNode *node, const struct style_
 
     if (tag == GUMBO_TAG_TABLE) {
         parse_table(b, node, st, depth);
+        return;
+    }
+
+    if (tag == GUMBO_TAG_FORM) {
+        finish_block(b);
+        struct form *form = doc_add_form(b->doc);
+        if (form != NULL) {
+            GumboAttribute *action = gumbo_get_attribute(&el->attributes, "action");
+            if (action != NULL && action->value != NULL) {
+                form_set_action(form, action->value);
+            }
+            GumboAttribute *method = gumbo_get_attribute(&el->attributes, "method");
+            form_set_method(form, (method != NULL && method->value != NULL) ? method->value
+                                                                             : "get");
+        }
+        struct form *old_form = b->form;
+        if (form != NULL) {
+            b->form = form;
+        }
+        walk_children(b, node, st, depth);
+        finish_block(b);
+        b->form = old_form;
         return;
     }
 
@@ -828,11 +1175,19 @@ static void walk_element(struct builder *b, GumboNode *node, const struct style_
         return;
     }
     if (tag == GUMBO_TAG_INPUT) {
-        add_placeholder(b, "[", "input", "]", st);
+        parse_input_control(b, node);
         return;
     }
     if (tag == GUMBO_TAG_TEXTAREA) {
-        add_placeholder(b, "[", "textarea", "]", st);
+        parse_textarea_control(b, node);
+        return;
+    }
+    if (tag == GUMBO_TAG_SELECT) {
+        parse_select_control(b, node);
+        return;
+    }
+    if (tag == GUMBO_TAG_BUTTON) {
+        parse_button_control(b, node);
         return;
     }
 

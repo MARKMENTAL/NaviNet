@@ -1,0 +1,442 @@
+#include "canvas/canvas.h"
+#include "doc/document.h"
+#include "form/form.h"
+#include "html/html_parse.h"
+#include "layout/layout.h"
+#include "ui/browser.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void send_key(struct browser *b, enum navinet_key key, bool pressed, double now)
+{
+    struct key_event ev;
+    ev.key = key;
+    ev.code = 0;
+    ev.pressed = pressed;
+    browser_handle_key(b, &ev, now);
+}
+
+static struct form_control *find_named(struct form *form, const char *name)
+{
+    for (int i = 0; i < form->ncontrols; i++) {
+        struct form_control *control = form->controls[i];
+        if (control->name != NULL && strcmp(control->name, name) == 0) {
+            return control;
+        }
+    }
+    return NULL;
+}
+
+static int find_control_op(const struct browser *b, const struct form_control *control)
+{
+    for (int i = 0; i < b->layout.nops; i++) {
+        const struct draw_op *op = &b->layout.ops[i];
+        if (op->type == OP_CONTROL && op->control == control) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void click_control(struct browser *b, const struct form_control *control, double now)
+{
+    int idx = find_control_op(b, control);
+    assert(idx >= 0);
+    const struct draw_op *op = &b->layout.ops[idx];
+    int target_scroll = op->y - 20;
+    if (target_scroll < 0) {
+        target_scroll = 0;
+    }
+    browser_set_scroll(b, target_scroll);
+    idx = find_control_op(b, control);
+    op = &b->layout.ops[idx];
+    b->pointer_x = op->x + op->w / 2 - b->viewport_x;
+    b->pointer_y = op->y + op->h / 2 - b->scroll_y;
+    browser_tick(b, now);
+    assert(b->hover_control_op == idx);
+    send_key(b, NK_A, true, now + 0.01);
+    send_key(b, NK_A, false, now + 0.02);
+}
+
+static void test_form_parse(void)
+{
+    const char *html =
+        "<form action=\"/search\" method=\"GET\">"
+        "<input type=\"text\" name=\"q\" value=\"hello\" size=\"12\">"
+        "<input type=\"password\" name=\"pw\" value=\"secret\" size=\"8\">"
+        "<input type=\"hidden\" name=\"mode\" value=\"basic\">"
+        "<input type=\"checkbox\" name=\"cb\" value=\"yes\" checked>"
+        "<input type=\"checkbox\" name=\"cb2\" value=\"no\">"
+        "<input type=\"radio\" name=\"r\" value=\"a\" checked>"
+        "<input type=\"radio\" name=\"r\" value=\"b\">"
+        "<select name=\"sel\"><option>One</option>"
+        "<option value=\"2\" selected>Two</option></select>"
+        "<textarea name=\"msg\" rows=\"2\" cols=\"10\">hi</textarea>"
+        "<input type=\"submit\" name=\"go\" value=\"Search\">"
+        "<input type=\"reset\" value=\"Clear\">"
+        "<button name=\"btn\" value=\"custom\">Press me</button>"
+        "<input type=\"text\" name=\"dis\" value=\"x\" disabled>"
+        "<input type=\"text\" name=\"nosize\">"
+        "</form>";
+    struct document *doc = html_parse_document(html, strlen(html),
+                                               "https://example.com/page", "form");
+    assert(doc != NULL);
+    assert(doc->nforms == 1);
+    struct form *form = doc->forms[0];
+    assert(strcmp(form->action, "/search") == 0);
+    assert(strcmp(form->method, "get") == 0);
+
+    struct form_control *q = find_named(form, "q");
+    assert(q != NULL && q->kind == FC_TEXT);
+    assert(strcmp(q->value, "hello") == 0);
+    assert(strcmp(q->default_value, "hello") == 0);
+    assert(q->size == 12);
+    struct form_control *pw = find_named(form, "pw");
+    assert(pw != NULL && pw->kind == FC_PASSWORD);
+    assert(strcmp(pw->value, "secret") == 0);
+    struct form_control *mode = find_named(form, "mode");
+    assert(mode != NULL && mode->kind == FC_HIDDEN);
+    assert(strcmp(mode->value, "basic") == 0);
+    struct form_control *cb = find_named(form, "cb");
+    assert(cb != NULL && cb->kind == FC_CHECKBOX);
+    assert(cb->checked && cb->default_checked);
+    assert(strcmp(cb->value, "yes") == 0);
+    struct form_control *cb2 = find_named(form, "cb2");
+    assert(cb2 != NULL && !cb2->checked);
+    int radios = 0;
+    for (int i = 0; i < form->ncontrols; i++) {
+        struct form_control *control = form->controls[i];
+        if (control->kind == FC_RADIO) {
+            radios++;
+            if (strcmp(control->value, "a") == 0) {
+                assert(control->checked && control->default_checked);
+            } else {
+                assert(strcmp(control->value, "b") == 0);
+                assert(!control->checked);
+            }
+        }
+    }
+    assert(radios == 2);
+    struct form_control *sel = find_named(form, "sel");
+    assert(sel != NULL && sel->kind == FC_SELECT);
+    assert(sel->noptions == 2);
+    assert(strcmp(form_control_selected_text(sel), "Two") == 0);
+    assert(strcmp(form_control_selected_value(sel), "2") == 0);
+    assert(strcmp(sel->value, "2") == 0);
+    struct form_control *msg = find_named(form, "msg");
+    assert(msg != NULL && msg->kind == FC_TEXTAREA);
+    assert(msg->rows == 2 && msg->cols == 10);
+    assert(strstr(msg->value, "hi") != NULL);
+    struct form_control *go = find_named(form, "go");
+    assert(go != NULL && go->kind == FC_SUBMIT);
+    assert(strcmp(form_control_label(go), "Search") == 0);
+    struct form_control *btn = find_named(form, "btn");
+    assert(btn != NULL && btn->kind == FC_SUBMIT);
+    assert(strcmp(form_control_label(btn), "Press me") == 0);
+    assert(strcmp(btn->value, "custom") == 0);
+    struct form_control *dis = find_named(form, "dis");
+    assert(dis != NULL && dis->disabled);
+    struct form_control *nosize = find_named(form, "nosize");
+    assert(nosize != NULL && nosize->size == 20);
+
+    /* Hidden controls are not laid out; all visible controls are OP_CONTROL. */
+    struct layout l;
+    layout_init(&l);
+    layout_document(doc, 0, 0, 300, &l);
+    int visible = 0;
+    int controls = 0;
+    for (int i = 0; i < form->ncontrols; i++) {
+        if (form->controls[i]->kind != FC_HIDDEN) {
+            visible++;
+        }
+    }
+    for (int i = 0; i < l.nops; i++) {
+        if (l.ops[i].type == OP_CONTROL) {
+            assert(l.ops[i].control != mode);
+            assert(l.ops[i].w > 0 && l.ops[i].h > 0);
+            controls++;
+        }
+    }
+    assert(controls == visible);
+    layout_free(&l);
+    doc_free(doc);
+}
+
+static void test_form_query(void)
+{
+    struct form *form = form_create();
+    struct form_control *token = form_add_control(form, FC_HIDDEN);
+    form_control_set_name(token, "token");
+    form_control_set_value(token, "a b&c=d");
+    struct form_control *q = form_add_control(form, FC_TEXT);
+    form_control_set_name(q, "q");
+    form_control_set_value(q, "hello world/\xc3\xa9?");
+    struct form_control *pw = form_add_control(form, FC_PASSWORD);
+    form_control_set_name(pw, "pw");
+    form_control_set_value(pw, "s3cr=t");
+    struct form_control *noname = form_add_control(form, FC_TEXT);
+    form_control_set_value(noname, "ignored");
+    struct form_control *dis = form_add_control(form, FC_TEXT);
+    form_control_set_name(dis, "dis");
+    form_control_set_value(dis, "ignored");
+    dis->disabled = true;
+    struct form_control *cb = form_add_control(form, FC_CHECKBOX);
+    form_control_set_name(cb, "cb");
+    form_control_set_value(cb, "yes&no");
+    cb->checked = true;
+    struct form_control *cb2 = form_add_control(form, FC_CHECKBOX);
+    form_control_set_name(cb2, "cb2");
+    form_control_set_value(cb2, "no");
+    struct form_control *r1 = form_add_control(form, FC_RADIO);
+    form_control_set_name(r1, "r");
+    form_control_set_value(r1, "one");
+    r1->checked = true;
+    struct form_control *r2 = form_add_control(form, FC_RADIO);
+    form_control_set_name(r2, "r");
+    form_control_set_value(r2, "two");
+    struct form_control *sel = form_add_control(form, FC_SELECT);
+    form_control_set_name(sel, "sel");
+    form_control_add_option(sel, "A", "alpha");
+    form_control_add_option(sel, "B", "beta");
+    form_control_select_option(sel, 1);
+    struct form_control *msg = form_add_control(form, FC_TEXTAREA);
+    form_control_set_name(msg, "msg");
+    form_control_set_value(msg, "line1\nline2");
+    struct form_control *go = form_add_control(form, FC_SUBMIT);
+    form_control_set_name(go, "go");
+    form_control_set_value(go, "Go Now");
+    struct form_control *other = form_add_control(form, FC_SUBMIT);
+    form_control_set_name(other, "other");
+    form_control_set_value(other, "Other");
+    struct form_control *reset = form_add_control(form, FC_RESET);
+    form_control_set_name(reset, "rst");
+    form_control_set_value(reset, "Reset");
+    struct form_control *button = form_add_control(form, FC_BUTTON);
+    form_control_set_name(button, "btn");
+    form_control_set_value(button, "Button");
+
+    char query[1024];
+    assert(form_build_query(form, go, query, sizeof(query)) == 0);
+    assert(strcmp(query,
+                  "token=a+b%26c%3Dd&q=hello+world%2F%C3%A9%3F&pw=s3cr%3Dt"
+                  "&cb=yes%26no&r=one&sel=beta&msg=line1%0Aline2&go=Go+Now") == 0);
+
+    /* Unchecked checkbox/radio with default value uses "on". */
+    cb->checked = false;
+    r1->checked = false;
+    cb2->checked = true;
+    form_control_set_value(cb2, NULL);
+    r2->checked = true;
+    form_control_set_value(r2, NULL);
+    assert(form_build_query(form, NULL, query, sizeof(query)) == 0);
+    assert(strcmp(query,
+                  "token=a+b%26c%3Dd&q=hello+world%2F%C3%A9%3F&pw=s3cr%3Dt"
+                  "&cb2=on&r=on&sel=beta&msg=line1%0Aline2") == 0);
+
+    /* Small buffers fail cleanly without overflowing. */
+    char tiny[8];
+    assert(form_build_query(form, go, tiny, sizeof(tiny)) == -1);
+    form_free(form);
+}
+
+static void test_form_interaction(void)
+{
+    const char *html =
+        "<form action=\"/submit\" method=\"get\">"
+        "<p>Text <input type=\"text\" name=\"q\" value=\"abc\" size=\"10\"></p>"
+        "<p>Pass <input type=\"password\" name=\"pw\" value=\"old\" size=\"8\"></p>"
+        "<p><input type=\"checkbox\" name=\"cb\" value=\"yes\">"
+        "<input type=\"radio\" name=\"r\" value=\"a\" checked>"
+        "<input type=\"radio\" name=\"r\" value=\"b\"></p>"
+        "<p><select name=\"s\"><option value=\"1\">One</option>"
+        "<option value=\"2\">Two</option></select></p>"
+        "<p><textarea name=\"t\" rows=\"2\" cols=\"8\">line</textarea></p>"
+        "<p><input type=\"submit\" name=\"go\" value=\"Go\">"
+        "<input type=\"reset\" value=\"Reset\">"
+        "<input type=\"text\" name=\"dis\" value=\"x\" disabled></p>"
+        "</form>";
+    struct document *doc = html_parse_document(html, strlen(html),
+                                               "https://example.com/search?old=1", "form");
+    assert(doc != NULL && doc->nforms == 1);
+    struct form *form = doc->forms[0];
+    struct form_control *q = find_named(form, "q");
+    struct form_control *pw = find_named(form, "pw");
+    struct form_control *cb = find_named(form, "cb");
+    struct form_control *r1 = NULL;
+    struct form_control *r2 = NULL;
+    for (int i = 0; i < form->ncontrols; i++) {
+        struct form_control *control = form->controls[i];
+        if (control->kind == FC_RADIO) {
+            if (strcmp(control->value, "a") == 0) r1 = control;
+            if (strcmp(control->value, "b") == 0) r2 = control;
+        }
+    }
+    struct form_control *sel = find_named(form, "s");
+    struct form_control *ta = find_named(form, "t");
+    struct form_control *go = find_named(form, "go");
+    struct form_control *reset = NULL;
+    for (int i = 0; i < form->ncontrols; i++) {
+        if (form->controls[i]->kind == FC_RESET) {
+            reset = form->controls[i];
+        }
+    }
+    struct form_control *dis = find_named(form, "dis");
+    assert(q && pw && cb && r1 && r2 && sel && ta && go && reset && dis);
+
+    struct browser b;
+    browser_init(&b, doc, 640, 480);
+    uint32_t *pixels = calloc(640 * 480, sizeof(uint32_t));
+    assert(pixels != NULL);
+    struct canvas canvas;
+    canvas_init(&canvas, pixels, 640, 480);
+
+    /* Edit a text control through the OSK and commit with START. */
+    click_control(&b, q, 1.0);
+    assert(b.editing);
+    assert(b.edit_control == q);
+    assert(strcmp(b.edit_url, "abc") == 0);
+    send_key(&b, NK_B, true, 1.1);
+    send_key(&b, NK_B, false, 1.11);
+    send_key(&b, NK_A, true, 1.12); /* OSK starts on 'q'. */
+    send_key(&b, NK_A, false, 1.13);
+    assert(strcmp(b.edit_url, "abq") == 0);
+    send_key(&b, NK_START, true, 1.14);
+    send_key(&b, NK_START, false, 1.15);
+    assert(!b.editing);
+    assert(strcmp(q->value, "abq") == 0);
+
+    /* Password editing is cancelled with X and leaves the value intact. */
+    click_control(&b, pw, 2.0);
+    assert(b.editing && b.edit_control == pw);
+    send_key(&b, NK_B, true, 2.1);
+    send_key(&b, NK_B, false, 2.11);
+    assert(strcmp(b.edit_url, "ol") == 0);
+    send_key(&b, NK_X, true, 2.12);
+    send_key(&b, NK_X, false, 2.13);
+    assert(!b.editing);
+    assert(strcmp(pw->value, "old") == 0);
+
+    /* Textarea editing. */
+    click_control(&b, ta, 3.0);
+    assert(b.editing && b.edit_control == ta);
+    assert(strcmp(b.edit_url, "line") == 0);
+    send_key(&b, NK_MENU, true, 3.1);
+    send_key(&b, NK_MENU, false, 3.11);
+    assert(!b.editing);
+
+    /* Checkbox toggles, radio selects exclusively, select cycles. */
+    assert(!cb->checked);
+    click_control(&b, cb, 4.0);
+    assert(cb->checked);
+    click_control(&b, r2, 5.0);
+    assert(r2->checked && !r1->checked);
+    assert(strcmp(form_control_selected_value(sel), "1") == 0);
+    click_control(&b, sel, 6.0);
+    assert(strcmp(form_control_selected_value(sel), "2") == 0);
+    assert(strcmp(form_control_selected_text(sel), "Two") == 0);
+    click_control(&b, sel, 6.5);
+    assert(strcmp(form_control_selected_value(sel), "1") == 0);
+
+    /* Disabled controls ignore activation. */
+    click_control(&b, dis, 7.0);
+    assert(!b.editing);
+    assert(strstr(b.status, "disabled") != NULL);
+
+    /* Render the resulting controls (text, password, checkbox, radio, select,
+     * textarea, buttons) to a canvas without errors. */
+    browser_render(&b, &canvas);
+
+    /* Reset restores defaults. */
+    click_control(&b, reset, 8.0);
+    assert(strcmp(q->value, "abc") == 0);
+    assert(!cb->checked);
+    assert(r1->checked && !r2->checked);
+    assert(strcmp(form_control_selected_value(sel), "1") == 0);
+    assert(strcmp(ta->value, "line") == 0);
+
+    /* GET submission replaces the action query and encodes controls. */
+    form_control_set_value(q, "hello world");
+    click_control(&b, cb, 9.0);
+    click_control(&b, go, 10.0);
+    char pending[BROWSER_URL_MAX];
+    assert(browser_take_pending(&b, pending, sizeof(pending)));
+    assert(strcmp(pending,
+                  "https://example.com/submit"
+                  "?q=hello+world&pw=old&cb=yes&r=a&s=1&t=line&go=Go") == 0);
+
+    browser_render(&b, &canvas);
+    free(pixels);
+    browser_free(&b);
+
+    /* Empty action submits to the current page URL. */
+    const char *noaction =
+        "<form method=\"get\"><input name=\"q\" value=\"x\">"
+        "<input type=\"submit\" value=\"Go\"></form>";
+    doc = html_parse_document(noaction, strlen(noaction),
+                              "https://example.com/page?old=1", "form");
+    assert(doc != NULL && doc->nforms == 1);
+    form = doc->forms[0];
+    struct form_control *q2 = find_named(form, "q");
+    struct form_control *submit_btn = NULL;
+    for (int i = 0; i < form->ncontrols; i++) {
+        if (form->controls[i]->kind == FC_SUBMIT &&
+            strcmp(form_control_label(form->controls[i]), "Go") == 0) {
+            submit_btn = form->controls[i];
+        }
+    }
+    assert(q2 != NULL && submit_btn != NULL);
+    browser_init(&b, doc, 640, 480);
+    click_control(&b, submit_btn, 11.0);
+    assert(browser_take_pending(&b, pending, sizeof(pending)));
+    assert(strcmp(pending, "https://example.com/page?q=x") == 0);
+    browser_free(&b);
+
+    /* POST shows an unsupported message and does not navigate. */
+    const char *post_html =
+        "<form action=\"/post\" method=\"post\"><input name=\"q\" value=\"x\">"
+        "<input type=\"submit\" name=\"go\" value=\"Send\"></form>";
+    doc = html_parse_document(post_html, strlen(post_html),
+                              "https://example.com/page", "form");
+    assert(doc != NULL && doc->nforms == 1);
+    form = doc->forms[0];
+    struct form_control *go2 = find_named(form, "go");
+    assert(go2 != NULL);
+    browser_init(&b, doc, 640, 480);
+    click_control(&b, go2, 12.0);
+    assert(!browser_take_pending(&b, pending, sizeof(pending)));
+    assert(strstr(b.status, "POST") != NULL);
+    browser_free(&b);
+
+    /* Unsupported form action scheme is reported, not navigated. */
+    const char *bad_html =
+        "<form action=\"mailto:user@example.com\" method=\"get\">"
+        "<input name=\"q\" value=\"x\"><input type=\"submit\" value=\"Go\"></form>";
+    doc = html_parse_document(bad_html, strlen(bad_html),
+                              "https://example.com/page", "form");
+    assert(doc != NULL && doc->nforms == 1);
+    form = doc->forms[0];
+    struct form_control *go3 = NULL;
+    for (int i = 0; i < form->ncontrols; i++) {
+        if (form->controls[i]->kind == FC_SUBMIT) {
+            go3 = form->controls[i];
+        }
+    }
+    assert(go3 != NULL);
+    browser_init(&b, doc, 640, 480);
+    click_control(&b, go3, 13.0);
+    assert(!browser_take_pending(&b, pending, sizeof(pending)));
+    assert(b.status[0] != '\0');
+    browser_free(&b);
+}
+
+int main(void)
+{
+    test_form_parse();
+    test_form_query();
+    test_form_interaction();
+    printf("test_form: ok\n");
+    return 0;
+}

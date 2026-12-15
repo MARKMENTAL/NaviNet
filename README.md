@@ -21,15 +21,18 @@ The app starts on the built-in start page; press **Y** to enter an address, or
 move the pointer onto a link and press **A**.
 
 **M4 is in progress:** 4a (recursive block lists, image/form runs, float-aware
-layout), 4b (real image loading) and 4c (real table layout) are done.
+layout), 4b (real image loading), 4c (real table layout) and 4d (interactive
+forms + GET submission) are done.
 Images are fetched and decoded with stb_image (PNG/GIF/JPEG/BMP), laid out
 inline or as left/right floats with text wrapping, support `width`/`height`/
 `hspace`/`vspace`/`border`/`align`, link-click images, and fall back to
 `[alt]`/`[image]` text when missing, failed, oversized, or disabled
 (**SELECT+X** toggles images and reloads; persisted in `data/settings.txt`).
-Tables now use a real grid layout with `colspan`/`rowspan`, captions,
-borders, padding/spacing, alignment, table/cell backgrounds, width attributes
-and nested tables. Forms (4d) and bookmarks/start page (4e) are next.
+Tables use a real grid layout with `colspan`/`rowspan`, captions, borders,
+padding/spacing, alignment, table/cell backgrounds, width attributes and
+nested tables. Forms render and accept pointer input for text/password/
+textarea fields, checkboxes, radios, selects, submit/reset/button controls and
+GET submission. Bookmarks and the generated start page (4e) are next.
 
 What works:
 
@@ -38,9 +41,9 @@ What works:
   containers, lists, pre/listing/xmp, horizontal rules, `<center>`, line
   breaks, bold/strong, small, code/tt/kbd/samp/var, underline (`u`/`ins`),
   `<font color/size>`, body `bgcolor`/`text`/`link`, links and `<base href>`.
-  Scripts, styles, iframes/objects/media, forms controls (shown as text
-  placeholders for now) are skipped or simplified. Malformed markup is handled
-  by Gumbo.
+  Scripts, styles, iframes/objects/media and unsupported controls are skipped
+  or simplified; `<form>` controls are built as interactive form controls.
+  Malformed markup is handled by Gumbo.
 - **Links & history:** link targets are resolved against the page URL/`<base>`
   and scheme-checked. Hovering a link outlines it and shows the target URL in
   the status bar; **A** opens it. **B** goes back, **SELECT+B** goes forward
@@ -66,24 +69,36 @@ What works:
   content is a full block list (paragraphs, lists, pre, images, nested
   tables). Column widths use min/max content measurement; rows account for
   rowspans; cells without colour inherit the table background.
+- **Forms:** text, password, hidden, checkbox, radio, select, textarea,
+  submit, reset, button and image controls. Hovering a control highlights it
+  and explains the action in the status bar; **A** edits text fields via the
+  on-screen keyboard, toggles checkboxes, selects radios, cycles select options,
+  presses buttons, and resets or submits forms. GET submission builds an
+  `application/x-www-form-urlencoded` query (spaces as `+`, reserved bytes
+  percent-encoded), resolves relative or missing `action` attributes against
+  the page URL, replaces any existing query, skips disabled/unchecked/unused
+  controls, and navigates to the result. POST forms show an unsupported
+  message instead of navigating. Disabled controls are ignored and styled
+  dimmed; passwords are masked in both the field and edit bar.
 - **On-screen keyboard:** 10-column D-pad keyboard with a QWERTY letter layer,
   symbols layer, one-shot shift, caret movement, backspace, shortcut keys,
-  and a horizontal-scrolling address field.
+  and a horizontal-scrolling edit field (also used for form text fields).
 - **Rendering:** wrapping viewport, scrollbar, pointer acceleration, edge
   scrolling, idle redraw suppression, body/font colors, hover outlines.
 
-Still to come: **M4d** forms and GET submission, **M4e** bookmarks and a
-generated start page. **M5** performance (dirty rects / partial redraw), a
-smaller mbedTLS configuration, packaging polish.
+Still to come: **M4e** bookmarks and a generated start page. **M5**
+performance (dirty rects / partial redraw), a smaller mbedTLS configuration,
+packaging polish.
 
 Known limits: no JavaScript or author CSS; table `border` thickness is drawn
 as a 1 px grid, table/cell `nowrap` and row-level align attributes are not
-implemented, and table layout uses an intrinsic-width estimator; inline form
-controls are rendered as placeholders and are not interactive yet; images
-have no SVG or animated GIF support; only Latin-1 glyphs are in the bitmap
-fonts (other Unicode shows `?`); gzip responses, cookies and POST are not
-implemented; link clicks for `mailto:`/`javascript:` and other unsupported
-schemes are non-clickable.
+implemented, and table layout uses an intrinsic-width estimator; forms are
+GET-only (POST shows an unsupported message), `<select>` cycles options rather
+than opening a popup, multi-select/file inputs and image-submit coordinates are
+not implemented; images have no SVG or animated GIF support; only Latin-1
+glyphs are in the bitmap fonts (other Unicode shows `?`); gzip responses,
+cookies and POST are not implemented; link clicks for `mailto:`/`javascript:`
+and other unsupported schemes are non-clickable.
 
 The roadmap is in [`docs/PLAN.md`](docs/PLAN.md); device quirks are in
 [`docs/DEVICE.md`](docs/DEVICE.md).
@@ -143,7 +158,7 @@ Useful runtime options (`navinet --help`): `--url URL` / `NAVINET_URL`,
 | Button | Action |
 |---|---|
 | D-pad | Move pointer (accelerates while held); hovering a link shows its URL |
-| A | Open link under pointer |
+| A | Open link / activate form control under pointer |
 | B | Back |
 | SELECT + B | Forward |
 | L1 / R1 | Scroll up / down (hold repeats) |
@@ -166,11 +181,11 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
 | A | Type selected key / toggle SHIFT |
 | B | Backspace |
 | Y | Space |
-| START | Go to typed address |
+| START | Go to typed address (or finish editing a form field) |
 | SELECT | One-shot Shift |
 | L1 / R1 | Move caret left / right |
 | L2 / R2 | Switch letters / symbols layer |
-| X or MENU | Cancel address edit |
+| X or MENU | Cancel address or form field edit |
 
 ## Architecture
 
@@ -192,8 +207,8 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
   `OP_HLINE`, `OP_IMAGE`, `OP_CONTROL`).
 - `src/image/`: image data model, stb_image wrapper (`image_probe`/
   `image_decode`, 4096 max dimension, 1.5 MP cap), and loader-side fetching.
-- `src/form/`: form/control data structures (4a foundation; interaction
-  arrives in 4d).
+- `src/form/`: form/control model, option selection, defaults/reset, display
+  helpers and `application/x-www-form-urlencoded` GET query encoding.
 - `src/text/`: bitmap fonts and UTF-8.
 - `src/ui/osk.*`: keyboard layers and labels; `src/ui/browser.c`: chrome, OSK,
   editing, pointer/hover hit-testing, history, navigation requests.
@@ -206,11 +221,12 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
   SELECT=rightctrl, START=enter, MENU=esc). `keymon` keeps working.
 - Apps live in `/mnt/SDCARD/App/<name>/`; NaviNet ships `res/cacert.pem` and
   `licenses/` inside its folder.
-- Device measurements (M4c): example.com / info.cern.ch fetch in ~1 s including
+- Device measurements (M4d): example.com / info.cern.ch fetch in ~1 s including
   startup; Hacker News loads via Gumbo with ~4.1 MB RSS while idle and ~0 CPU
-  when idle. Local image and table fixture pages render correctly on device
-  (floats, alt fallback, borders, colspan/rowspan, nested tables). Binary
-  ~4.8 MB (default mbedTLS + Gumbo + stb_image).
+  when idle. Local image, table and form fixture pages render correctly on
+  device (floats, alt fallback, borders, colspan/rowspan, nested tables, form
+  fields with masked passwords and disabled styling). Binary ~4.8 MB (default
+  mbedTLS + Gumbo + stb_image).
 
 ## Third-party
 
@@ -219,7 +235,7 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
 - [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/) 3.6.2 (Apache-2.0), vendored.
 - [Terminus](https://terminus-font.sourceforge.net/) 4.49.1 (SIL OFL 1.1).
 - CA root bundle from [curl.se/ca](https://curl.se/ca/) (Mozilla, MPL-2.0).
-- stb_image and miniz will be vendored in M4. See `THIRD_PARTY.md`.
+- stb_image v2.34 is vendored under `third_party/stb/`. See `THIRD_PARTY.md`.
 
 ## License
 
