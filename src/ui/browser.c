@@ -19,6 +19,288 @@
 #define CHROME_TOP 30
 #define STATUS_H 20
 #define OSK_PANEL_H 192
+#define OSK_KEY_W 59
+#define OSK_KEY_H 32
+#define OSK_GAP_X 2
+#define OSK_GAP_Y 4
+
+static void damage_osk_key(struct browser *b, int row, int col);
+
+static void damage_add(struct browser *b, int x, int y, int w, int h)
+{
+    if (b == NULL || b->screen_w <= 0 || b->screen_h <= 0 || w <= 0 || h <= 0) {
+        return;
+    }
+    if (x < 0) {
+        w += x;
+        x = 0;
+    }
+    if (y < 0) {
+        h += y;
+        y = 0;
+    }
+    if (x + w > b->screen_w) {
+        w = b->screen_w - x;
+    }
+    if (y + h > b->screen_h) {
+        h = b->screen_h - y;
+    }
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+
+    struct browser_rect r = { x, y, w, h };
+    for (int i = 0; i < b->ndamage;) {
+        struct browser_rect e = b->damage[i];
+        if (r.x <= e.x && r.y <= e.y && r.x + r.w >= e.x + e.w &&
+            r.y + r.h >= e.y + e.h) {
+            for (int j = i + 1; j < b->ndamage; j++) {
+                b->damage[j - 1] = b->damage[j];
+            }
+            b->ndamage--;
+            continue;
+        }
+        if (e.x <= r.x && e.y <= r.y && e.x + e.w >= r.x + r.w &&
+            e.y + e.h >= r.y + r.h) {
+            return;
+        }
+        bool touch = r.x <= e.x + e.w && r.x + r.w >= e.x &&
+                     r.y <= e.y + e.h && r.y + r.h >= e.y;
+        if (touch) {
+            int x0 = r.x < e.x ? r.x : e.x;
+            int y0 = r.y < e.y ? r.y : e.y;
+            int x1 = r.x + r.w > e.x + e.w ? r.x + r.w : e.x + e.w;
+            int y1 = r.y + r.h > e.y + e.h ? r.y + r.h : e.y + e.h;
+            r.x = x0;
+            r.y = y0;
+            r.w = x1 - x0;
+            r.h = y1 - y0;
+            for (int j = i + 1; j < b->ndamage; j++) {
+                b->damage[j - 1] = b->damage[j];
+            }
+            b->ndamage--;
+            i = 0;
+            continue;
+        }
+        i++;
+    }
+    if (b->ndamage >= BROWSER_DAMAGE_MAX) {
+        b->damage[0].x = 0;
+        b->damage[0].y = 0;
+        b->damage[0].w = b->screen_w;
+        b->damage[0].h = b->screen_h;
+        b->ndamage = 1;
+        b->dirty = true;
+        return;
+    }
+    b->damage[b->ndamage++] = r;
+    b->dirty = true;
+}
+
+static void damage_all(struct browser *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    b->ndamage = 0;
+    b->rendered_valid = false;
+    b->scroll_shift_pending = false;
+    damage_add(b, 0, 0, b->screen_w, b->screen_h);
+}
+
+static void damage_top_bar(struct browser *b)
+{
+    damage_add(b, 0, 0, b->screen_w, CHROME_TOP);
+}
+
+static void damage_status_bar(struct browser *b)
+{
+    damage_add(b, 0, b->screen_h - STATUS_H, b->screen_w, STATUS_H);
+}
+
+static void damage_viewport_rect(struct browser *b, int x, int y, int w, int h)
+{
+    if (b == NULL) {
+        return;
+    }
+    int x0 = x > b->viewport_x ? x : b->viewport_x;
+    int y0 = y > b->viewport_y ? y : b->viewport_y;
+    int x1 = x + w;
+    int y1 = y + h;
+    int vx1 = b->viewport_x + b->viewport_w;
+    int vy1 = b->viewport_y + b->viewport_h;
+    if (x1 > vx1) {
+        x1 = vx1;
+    }
+    if (y1 > vy1) {
+        y1 = vy1;
+    }
+    if (x1 > x0 && y1 > y0) {
+        damage_add(b, x0, y0, x1 - x0, y1 - y0);
+    }
+}
+
+static void damage_viewport(struct browser *b)
+{
+    damage_viewport_rect(b, b->viewport_x, b->viewport_y, b->viewport_w, b->viewport_h);
+}
+
+static void note_scroll_change(struct browser *b, int old_scroll)
+{
+    if (b == NULL || b->scroll_y == old_scroll) {
+        return;
+    }
+    int delta = b->scroll_y - old_scroll;
+    bool can_shift = b->rendered_valid && !b->editing && delta != 0 &&
+                     delta > -b->viewport_h && delta < b->viewport_h &&
+                     b->viewport_w > 0 && b->viewport_h > 0;
+    if (can_shift) {
+        b->scroll_shift_pending = true;
+        b->dirty = true;
+        damage_status_bar(b);
+    } else {
+        damage_viewport(b);
+        damage_status_bar(b);
+    }
+}
+
+static void damage_osk_panel(struct browser *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    int y0 = b->screen_h - STATUS_H - OSK_PANEL_H;
+    damage_add(b, 0, y0, b->screen_w, OSK_PANEL_H);
+}
+
+static void damage_pointer_at(struct browser *b, int px, int py)
+{
+    if (b == NULL) {
+        return;
+    }
+    damage_viewport_rect(b, b->viewport_x + px, b->viewport_y + py, 11, 16);
+}
+
+static bool pointer_is_visible(const struct browser *b)
+{
+    return b != NULL && !b->editing && b->pointer_x >= 0 && b->pointer_y >= 0 &&
+           b->pointer_x < b->viewport_w && b->pointer_y < b->viewport_h;
+}
+
+/* Marks the last drawn pointer position and the current pointer position so a
+ * moved/hidden/shown cursor is erased and redrawn. */
+static void damage_pointer_redraw(struct browser *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    bool visible = pointer_is_visible(b);
+    if (!b->drawn_pointer_visible && !visible) {
+        return;
+    }
+    if (b->drawn_pointer_visible && visible &&
+        b->drawn_pointer_x == b->pointer_x && b->drawn_pointer_y == b->pointer_y) {
+        return;
+    }
+    if (b->drawn_pointer_visible) {
+        damage_pointer_at(b, b->drawn_pointer_x, b->drawn_pointer_y);
+    }
+    if (visible) {
+        damage_pointer_at(b, b->pointer_x, b->pointer_y);
+    }
+}
+
+static bool find_control_op_index(const struct browser *b,
+                                  const struct form_control *control, int *out_index)
+{
+    if (b == NULL || control == NULL) {
+        return false;
+    }
+    for (int i = 0; i < b->layout.nops; i++) {
+        const struct draw_op *op = &b->layout.ops[i];
+        if (op->type == OP_CONTROL && op->control == control) {
+            *out_index = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool op_hover_bounds(const struct browser *b, int idx, struct browser_rect *r)
+{
+    if (b == NULL || r == NULL || idx < 0 || idx >= b->layout.nops) {
+        return false;
+    }
+    const struct draw_op *op = &b->layout.ops[idx];
+    if (op->type == OP_TEXT) {
+        if (op->href == NULL || op->font == NULL) {
+            return false;
+        }
+        r->x = op->x - 1;
+        r->y = b->viewport_y + op->y - b->scroll_y - op->font->ascent - 1;
+        r->w = op->w + 2;
+        r->h = op->font->line_height + 2;
+        return true;
+    }
+    if (op->type == OP_IMAGE) {
+        if (op->href == NULL) {
+            return false;
+        }
+        r->x = op->x - 1;
+        r->y = b->viewport_y + op->y - b->scroll_y - 1;
+        r->w = op->w + 2;
+        r->h = op->h + 2;
+        return true;
+    }
+    if (op->type == OP_CONTROL) {
+        r->x = op->x - 1;
+        r->y = b->viewport_y + op->y - b->scroll_y - 1;
+        r->w = op->w + 2;
+        r->h = op->h + 2;
+        return true;
+    }
+    return false;
+}
+
+static void damage_op_hover(struct browser *b, int idx)
+{
+    struct browser_rect r;
+    if (op_hover_bounds(b, idx, &r)) {
+        damage_viewport_rect(b, r.x, r.y, r.w, r.h);
+    }
+}
+
+static void damage_control_op(struct browser *b, const struct form_control *control)
+{
+    int idx = -1;
+    if (find_control_op_index(b, control, &idx)) {
+        damage_op_hover(b, idx);
+    }
+}
+
+static void osk_key_bounds(const struct browser *b, int row, int col, int *x, int *y,
+                           int *w, int *h)
+{
+    int panel_y = b->screen_h - STATUS_H - OSK_PANEL_H;
+    int grid_h = OSK_ROWS * OSK_KEY_H + (OSK_ROWS - 1) * OSK_GAP_Y;
+    int grid_w = OSK_COLS * OSK_KEY_W + (OSK_COLS - 1) * OSK_GAP_X;
+    int start_x = (b->screen_w - grid_w) / 2;
+    int start_y = panel_y + (OSK_PANEL_H - grid_h) / 2;
+    *x = start_x + col * (OSK_KEY_W + OSK_GAP_X);
+    *y = start_y + row * (OSK_KEY_H + OSK_GAP_Y);
+    *w = OSK_KEY_W;
+    *h = OSK_KEY_H;
+}
+
+static void damage_osk_key(struct browser *b, int row, int col)
+{
+    if (b == NULL || row < 0 || row >= OSK_ROWS || col < 0 || col >= OSK_COLS) {
+        return;
+    }
+    int x, y, w, h;
+    osk_key_bounds(b, row, col, &x, &y, &w, &h);
+    damage_add(b, x, y, w, h);
+}
 
 static void set_status(struct browser *b, double now, const char *fmt, ...)
 {
@@ -27,6 +309,7 @@ static void set_status(struct browser *b, double now, const char *fmt, ...)
     vsnprintf(b->status, sizeof(b->status), fmt, ap);
     va_end(ap);
     b->status_until = now + 1.8;
+    damage_status_bar(b);
 }
 
 static void request_navigation(struct browser *b, const char *url,
@@ -213,38 +496,53 @@ static void browser_update_hover(struct browser *b)
     if (b == NULL) {
         return;
     }
+    const char *old_href = b->hover_href;
+    int old_op = b->hover_op;
+    int old_control = b->hover_control_op;
     b->hover_href = NULL;
     b->hover_op = -1;
     b->hover_control_op = -1;
-    if (b->editing || b->layout.nops <= 0) {
-        return;
+    if (!b->editing && b->layout.nops > 0) {
+        int px = b->viewport_x + b->pointer_x;
+        int py = b->pointer_y + b->scroll_y;
+        for (int i = 0; i < b->layout.nops; i++) {
+            const struct draw_op *op = &b->layout.ops[i];
+            if (op->type == OP_CONTROL && b->hover_control_op < 0) {
+                if (px >= op->x && px < op->x + op->w && py >= op->y &&
+                    py < op->y + op->h) {
+                    b->hover_control_op = i;
+                }
+            }
+            if (op->href == NULL || b->hover_op >= 0) {
+                continue;
+            }
+            if (op->type == OP_TEXT && op->font != NULL) {
+                int top = op->y - op->font->ascent;
+                int bottom = op->y + op->font->descent;
+                if (px >= op->x && px < op->x + op->w && py >= top && py < bottom) {
+                    b->hover_href = op->href;
+                    b->hover_op = i;
+                }
+            } else if (op->type == OP_IMAGE) {
+                if (px >= op->x && px < op->x + op->w && py >= op->y &&
+                    py < op->y + op->h) {
+                    b->hover_href = op->href;
+                    b->hover_op = i;
+                }
+            }
+        }
     }
-    int px = b->viewport_x + b->pointer_x;
-    int py = b->pointer_y + b->scroll_y;
-    for (int i = 0; i < b->layout.nops; i++) {
-        const struct draw_op *op = &b->layout.ops[i];
-        if (op->type == OP_CONTROL && b->hover_control_op < 0) {
-            if (px >= op->x && px < op->x + op->w && py >= op->y &&
-                py < op->y + op->h) {
-                b->hover_control_op = i;
-            }
-        }
-        if (op->href == NULL || b->hover_op >= 0) {
-            continue;
-        }
-        if (op->type == OP_TEXT && op->font != NULL) {
-            int top = op->y - op->font->ascent;
-            int bottom = op->y + op->font->descent;
-            if (px >= op->x && px < op->x + op->w && py >= top && py < bottom) {
-                b->hover_href = op->href;
-                b->hover_op = i;
-            }
-        } else if (op->type == OP_IMAGE) {
-            if (px >= op->x && px < op->x + op->w && py >= op->y && py < op->y + op->h) {
-                b->hover_href = op->href;
-                b->hover_op = i;
-            }
-        }
+    if (old_op != b->hover_op) {
+        damage_op_hover(b, old_op);
+        damage_op_hover(b, b->hover_op);
+    }
+    if (old_control != b->hover_control_op) {
+        damage_op_hover(b, old_control);
+        damage_op_hover(b, b->hover_control_op);
+    }
+    if (old_href != b->hover_href || old_op != b->hover_op ||
+        old_control != b->hover_control_op) {
+        damage_status_bar(b);
     }
 }
 
@@ -263,7 +561,10 @@ static void browser_relayout(struct browser *b)
     }
     clamp_scroll(b);
     clamp_pointer(b);
-    b->dirty = true;
+    b->hover_href = NULL;
+    b->hover_op = -1;
+    b->hover_control_op = -1;
+    damage_all(b);
 }
 
 void browser_init(struct browser *b, struct document *doc, int screen_w, int screen_h)
@@ -288,7 +589,6 @@ void browser_init(struct browser *b, struct document *doc, int screen_w, int scr
         history_push(b, doc->url);
     }
     browser_update_hover(b);
-    b->dirty = true;
 }
 
 void browser_free(struct browser *b)
@@ -307,10 +607,11 @@ void browser_set_scroll(struct browser *b, int y)
     if (b == NULL) {
         return;
     }
+    int old_scroll = b->scroll_y;
     b->scroll_y = y;
     clamp_scroll(b);
+    note_scroll_change(b, old_scroll);
     browser_update_hover(b);
-    b->dirty = true;
 }
 
 void browser_load_document(struct browser *b, struct document *doc)
@@ -334,7 +635,6 @@ void browser_load_document(struct browser *b, struct document *doc)
     b->scroll_y = 0;
     browser_relayout(b);
     browser_update_hover(b);
-    b->dirty = true;
 }
 
 void browser_commit_document(struct browser *b, struct document *doc)
@@ -404,11 +704,12 @@ static void open_editor(struct browser *b)
     b->osk_shift = false;
     b->status[0] = '\0';
     b->status_until = 0.0;
-    b->hover_href = NULL;
-    b->hover_op = -1;
-    b->hover_control_op = -1;
     clear_held(b);
-    b->dirty = true;
+    browser_update_hover(b);
+    damage_pointer_redraw(b);
+    damage_top_bar(b);
+    damage_status_bar(b);
+    damage_osk_panel(b);
 }
 
 static void open_control_edit(struct browser *b, struct form_control *control)
@@ -427,11 +728,13 @@ static void open_control_edit(struct browser *b, struct form_control *control)
     b->osk_shift = false;
     b->status[0] = '\0';
     b->status_until = 0.0;
-    b->hover_href = NULL;
-    b->hover_op = -1;
-    b->hover_control_op = -1;
     clear_held(b);
-    b->dirty = true;
+    browser_update_hover(b);
+    damage_pointer_redraw(b);
+    damage_control_op(b, control);
+    damage_top_bar(b);
+    damage_status_bar(b);
+    damage_osk_panel(b);
 }
 
 void browser_open_editor(struct browser *b)
@@ -529,6 +832,11 @@ static void handle_editing_key(struct browser *b, const struct key_event *ev, do
     if (!ev->pressed) {
         return;
     }
+    int old_row = b->osk_row;
+    int old_col = b->osk_col;
+    int old_layer = b->osk_layer;
+    bool old_shift = b->osk_shift;
+    struct form_control *edit_ctrl_before = b->edit_control;
     switch (ev->key) {
     case NK_UP:
         b->osk_row = (b->osk_row + OSK_ROWS - 1) % OSK_ROWS;
@@ -595,6 +903,24 @@ static void handle_editing_key(struct browser *b, const struct key_event *ev, do
     default:
         break;
     }
+
+    damage_top_bar(b);
+    if (!b->editing) {
+        damage_osk_panel(b);
+        damage_status_bar(b);
+        damage_pointer_redraw(b);
+        if (edit_ctrl_before != NULL) {
+            damage_control_op(b, edit_ctrl_before);
+        }
+        return;
+    }
+    damage_status_bar(b);
+    if (old_layer != b->osk_layer || old_shift != b->osk_shift) {
+        damage_osk_panel(b);
+    } else if (old_row != b->osk_row || old_col != b->osk_col) {
+        damage_osk_key(b, old_row, old_col);
+        damage_osk_key(b, b->osk_row, b->osk_col);
+    }
 }
 
 static void activate_form_control(struct browser *b, struct form_control *control,
@@ -615,6 +941,7 @@ static void activate_form_control(struct browser *b, struct form_control *contro
         break;
     case FC_CHECKBOX:
         control->checked = !control->checked;
+        damage_control_op(b, control);
         set_status(b, now, control->checked ? "Checked" : "Unchecked");
         break;
     case FC_RADIO:
@@ -626,12 +953,14 @@ static void activate_form_control(struct browser *b, struct form_control *contro
                     continue;
                 }
                 const char *oname = other->name != NULL ? other->name : "";
-                if (strcmp(name, oname) == 0) {
+                if (strcmp(name, oname) == 0 && other->checked) {
                     other->checked = false;
+                    damage_control_op(b, other);
                 }
             }
         }
         control->checked = true;
+        damage_control_op(b, control);
         break;
     case FC_SELECT:
         if (control->noptions > 0) {
@@ -645,6 +974,7 @@ static void activate_form_control(struct browser *b, struct form_control *contro
             int next = (cur + 1) % control->noptions;
             form_control_select_option(control, next);
             form_control_set_value(control, form_control_selected_value(control));
+            damage_control_op(b, control);
             const char *txt = form_control_selected_text(control);
             set_status(b, now, "%s", txt[0] != '\0' ? txt : "Option selected");
         }
@@ -676,13 +1006,14 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
     if (b == NULL || ev == NULL) {
         return;
     }
-    b->dirty = true;
 
     /* SELECT is a modifier, and a one-shot Shift while editing. */
     if (ev->key == NK_SELECT) {
         if (ev->pressed) {
             if (!b->select_held && b->editing) {
                 b->osk_shift = !b->osk_shift;
+                damage_osk_panel(b);
+                damage_status_bar(b);
             }
             b->select_held = true;
         } else {
@@ -717,8 +1048,11 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
     switch (ev->key) {
     case NK_UP:
         if (b->select_held) {
+            int old_scroll = b->scroll_y;
             b->scroll_y -= 32;
             clamp_scroll(b);
+            note_scroll_change(b, old_scroll);
+            browser_update_hover(b);
             set_status(b, now, "scroll up");
         } else if (!b->held_up) {
             b->held_up = true;
@@ -727,8 +1061,11 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         break;
     case NK_DOWN:
         if (b->select_held) {
+            int old_scroll = b->scroll_y;
             b->scroll_y += 32;
             clamp_scroll(b);
+            note_scroll_change(b, old_scroll);
+            browser_update_hover(b);
             set_status(b, now, "scroll down");
         } else if (!b->held_down) {
             b->held_down = true;
@@ -749,8 +1086,11 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         break;
     case NK_L1:
         if (b->select_held) {
+            int old_scroll = b->scroll_y;
             b->scroll_y -= b->viewport_h - 32;
             clamp_scroll(b);
+            note_scroll_change(b, old_scroll);
+            browser_update_hover(b);
             set_status(b, now, "page up");
         } else if (!b->held_l1) {
             b->held_l1 = true;
@@ -758,8 +1098,11 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         break;
     case NK_R1:
         if (b->select_held) {
+            int old_scroll = b->scroll_y;
             b->scroll_y += b->viewport_h - 32;
             clamp_scroll(b);
+            note_scroll_change(b, old_scroll);
+            browser_update_hover(b);
             set_status(b, now, "page down");
         } else if (!b->held_r1) {
             b->held_r1 = true;
@@ -860,12 +1203,15 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
 
 void browser_tick(struct browser *b, double now)
 {
+    if (b == NULL) {
+        return;
+    }
     if (b->editing) {
         b->last_now = now;
         if (b->status_until > 0.0 && now >= b->status_until) {
             b->status[0] = '\0';
             b->status_until = 0.0;
-            b->dirty = true;
+            damage_status_bar(b);
         }
         return;
     }
@@ -876,12 +1222,7 @@ void browser_tick(struct browser *b, double now)
     }
     b->last_now = now;
 
-    int old_px = b->pointer_x;
-    int old_py = b->pointer_y;
     int old_scroll = b->scroll_y;
-    const char *old_hover = b->hover_href;
-    int old_hover_control = b->hover_control_op;
-    bool had_status = b->status_until > 0.0;
 
     int dx = 0;
     int dy = 0;
@@ -955,18 +1296,37 @@ void browser_tick(struct browser *b, double now)
     if (b->status_until > 0.0 && now >= b->status_until) {
         b->status[0] = '\0';
         b->status_until = 0.0;
+        damage_status_bar(b);
     }
 
-    if (b->pointer_x != old_px || b->pointer_y != old_py ||
-        b->scroll_y != old_scroll || b->hover_href != old_hover ||
-        b->hover_control_op != old_hover_control ||
-        (had_status && b->status_until == 0.0)) {
-        b->dirty = true;
+    bool pointer_moved = b->drawn_pointer_visible &&
+                         (b->drawn_pointer_x != b->pointer_x ||
+                          b->drawn_pointer_y != b->pointer_y);
+    if (b->scroll_y != old_scroll) {
+        note_scroll_change(b, old_scroll);
+    } else if (pointer_moved) {
+        damage_pointer_redraw(b);
+        damage_status_bar(b);
     }
+}
+
+static bool clip_intersects(const struct canvas *c, int x, int y, int w, int h)
+{
+    if (c == NULL || c->clip_w <= 0 || c->clip_h <= 0 || w <= 0 || h <= 0) {
+        return false;
+    }
+    int x1 = c->clip_x + c->clip_w;
+    int y1 = c->clip_y + c->clip_h;
+    return x < x1 && x + w > c->clip_x && y < y1 && y + h > c->clip_y;
 }
 
 static void draw_top_bar(struct browser *b, struct canvas *c)
 {
+    if (!clip_intersects(c, 0, 0, b->screen_w, CHROME_TOP)) {
+        return;
+    }
+    struct canvas_clip saved;
+    canvas_get_clip(c, &saved);
     int w = b->screen_w;
     canvas_fill_rect(c, 0, 0, w, CHROME_TOP, THEME_CHROME_BG);
     canvas_fill_rect(c, 0, CHROME_TOP - 1, w, 1, THEME_CHROME_BG2);
@@ -994,7 +1354,7 @@ static void draw_top_bar(struct browser *b, struct canvas *c)
     int inner_x = fx + 8;
     int inner_w = fw - 16;
     int text_baseline = 7 + (&font_small)->ascent;
-    canvas_set_clip(c, fx + 1, fy + 1, fw - 2, fh - 2);
+    canvas_intersect_clip(c, fx + 1, fy + 1, fw - 2, fh - 2);
 
     if (!b->editing) {
         const char *url = (b->doc != NULL && b->doc->url != NULL) ? b->doc->url : "";
@@ -1035,7 +1395,7 @@ static void draw_top_bar(struct browser *b, struct canvas *c)
         int caret_x = inner_x + caret_w - scroll_off;
         canvas_fill_rect(c, caret_x, 6, 2, fh - 4, THEME_CHROME_ACCENT);
     }
-    canvas_reset_clip(c);
+    canvas_restore_clip(c, &saved);
 }
 
 static void draw_image_placeholder(struct canvas *c, const struct draw_op *op,
@@ -1095,10 +1455,8 @@ static void draw_form_control(struct browser *b, struct canvas *c,
         return;
     }
 
-    int sx = c->clip_x;
-    int sy = c->clip_y;
-    int sw = c->clip_w;
-    int sh = c->clip_h;
+    struct canvas_clip saved;
+    canvas_get_clip(c, &saved);
     uint32_t fg = disabled ? 0x008e98a1 : THEME_TEXT;
     int font_h = (&font_small)->line_height;
     int baseline = y + (h - font_h) / 2 + (&font_small)->ascent;
@@ -1113,7 +1471,7 @@ static void draw_form_control(struct browser *b, struct canvas *c,
         canvas_rect(c, x, y, w, h, editing ? THEME_ACCENT : 0x00838f99u);
         int clip_w = w - 4 > 0 ? w - 4 : 1;
         int clip_h = h - 2 > 0 ? h - 2 : 1;
-        canvas_set_clip(c, x + 2, y + 1, clip_w, clip_h);
+        canvas_intersect_clip(c, x + 2, y + 1, clip_w, clip_h);
         const char *label = form_control_label(ctrl);
         int tw = font_text_width(&font_small, label, -1);
         int tx = x + (w - tw) / 2;
@@ -1121,7 +1479,7 @@ static void draw_form_control(struct browser *b, struct canvas *c,
             tx = x + 3;
         }
         font_draw_text(c, &font_small, tx, baseline, label, -1, fg);
-        canvas_set_clip(c, sx, sy, sw, sh);
+        canvas_restore_clip(c, &saved);
         return;
     }
 
@@ -1129,7 +1487,7 @@ static void draw_form_control(struct browser *b, struct canvas *c,
     canvas_rect(c, x, y, w, h, border);
     int field_clip_w = w - 4 > 0 ? w - 4 : 1;
     int field_clip_h = h - 2 > 0 ? h - 2 : 1;
-    canvas_set_clip(c, x + 2, y + 1, field_clip_w, field_clip_h);
+    canvas_intersect_clip(c, x + 2, y + 1, field_clip_w, field_clip_h);
     if (ctrl->kind == FC_TEXTAREA) {
         const char *p = ctrl->value != NULL ? ctrl->value : "";
         int ty = y + 2;
@@ -1165,7 +1523,7 @@ static void draw_form_control(struct browser *b, struct canvas *c,
             font_draw_text(c, &font_small, x + 4, baseline, text, -1, fg);
         }
     }
-    canvas_set_clip(c, sx, sy, sw, sh);
+    canvas_restore_clip(c, &saved);
 }
 
 static void draw_content(struct browser *b, struct canvas *c)
@@ -1175,7 +1533,18 @@ static void draw_content(struct browser *b, struct canvas *c)
     int vw = b->viewport_w;
     int vh = b->viewport_h;
 
-    canvas_set_clip(c, vx, vy, vw, vh);
+    struct canvas_clip saved;
+    canvas_get_clip(c, &saved);
+    canvas_intersect_clip(c, vx, vy, vw, vh);
+    if (c->clip_w <= 0 || c->clip_h <= 0) {
+        canvas_restore_clip(c, &saved);
+        return;
+    }
+    int cx0 = c->clip_x;
+    int cy0 = c->clip_y;
+    int cx1 = cx0 + c->clip_w;
+    int cy1 = cy0 + c->clip_h;
+
     uint32_t page_bg = (b->doc != NULL && (b->doc->bg_color & DOC_COLOR_SET))
                            ? DOC_COLOR_RGB(b->doc->bg_color)
                            : THEME_PAGE_BG;
@@ -1186,25 +1555,28 @@ static void draw_content(struct browser *b, struct canvas *c)
         int y = vy + op->y - b->scroll_y;
 
         if (op->type == OP_TEXT) {
-            int h = op->h > 0 ? op->h : 24;
-            if (y + 2 < vy || y - h > vy + vh) {
+            int top = op->font != NULL ? y - op->font->ascent - 2 : y - 26;
+            int bottom = op->font != NULL ? y + op->font->descent + 2 : y + 2;
+            if (op->x + op->w + 2 <= cx0 || op->x - 2 >= cx1 ||
+                bottom <= cy0 || top >= cy1) {
                 continue;
             }
             if (op->text != NULL && op->font != NULL) {
                 font_draw_text(c, op->font, op->x, y, op->text, op->len, op->color);
             }
         } else if (op->type == OP_RECT) {
-            if (y + op->h < vy || y > vy + vh) {
+            if (op->x + op->w <= cx0 || op->x >= cx1 || y + op->h <= cy0 || y >= cy1) {
                 continue;
             }
             canvas_fill_rect(c, op->x, y, op->w, op->h, op->color);
         } else if (op->type == OP_HLINE) {
-            if (y < vy || y >= vy + vh) {
+            if (y < cy0 || y >= cy1 || op->x + op->w <= cx0 || op->x >= cx1) {
                 continue;
             }
             canvas_fill_rect(c, op->x, y, op->w, 1, op->color);
         } else if (op->type == OP_IMAGE) {
-            if (y + op->h < vy || y > vy + vh || op->image == NULL) {
+            if (op->x + op->w <= cx0 || op->x >= cx1 || y + op->h <= cy0 || y >= cy1 ||
+                op->image == NULL) {
                 continue;
             }
             if (op->image->pixels != NULL && op->image->src_width > 0 &&
@@ -1218,7 +1590,7 @@ static void draw_content(struct browser *b, struct canvas *c)
                 draw_image_placeholder(c, op, y);
             }
         } else if (op->type == OP_CONTROL) {
-            if (y + op->h < vy || y > vy + vh) {
+            if (op->x + op->w <= cx0 || op->x >= cx1 || y + op->h <= cy0 || y >= cy1) {
                 continue;
             }
             draw_form_control(b, c, op, y);
@@ -1253,7 +1625,7 @@ static void draw_content(struct browser *b, struct canvas *c)
         }
     }
 
-    canvas_reset_clip(c);
+    canvas_restore_clip(c, &saved);
 }
 
 static void draw_scrollbar(struct browser *b, struct canvas *c)
@@ -1265,6 +1637,9 @@ static void draw_scrollbar(struct browser *b, struct canvas *c)
     int track_y = b->viewport_y + 2;
     int track_w = 3;
     int track_h = b->viewport_h - 4;
+    if (!clip_intersects(c, track_x, track_y, track_w, track_h)) {
+        return;
+    }
     canvas_fill_rect(c, track_x, track_y, track_w, track_h, THEME_SCROLL_TRACK);
 
     int thumb_h = (int)(((long long)track_h * b->viewport_h) / b->layout.height);
@@ -1286,6 +1661,11 @@ static void draw_status_bar(struct browser *b, struct canvas *c)
     int w = b->screen_w;
     int h = b->screen_h;
     int y0 = h - STATUS_H;
+    if (!clip_intersects(c, 0, y0, w, STATUS_H)) {
+        return;
+    }
+    struct canvas_clip saved;
+    canvas_get_clip(c, &saved);
     canvas_fill_rect(c, 0, y0, w, STATUS_H, THEME_CHROME_BG);
     canvas_fill_rect(c, 0, y0, w, 1, THEME_CHROME_BG2);
 
@@ -1373,22 +1753,25 @@ static void draw_status_bar(struct browser *b, struct canvas *c)
         left = "D-pad move  A open  SEL+A bookmark  Y address  MENU home  SEL+MENU quit";
         color = THEME_CHROME_DIM;
     }
-    canvas_set_clip(c, 6, y0 + 1, right_x - 12, STATUS_H - 1);
+    canvas_intersect_clip(c, 6, y0 + 1, right_x - 12, STATUS_H - 1);
     font_draw_text(c, &font_small, 6, baseline, left, -1, color);
-    canvas_reset_clip(c);
+    canvas_restore_clip(c, &saved);
 }
 
 static void draw_osk(struct browser *b, struct canvas *c)
 {
     int w = b->screen_w;
     int y0 = b->screen_h - STATUS_H - OSK_PANEL_H;
+    if (!clip_intersects(c, 0, y0, w, OSK_PANEL_H)) {
+        return;
+    }
     canvas_fill_rect(c, 0, y0, w, OSK_PANEL_H, 0x000b1a28u);
     canvas_fill_rect(c, 0, y0, w, 1, THEME_FIELD_BORDER);
 
-    const int key_w = 59;
-    const int key_h = 32;
-    const int gap_x = 2;
-    const int gap_y = 4;
+    const int key_w = OSK_KEY_W;
+    const int key_h = OSK_KEY_H;
+    const int gap_x = OSK_GAP_X;
+    const int gap_y = OSK_GAP_Y;
     int grid_h = OSK_ROWS * key_h + (OSK_ROWS - 1) * gap_y;
     int grid_w = OSK_COLS * key_w + (OSK_COLS - 1) * gap_x;
     int start_x = (w - grid_w) / 2;
@@ -1400,6 +1783,9 @@ static void draw_osk(struct browser *b, struct canvas *c)
             bool selected = (row == b->osk_row && col == b->osk_col);
             int x = start_x + col * (key_w + gap_x);
             int y = start_y + row * (key_h + gap_y);
+            if (!clip_intersects(c, x, y, key_w, key_h)) {
+                continue;
+            }
             uint32_t bg = selected ? THEME_CHROME_ACCENT : 0x001b3347u;
             uint32_t border = selected ? THEME_CHROME_ACCENT : 0x00304c63u;
             uint32_t fg = selected ? 0x000b1a28u : THEME_CHROME_TEXT;
@@ -1422,17 +1808,54 @@ static void draw_osk(struct browser *b, struct canvas *c)
     }
 }
 
-void browser_render(struct browser *b, struct canvas *c)
+static bool shift_viewport_pixels(struct browser *b, struct canvas *c, int delta)
 {
-    if (b == NULL || c == NULL) {
-        return;
+    int vx = b->viewport_x;
+    int vy = b->viewport_y;
+    int vw = b->viewport_w;
+    int vh = b->viewport_h;
+    if (c == NULL || c->pixels == NULL || vx < 0 || vy < 0 || vw <= 0 || vh <= 0 ||
+        vx + vw > c->width || vy + vh > c->height) {
+        return false;
     }
+    if (delta > 0) {
+        int rows = vh - delta;
+        if (rows <= 0) {
+            return false;
+        }
+        for (int i = 0; i < rows; i++) {
+            uint32_t *dst = c->pixels + (size_t)(vy + i) * (size_t)c->width + (size_t)vx;
+            const uint32_t *src =
+                c->pixels + (size_t)(vy + i + delta) * (size_t)c->width + (size_t)vx;
+            memmove(dst, src, (size_t)vw * sizeof(uint32_t));
+        }
+    } else if (delta < 0) {
+        int d = -delta;
+        int rows = vh - d;
+        if (rows <= 0) {
+            return false;
+        }
+        for (int i = rows - 1; i >= 0; i--) {
+            uint32_t *dst =
+                c->pixels + (size_t)(vy + d + i) * (size_t)c->width + (size_t)vx;
+            const uint32_t *src = c->pixels + (size_t)(vy + i) * (size_t)c->width + (size_t)vx;
+            memmove(dst, src, (size_t)vw * sizeof(uint32_t));
+        }
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static void draw_browser_layers(struct browser *b, struct canvas *c)
+{
     draw_top_bar(b, c);
     draw_content(b, c);
     draw_scrollbar(b, c);
 
-    if (!b->editing && b->pointer_x >= 0 && b->pointer_y >= 0 &&
-        b->pointer_x < b->viewport_w && b->pointer_y < b->viewport_h) {
+    if (pointer_is_visible(b) &&
+        clip_intersects(c, b->viewport_x + b->pointer_x, b->viewport_y + b->pointer_y, 11,
+                        16)) {
         ui_pointer_draw(c, b->viewport_x + b->pointer_x, b->viewport_y + b->pointer_y);
     }
     if (b->editing) {
@@ -1440,5 +1863,94 @@ void browser_render(struct browser *b, struct canvas *c)
     }
 
     draw_status_bar(b, c);
+}
+
+int browser_render_damage(struct browser *b, struct canvas *c,
+                          struct browser_rect *out, int out_max)
+{
+    if (b == NULL || c == NULL) {
+        return 0;
+    }
+    bool shifted = false;
+    if (b->scroll_shift_pending) {
+        b->scroll_shift_pending = false;
+        int delta = b->scroll_y - b->rendered_scroll_y;
+        bool can_shift = b->rendered_valid && !b->editing && delta != 0 &&
+                         delta > -b->viewport_h && delta < b->viewport_h &&
+                         c->width == b->screen_w && c->height == b->screen_h &&
+                         shift_viewport_pixels(b, c, delta);
+        if (can_shift) {
+            shifted = true;
+            if (b->drawn_pointer_visible) {
+                damage_viewport_rect(b, b->viewport_x + b->drawn_pointer_x,
+                                     b->viewport_y + b->drawn_pointer_y - delta, 11, 16);
+            }
+            if (pointer_is_visible(b)) {
+                damage_viewport_rect(b, b->viewport_x + b->pointer_x,
+                                     b->viewport_y + b->pointer_y, 11, 16);
+            }
+            damage_viewport_rect(b, b->screen_w - 6, b->viewport_y, 6, b->viewport_h);
+            if (delta > 0) {
+                damage_add(b, b->viewport_x, b->viewport_y + b->viewport_h - delta,
+                           b->viewport_w, delta);
+            } else {
+                damage_add(b, b->viewport_x, b->viewport_y, b->viewport_w, -delta);
+            }
+        } else if (delta != 0) {
+            damage_viewport(b);
+        }
+    }
+    int count = b->ndamage;
+    if (count <= 0) {
+        b->dirty = false;
+        b->rendered_scroll_y = b->scroll_y;
+        b->rendered_valid = true;
+        return 0;
+    }
+    struct browser_rect rects[BROWSER_DAMAGE_MAX];
+    for (int i = 0; i < count; i++) {
+        rects[i] = b->damage[i];
+    }
+    b->ndamage = 0;
     b->dirty = false;
+    for (int i = 0; i < count; i++) {
+        const struct browser_rect *r = &rects[i];
+        if (r->w <= 0 || r->h <= 0) {
+            continue;
+        }
+        canvas_set_clip(c, r->x, r->y, r->w, r->h);
+        draw_browser_layers(b, c);
+        if (!shifted && out != NULL && i < out_max) {
+            out[i] = *r;
+        }
+    }
+    canvas_reset_clip(c);
+    b->drawn_pointer_visible = pointer_is_visible(b);
+    b->drawn_pointer_x = b->pointer_x;
+    b->drawn_pointer_y = b->pointer_y;
+    b->rendered_scroll_y = b->scroll_y;
+    b->rendered_valid = true;
+    if (shifted) {
+        if (out != NULL && out_max > 0) {
+            out[0].x = 0;
+            out[0].y = 0;
+            out[0].w = b->screen_w;
+            out[0].h = b->screen_h;
+        }
+        return 1;
+    }
+    return count;
+}
+
+void browser_render(struct browser *b, struct canvas *c)
+{
+    (void)browser_render_damage(b, c, NULL, 0);
+}
+
+void browser_invalidate_all(struct browser *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    damage_all(b);
 }

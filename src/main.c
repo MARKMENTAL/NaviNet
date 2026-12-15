@@ -195,6 +195,15 @@ static const char *find_ca_bundle(void)
     return NULL;
 }
 
+static void render_browser(struct app *app, struct browser *b, struct canvas *c)
+{
+    struct browser_rect rects[BROWSER_DAMAGE_MAX];
+    int count = browser_render_damage(b, c, rects, BROWSER_DAMAGE_MAX);
+    for (int i = 0; i < count; i++) {
+        fb_present_rect(&app->fb, rects[i].x, rects[i].y, rects[i].w, rects[i].h);
+    }
+}
+
 static void load_url_into_browser(struct app *app, struct browser *b, struct canvas *c,
                                   const char *input)
 {
@@ -235,8 +244,7 @@ static void load_url_into_browser(struct app *app, struct browser *b, struct can
     struct document *loading = message_document(absolute, "Loading", "Fetching page...");
     if (loading != NULL) {
         browser_load_document(b, loading);
-        browser_render(b, c);
-        fb_present_all(&app->fb);
+        render_browser(app, b, c);
     }
 
     struct document *doc = load_url_document(app->net, absolute, browser_images_enabled(b), err,
@@ -303,8 +311,7 @@ static void run_browser(struct app *app)
         now = now_seconds();
         browser_tick(&browser, now);
         if (browser.dirty) {
-            browser_render(&browser, &c);
-            fb_present_all(&app->fb);
+            render_browser(app, &browser, &c);
         }
 
         next_frame += 1.0 / 30.0;

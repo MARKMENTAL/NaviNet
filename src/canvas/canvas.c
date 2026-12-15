@@ -49,6 +49,57 @@ void canvas_set_clip(struct canvas *c, int x, int y, int w, int h)
     c->clip_h = h;
 }
 
+void canvas_get_clip(const struct canvas *c, struct canvas_clip *clip)
+{
+    if (c == NULL || clip == NULL) {
+        return;
+    }
+    clip->x = c->clip_x;
+    clip->y = c->clip_y;
+    clip->w = c->clip_w;
+    clip->h = c->clip_h;
+}
+
+void canvas_restore_clip(struct canvas *c, const struct canvas_clip *clip)
+{
+    if (c == NULL || clip == NULL) {
+        return;
+    }
+    c->clip_x = clip->x;
+    c->clip_y = clip->y;
+    c->clip_w = clip->w;
+    c->clip_h = clip->h;
+}
+
+void canvas_intersect_clip(struct canvas *c, int x, int y, int w, int h)
+{
+    if (c == NULL) {
+        return;
+    }
+    int x0 = x > c->clip_x ? x : c->clip_x;
+    int y0 = y > c->clip_y ? y : c->clip_y;
+    int x1 = x + w;
+    int y1 = y + h;
+    int cx1 = c->clip_x + c->clip_w;
+    int cy1 = c->clip_y + c->clip_h;
+    if (x1 > cx1) {
+        x1 = cx1;
+    }
+    if (y1 > cy1) {
+        y1 = cy1;
+    }
+    if (x1 < x0) {
+        x1 = x0;
+    }
+    if (y1 < y0) {
+        y1 = y0;
+    }
+    c->clip_x = x0;
+    c->clip_y = y0;
+    c->clip_w = x1 - x0;
+    c->clip_h = y1 - y0;
+}
+
 static inline int in_clip(const struct canvas *c, int x, int y)
 {
     return x >= c->clip_x && y >= c->clip_y &&

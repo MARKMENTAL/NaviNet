@@ -14,7 +14,7 @@ MBEDTLS_DIR   ?= $(ROOT)/third_party/mbedtls
 GUMBO_DIR     ?= $(ROOT)/third_party/gumbo
 STB_DIR       ?= $(ROOT)/third_party/stb
 
-COMMON_CFLAGS := -std=c11 -O2 -g \
+COMMON_CFLAGS := -std=c11 -O2 -g -MMD -MP \
                  -Wall -Wextra -Wshadow -Wpointer-arith -Wstrict-prototypes \
                  -Wmissing-prototypes -Wno-unused-parameter \
                  -Isrc -I$(MBEDTLS_DIR)/include -I$(GUMBO_DIR)/src -I$(STB_DIR) -D_GNU_SOURCE \
@@ -86,7 +86,9 @@ HOST_TESTS   := build/host/test_text build/host/test_layout \
                 build/host/test_url build/host/test_charset build/host/test_html \
                 build/host/test_foundation build/host/test_image \
                 build/host/test_table build/host/test_form \
-                build/host/test_bookmarks
+                build/host/test_bookmarks build/host/test_render
+
+-include $(ARM_OBJ:.o=.d) $(HOST_OBJ:.o=.d) $(HOST_TESTS:=.d)
 
 build/host/test_%: tests/test_%.c $(HOST_LIB_OBJ) $(HOST_MBEDTLS_OBJ) $(HOST_GUMBO_OBJ)
 	@mkdir -p $(dir $@)

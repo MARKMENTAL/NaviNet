@@ -16,9 +16,20 @@ struct canvas {
     int clip_h;
 };
 
+struct canvas_clip {
+    int x;
+    int y;
+    int w;
+    int h;
+};
+
 void canvas_init(struct canvas *c, uint32_t *pixels, int width, int height);
 void canvas_reset_clip(struct canvas *c);
 void canvas_set_clip(struct canvas *c, int x, int y, int w, int h);
+void canvas_get_clip(const struct canvas *c, struct canvas_clip *clip);
+void canvas_restore_clip(struct canvas *c, const struct canvas_clip *clip);
+/* Intersects the current clip with the given rectangle. */
+void canvas_intersect_clip(struct canvas *c, int x, int y, int w, int h);
 
 void canvas_clear(struct canvas *c, uint32_t color);
 void canvas_fill_rect(struct canvas *c, int x, int y, int w, int h, uint32_t color);

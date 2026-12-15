@@ -123,9 +123,11 @@ statically linked; only libc/libm/libpthread should be dynamic.
 - M4e device test: the generated start page rendered on device with seeded
   bookmark links and the FrogFind search form; a live
   `http://frogfind.com/?q=retro+browser` search fetched and rendered results.
-- Binary is ~4.8 MB with the default mbedTLS 3.6.2, Gumbo 0.10.1 and
-  stb_image v2.34 configurations (static, `--gc-sections`); trimming unused
-  TLS/PSA modules is a planned M5 task.
+- M5a device test: the start page and `https://example.com/` render correctly
+  with damage-tracked partial redraws and scroll-shifting backbuffer updates;
+  host `test_render` verifies incremental output matches a full redraw
+  pixel-for-pixel through pointer, scroll, hover, OSK and form interactions.
+- Binary is ~4.9 MB unstripped with the default mbedTLS 3.6.2, Gumbo 0.10.1
+  and stb_image v2.34 configurations (static, `--gc-sections`); trimming
+  unused TLS/PSA modules and stripping debug info are planned M5c tasks.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).
-- Scrolling still redraws the full 640×480 frame at 30 fps (~25% of one
-  Cortex-A7 core when actively scrolling); dirty-rect updates are planned.

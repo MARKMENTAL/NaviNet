@@ -13,6 +13,14 @@ struct form_control;
 
 #define BROWSER_URL_MAX 2048
 #define BROWSER_HISTORY_MAX 32
+#define BROWSER_DAMAGE_MAX 16
+
+struct browser_rect {
+    int x;
+    int y;
+    int w;
+    int h;
+};
 
 enum browser_nav_mode {
     NAV_NORMAL = 0,
@@ -42,6 +50,14 @@ struct browser {
 
     bool quit;
     bool dirty;
+    struct browser_rect damage[BROWSER_DAMAGE_MAX];
+    int ndamage;
+    int drawn_pointer_x;
+    int drawn_pointer_y;
+    bool drawn_pointer_visible;
+    int rendered_scroll_y;
+    bool rendered_valid;
+    bool scroll_shift_pending;
 
     char status[160];
     double status_until;
@@ -95,5 +111,11 @@ bool browser_images_enabled(const struct browser *b);
 void browser_handle_key(struct browser *b, const struct key_event *ev, double now);
 void browser_tick(struct browser *b, double now);
 void browser_render(struct browser *b, struct canvas *c);
+/* Renders pending damage clipped to its rectangles, copies the rendered rects
+ * to out (up to out_max), clears the damage list and returns the rect count. */
+int browser_render_damage(struct browser *b, struct canvas *c,
+                          struct browser_rect *out, int out_max);
+/* Marks the whole screen dirty (used on load/relayout/tests). */
+void browser_invalidate_all(struct browser *b);
 
 #endif

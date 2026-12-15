@@ -26,8 +26,9 @@ link hit-testing, history) is complete. M4 is complete: 4a (recursive
 block/image/form foundation + float-aware layout), 4b (image fetching,
 stb_image decoding, floats/alt fallback, SELECT+X image toggle), 4c (real
 table layout), 4d (interactive forms + GET submission) and 4e (bookmarks +
-generated start page) are done. See `docs/PLAN.md` for the full architecture,
-feature scope and roadmap.
+generated start page) are done. M5 is in progress: 5a (dirty-rect rendering,
+partial presents, scroll-shifting backbuffer redraws) is done. See
+`docs/PLAN.md` for the full architecture, feature scope and roadmap.
 
 ## Layout
 
@@ -56,7 +57,7 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 13 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, input, 180° blit)
+make test-host         # native tests: 14 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1
 make fetch-mbedtls     # re-vendor third_party/mbedtls from pinned mbedTLS 3.6.2
@@ -188,10 +189,25 @@ dynamically; vendor everything else statically.
   GET, `name=q`), bookmark links or an empty hint, quick links and footer; it
   replaces the old static demo page. `src/ui/storage.*` centralizes data-dir
   paths for settings/bookmarks. Tests: `tests/test_bookmarks.c`.
+- 5a rendering: `browser` maintains a small damage-rect list (`ndamage`,
+  merged/clipped, full-screen on overflow/invalidation). Visual mutations call
+  damage helpers (top bar, viewport rects, hover/control op bounds, status bar,
+  OSK panel/key rects, pointer old/new via `drawn_pointer_*`). `canvas` has
+  save/restore/intersect clip helpers so nested draw clips respect damage
+  rects. `browser_render_damage` clips each rect, draws layers in order and
+  returns rects for partial `fb_present_rect`; `browser_render` wraps it.
+  Scrolling records a pending shift (`rendered_scroll_y`, `rendered_valid`,
+  `scroll_shift_pending`): `browser_render_damage` memmoves content rows in the
+  backbuffer, damages exposed bands, scrollbar, pointer ghost and hover/status
+  updates, and presents full screen for shifted frames; other interactions use
+  partial presents. `browser_invalidate_all` forces full redraw (tests).
+  Makefile uses `-MMD -MP` header dependencies. Tests: `tests/test_render.c`
+  checks pixel equivalence with full redraw plus partial `fb_present_rect`.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body
   cap.
-- mbedTLS/Gumbo currently use their default configurations (binary ~5 MB);
-  trimming unused TLS modules is an M5 task.
+- mbedTLS/Gumbo currently use their default configurations (binary ~4.9 MB
+  unstripped with debug info; ~978 KB text); trimming unused TLS modules and
+  release stripping are M5c tasks.
 

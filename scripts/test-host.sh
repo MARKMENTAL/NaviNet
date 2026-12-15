@@ -42,3 +42,4 @@ PY
 ./build/host/test_table
 ./build/host/test_form
 ./build/host/test_bookmarks
+./build/host/test_render
