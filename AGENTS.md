@@ -27,8 +27,9 @@ block/image/form foundation + float-aware layout), 4b (image fetching,
 stb_image decoding, floats/alt fallback, SELECT+X image toggle), 4c (real
 table layout), 4d (interactive forms + GET submission) and 4e (bookmarks +
 generated start page) are done. M5 is in progress: 5a (dirty-rect rendering,
-partial presents, scroll-shifting backbuffer redraws) is done. See
-`docs/PLAN.md` for the full architecture, feature scope and roadmap.
+partial presents, scroll-shifting backbuffer redraws) and 5b (measure-only
+layout efficiency) are done. See `docs/PLAN.md` for the full architecture,
+feature scope and roadmap.
 
 ## Layout
 
@@ -203,6 +204,15 @@ dynamically; vendor everything else statically.
   partial presents. `browser_invalidate_all` forces full redraw (tests).
   Makefile uses `-MMD -MP` header dependencies. Tests: `tests/test_render.c`
   checks pixel equivalence with full redraw plus partial `fb_present_rect`.
+- 5b layout efficiency: `layout_op()` returns NULL when `ctx->out == NULL`,
+  making all emit helpers safe no-ops; `measure_block_list_height` runs a
+  measure-only `layout_block_list` pass without allocating a temporary
+  `struct layout`/op array. `layout_table` skips the final cell-content layout
+  pass when `out == NULL` since heights are already computed from row/span
+  measurements. `tests/test_table.c` includes a 160-row nested/spanned stress
+  table; a 300-row / 48 KB fixture rendered on device with VmHWM ~6000 KB.
+  Existing caps remain (2 MB page body, image budgets, table depth 8, 64
+  columns); no extra layout cap was needed after profiling.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body

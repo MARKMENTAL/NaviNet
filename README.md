@@ -37,9 +37,10 @@ GET submission. **SELECT+A** toggles a bookmark for the current page
 FrogFind GET search and lists saved bookmarks and quick links.
 
 **M5 is in progress:** 5a (dirty-rect rendering, partial framebuffer presents
-and scroll-shifting backbuffer redraws) is done. Remaining M5 work covers a
-smaller mbedTLS configuration, text sizes/fit-to-width polish, packaging and
-device soak.
+and scroll-shifting backbuffer redraws) and 5b (measure-only table height
+passing / layout efficiency) are done. Remaining M5 work covers a smaller
+mbedTLS configuration, text sizes/fit-to-width polish, packaging and device
+soak.
 
 What works:
 
@@ -105,6 +106,11 @@ What works:
   Scrolling shifts the content backbuffer and redraws only exposed bands,
   the scrollbar and pointer instead of repainting all visible ops; host tests
   verify incremental output matches a full redraw pixel-for-pixel.
+- **Layout efficiency:** table cell height measurement uses a measure-only
+  layout pass (`out == NULL`, no draw-op allocation) and skips redundant final
+  cell layout during measurement. Large nested/spanned tables are covered by
+  a stress test; a 300-row / 48 KB nested table renders on device at ~6.0 MB
+  `VmHWM`.
 
 Still to come in M5: smaller mbedTLS configuration/release binary, text
 sizes and fit-to-width polish, packaging and device soak.
@@ -246,13 +252,15 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
   SELECT=rightctrl, START=enter, MENU=esc). `keymon` keeps working.
 - Apps live in `/mnt/SDCARD/App/<name>/`; NaviNet ships `res/cacert.pem` and
   `licenses/` inside its folder.
-- Device measurements (M5a): example.com / info.cern.ch fetch in ~1 s including
+- Device measurements (M5b): example.com / info.cern.ch fetch in ~1 s including
   startup; Hacker News loads via Gumbo with ~4.1 MB RSS while idle and ~0 CPU
   when idle. Local image, table and form fixture pages, the generated start
   page and live FrogFind search render correctly on host and device. Damage
   redraws and scroll-shifted backbuffer rendering are verified pixel-for-pixel
-  against full redraw in host tests. Binary ~4.9 MB unstripped (default mbedTLS
-  + Gumbo + stb_image; stripping/custom TLS config is planned for M5c).
+  against full redraw in host tests. A 300-row / 48 KB nested table fixture
+  renders on device with ~6.0 MB `VmHWM`. Binary ~4.9 MB unstripped (default
+  mbedTLS + Gumbo + stb_image; stripping/custom TLS config is planned for
+  M5c).
 
 ## Third-party
 

@@ -3,7 +3,9 @@
 #include "layout/layout.h"
 
 #include <assert.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const struct draw_op *find_text(const struct layout *l, const char *text)
@@ -189,6 +191,57 @@ static void test_nested_table(void)
     doc_free(doc);
 }
 
+static void append_html(char *buf, size_t cap, size_t *used, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf + *used, cap - *used, fmt, ap);
+    va_end(ap);
+    assert(n > 0);
+    assert(*used + (size_t)n < cap);
+    *used += (size_t)n;
+}
+
+static void test_large_nested_table(void)
+{
+    size_t cap = 256 * 1024;
+    char *html = malloc(cap);
+    assert(html != NULL);
+    size_t used = 0;
+    append_html(html, cap, &used,
+                "<table border=\"1\" cellpadding=\"1\" cellspacing=\"0\" width=\"100%%\">"
+                "<caption>Large table</caption>");
+    for (int r = 0; r < 160; r++) {
+        append_html(html, cap, &used, "<tr>");
+        if (r % 8 == 0) {
+            append_html(html, cap, &used, "<td rowspan=\"2\">span %d</td>", r);
+        }
+        append_html(html, cap, &used,
+                    "<td>row %d</td><td colspan=\"2\">wide cell %d</td>"
+                    "<td><table border=\"1\"><tr><td>nested %d a</td>"
+                    "<td>nested %d b</td></tr></table></td><td>end%d</td></tr>",
+                    r, r, r, r, r);
+    }
+    append_html(html, cap, &used, "</table>");
+
+    struct document *doc = html_parse_document(html, used, "https://example.com/", "big");
+    assert(doc != NULL);
+    assert(doc->body.nblocks == 1);
+    assert(doc->body.blocks[0].kind == BLOCK_TABLE);
+    assert(doc->body.blocks[0].table->nrows == 160);
+
+    struct layout l;
+    layout_init(&l);
+    layout_document(doc, 0, 0, 600, &l);
+    assert(l.height > 1000);
+    assert(l.nops > 1000);
+    const struct draw_op *last = find_text(&l, "end159");
+    assert(last != NULL);
+    layout_free(&l);
+    doc_free(doc);
+    free(html);
+}
+
 int main(void)
 {
     test_table_structure();
@@ -196,6 +249,7 @@ int main(void)
     test_rowspan_and_caption();
     test_table_width_align();
     test_nested_table();
+    test_large_nested_table();
     printf("test_table: ok\n");
     return 0;
 }

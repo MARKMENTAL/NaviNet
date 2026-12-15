@@ -117,6 +117,9 @@ static int layout_grow(struct layout *out)
 
 static struct draw_op *layout_op(struct layout *out)
 {
+    if (out == NULL) {
+        return NULL;
+    }
     if (out->nops >= out->capacity && layout_grow(out) != 0) {
         return NULL;
     }
@@ -1260,12 +1263,11 @@ static void allocate_columns(int ncols, const int *col_min, const int *col_max,
 static int measure_block_list_height(const struct layout_ctx *ctx,
                                      const struct block_list *list, int width)
 {
-    struct layout tmp;
-    layout_init(&tmp);
+    /* Measure-only pass: out == NULL disables op emission and allocation. */
     struct layout_ctx mctx;
     memset(&mctx, 0, sizeof(mctx));
     mctx.doc = ctx->doc;
-    mctx.out = &tmp;
+    mctx.out = NULL;
     mctx.align_override = ctx->align_override;
     mctx.table_depth = ctx->table_depth;
     int bottom = layout_block_list(&mctx, list, 0, 0, width);
@@ -1273,7 +1275,6 @@ static int measure_block_list_height(const struct layout_ctx *ctx,
     if (fb > bottom) {
         bottom = fb;
     }
-    layout_free(&tmp);
     return bottom;
 }
 
@@ -1612,37 +1613,39 @@ static void layout_table(struct layout_ctx *ctx, const struct table *table, int 
             }
         }
     }
-    for (int r = 0; r < nrows; r++) {
-        if (row_refs[r] == NULL) {
-            continue;
-        }
-        for (int c = 0; c < table->rows[r].ncells; c++) {
-            struct table_ref *ref = &row_refs[r][c];
-            if (ref->col < 0) {
+    if (out != NULL) {
+        for (int r = 0; r < nrows; r++) {
+            if (row_refs[r] == NULL) {
                 continue;
             }
-            int outer_h = spacing * (ref->rowspan - 1);
-            for (int k = 0; k < ref->rowspan; k++) {
-                outer_h += row_h[r + k];
+            for (int c = 0; c < table->rows[r].ncells; c++) {
+                struct table_ref *ref = &row_refs[r][c];
+                if (ref->col < 0) {
+                    continue;
+                }
+                int outer_h = spacing * (ref->rowspan - 1);
+                for (int k = 0; k < ref->rowspan; k++) {
+                    outer_h += row_h[r + k];
+                }
+                int extra = outer_h - 2 * pad - ref->content_h;
+                int voff = 0;
+                if (ref->cell->valign == VALIGN_MIDDLE && extra > 0) {
+                    voff = extra / 2;
+                } else if (ref->cell->valign == VALIGN_BOTTOM && extra > 0) {
+                    voff = extra;
+                }
+                struct layout_ctx cell_ctx = *ctx;
+                memset(cell_ctx.floats, 0, sizeof(cell_ctx.floats));
+                if (ref->cell->align == HALIGN_CENTER) {
+                    cell_ctx.align_override = HALIGN_CENTER;
+                } else if (ref->cell->align == HALIGN_RIGHT) {
+                    cell_ctx.align_override = HALIGN_RIGHT;
+                } else {
+                    cell_ctx.align_override = 0;
+                }
+                layout_block_list(&cell_ctx, &ref->cell->blocks, col_x[ref->col] + pad,
+                                  row_y[r] + pad + voff, ref->content_w);
             }
-            int extra = outer_h - 2 * pad - ref->content_h;
-            int voff = 0;
-            if (ref->cell->valign == VALIGN_MIDDLE && extra > 0) {
-                voff = extra / 2;
-            } else if (ref->cell->valign == VALIGN_BOTTOM && extra > 0) {
-                voff = extra;
-            }
-            struct layout_ctx cell_ctx = *ctx;
-            memset(cell_ctx.floats, 0, sizeof(cell_ctx.floats));
-            if (ref->cell->align == HALIGN_CENTER) {
-                cell_ctx.align_override = HALIGN_CENTER;
-            } else if (ref->cell->align == HALIGN_RIGHT) {
-                cell_ctx.align_override = HALIGN_RIGHT;
-            } else {
-                cell_ctx.align_override = 0;
-            }
-            layout_block_list(&cell_ctx, &ref->cell->blocks, col_x[ref->col] + pad,
-                              row_y[r] + pad + voff, ref->content_w);
         }
     }
 
@@ -1719,6 +1722,9 @@ static int layout_block_list(struct layout_ctx *ctx, const struct block_list *li
 int layout_document(const struct document *doc, int x, int y, int width,
                     struct layout *out)
 {
+    if (out == NULL) {
+        return -1;
+    }
     out->x = x;
     out->y = y;
     out->width = width;

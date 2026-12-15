@@ -127,6 +127,9 @@ statically linked; only libc/libm/libpthread should be dynamic.
   with damage-tracked partial redraws and scroll-shifting backbuffer updates;
   host `test_render` verifies incremental output matches a full redraw
   pixel-for-pixel through pointer, scroll, hover, OSK and form interactions.
+- M5b device test: a 300-row / 48 KB nested/spanned table fixture rendered on
+  device with ~6.0 MB `VmHWM` after load; host stress test covers layout
+  correctness through the measure-only height pass.
 - Binary is ~4.9 MB unstripped with the default mbedTLS 3.6.2, Gumbo 0.10.1
   and stb_image v2.34 configurations (static, `--gc-sections`); trimming
   unused TLS/PSA modules and stripping debug info are planned M5c tasks.
