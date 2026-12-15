@@ -22,6 +22,7 @@ struct draw_op {
     const struct font *font;
     const char *text;
     int len;
+    const char *href;
 };
 
 struct layout {

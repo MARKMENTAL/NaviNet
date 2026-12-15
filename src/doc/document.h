@@ -1,7 +1,14 @@
 #ifndef NAVINET_DOC_DOCUMENT_H
 #define NAVINET_DOC_DOCUMENT_H
 
+#include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+
+/* Color fields use 0 for "unset" and DOC_COLOR_SET|0xRRGGBB for an explicit
+ * color, so black (#000000) remains distinguishable from the default. */
+#define DOC_COLOR_SET 0x01000000u
+#define DOC_COLOR_RGB(c) ((c) & 0x00FFFFFFu)
 
 /*
  * Minimal block/run document model.
@@ -33,6 +40,9 @@ enum block_kind {
 struct text_run {
     const char *text;
     enum text_style style;
+    const char *href; /* resolved absolute URL, or NULL */
+    uint32_t color;   /* 0 = style default, else 0xRRGGBB */
+    bool underline;
 };
 
 struct block {
@@ -52,6 +62,9 @@ struct document {
     char **owned;
     int nowned;
     int owned_capacity;
+    uint32_t bg_color;   /* 0 = default theme */
+    uint32_t text_color; /* 0 = default theme */
+    uint32_t link_color; /* 0 = default theme */
 };
 
 struct document *doc_create(const char *title, const char *url);
@@ -62,6 +75,8 @@ const char *doc_strdup_len(struct document *doc, const char *text, size_t len);
 
 struct block *doc_add_block(struct document *doc, enum block_kind kind);
 void block_add_run(struct block *block, const char *text, enum text_style style);
+void block_add_styled_run(struct block *block, const char *text, enum text_style style,
+                          uint32_t color, bool underline, const char *href);
 struct block *doc_add_text(struct document *doc, enum block_kind kind,
                            enum text_style style, const char *text);
 

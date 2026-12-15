@@ -25,6 +25,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef NAVINET_VERSION
+#define NAVINET_VERSION "dev"
+#endif
+
 #define DEFAULT_TIMEOUT_MS 30000
 #define DEFAULT_MAX_BODY (2u * 1024u * 1024u)
 #define MAX_HEADER_BYTES 65536
@@ -679,7 +683,8 @@ static int do_request(struct net_ctx *ctx, const struct url *u, const struct htt
     int req_len = snprintf(request, URL_MAX + 1024,
                            "GET %s HTTP/1.1\r\n"
                            "Host: %s\r\n"
-                           "User-Agent: NaviNet/0.1.0-m2 (Miyoo Mini Plus; HTML 3.2)\r\n"
+                           "User-Agent: NaviNet/" NAVINET_VERSION
+                           " (Miyoo Mini Plus; HTML 3.2)\r\n"
                            "Accept: text/html, text/plain;q=0.9, */*;q=0.1\r\n"
                            "Accept-Encoding: identity\r\n"
                            "Connection: close\r\n"

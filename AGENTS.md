@@ -21,8 +21,8 @@ Executable Breakdown by Directory
 
 # Project: NaviNet
 
-A from-scratch C browser for HTML 3.2 pages. M2 (networking, TLS, on-screen
-keyboard, HTML-to-text reader) is complete; see `docs/PLAN.md` for the full
+A from-scratch C browser for HTML 3.2 pages. M3 (Gumbo parsing, rich layout,
+link hit-testing, history) is complete; see `docs/PLAN.md` for the full
 architecture, feature scope and roadmap.
 
 ## Layout
@@ -35,8 +35,9 @@ src/text/              UTF-8, font metrics/draw, generated Terminus data
 src/doc/               block/run document model (owns copied strings via doc_strdup_len)
 src/layout/            line breaking, alignment, pre panels, draw ops
 src/net/               url, charset, HTTP/1.1, mbedTLS TLS, fetch-to-document loader
-src/html/              HTML entity decoder and M2 HTML-to-text block builder
+src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names
 src/ui/                browser chrome/state, OSK, demo page, pointer, test pattern
+third_party/gumbo/     vendored Gumbo 0.10.1 (src/, COPYING)
 third_party/mbedtls/   vendored mbedTLS 3.6.2 (library/, include/, LICENSE)
 app/                   OnionOS app (config.json, launch.sh, icon.png, res/cacert.pem, licenses/)
 scripts/               toolchain, fonts, mbedTLS, deploy, run, screenshot, icon
@@ -52,6 +53,7 @@ make test-host         # native tests: fonts, layout, browser/OSK, URL, charset,
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1
 make fetch-mbedtls     # re-vendor third_party/mbedtls from pinned mbedTLS 3.6.2
+make fetch-gumbo       # re-vendor third_party/gumbo from pinned Gumbo 0.10.1
 make package           # copy binary into app/
 make deploy            # scp app/ (binary, res/, licenses/) -> /mnt/SDCARD/App/NaviNet
 make run               # run over SSH with MainUI stopped; SELECT+MENU quits
@@ -98,15 +100,26 @@ dynamically; vendor everything else statically.
 - Fonts are `const struct font` objects; pass `&font_body`, `&font_small`, etc.
 - Layout ops (`OP_TEXT`, `OP_RECT`, `OP_HLINE`) use page coordinates; the
   browser translates by `viewport_y - scroll_y` and clips to the viewport.
-- Browser controls (M2): D-pad moves the pointer (accelerating), L1/R1 scroll
-  while held, SELECT+L1/R1 page, SELECT+D-pad 32 px, Y/X opens the OSK/address
-  bar, START reloads, MENU loads `navinet://start`, SELECT+MENU quits. While
-  editing: D-pad selects keys on the QWERTY/symbol layers, A types, B backspace, Y space, START go,
-  SELECT shift, L1/R1 caret, L2/R2 layer, X/MENU cancel. A/B link clicks and
-  history remain placeholders until M3.
+- Browser controls (M3): D-pad moves the pointer, hovering a link outlines it
+  and shows the target in the status bar; A opens the link, B goes back,
+  SELECT+B goes forward, L1/R1 scroll while held, SELECT+L1/R1 page,
+  SELECT+D-pad 32 px, Y/X opens the OSK/address bar, START reloads, MENU loads
+  `navinet://start`, SELECT+MENU quits. While editing: D-pad selects keys on
+  the QWERTY/symbol layers, A types, B backspace, Y space, START go, SELECT
+  shift, L1/R1 caret, L2/R2 layer, X/MENU cancel.
+- Navigation uses a pending-URL handoff from browser to main:
+  `browser_take_pending` → load → `browser_commit_document` (updates history
+  based on `nav_mode`) for final pages; loading pages use
+  `browser_load_document` without history changes. Main owns the network fetch
+  and calls `browser_load_document` for the loading page.
+- HTML parsing (`src/html/html_parse.c`) walks Gumbo's DOM with a style state
+  (bold/small/code/underline/color/font size/href) and builds blocks/runs.
+  Text and hrefs are copied via `doc_strdup_len`. Images are placeholders until
+  M4; tables are flattened rows with cell separators until M4.
+- Document colors use `DOC_COLOR_SET | 0xRRGGBB` so explicit black differs from
+  the default. Link ops carry `href`; browser hit-tests `OP_TEXT` ops with href.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body
-  cap. `src/html/html_text.c` is the temporary M2 HTML-to-text converter; M3
-  replaces it with Gumbo plus real block/inline layout.
-- `mbedtls_config` is currently the mbedTLS 3.6.2 default (binary ~3.6 MB);
-  trimming unused modules is an M5 task.
+  cap.
+- mbedTLS/Gumbo currently use their default configurations (binary ~5 MB);
+  trimming unused TLS modules is an M5 task.
 

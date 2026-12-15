@@ -202,33 +202,33 @@ static void load_url_into_browser(struct app *app, struct browser *b, struct can
     err[0] = '\0';
     struct url u;
     if (url_normalize_input(input, &u, err, sizeof(err)) != 0) {
-        browser_load_document(b, error_document(input, err));
+        browser_commit_document(b, error_document(input, err));
         return;
     }
     char absolute[URL_MAX];
     if (url_to_string(&u, absolute, sizeof(absolute)) != 0) {
-        browser_load_document(b, error_document(input, "URL is too long"));
+        browser_commit_document(b, error_document(input, "URL is too long"));
         return;
     }
     if (strcmp(u.scheme, "navinet") == 0) {
         if (strcmp(u.host, "start") == 0 || u.host[0] == '\0') {
-            browser_load_document(b, demo_document());
+            browser_commit_document(b, demo_document());
         } else {
-            browser_load_document(b, error_document(absolute, "Unknown internal page"));
+            browser_commit_document(b, error_document(absolute, "Unknown internal page"));
         }
         return;
     }
     if (!url_is_http(&u)) {
         char message[200];
         snprintf(message, sizeof(message), "Unsupported URL scheme: %s", u.scheme);
-        browser_load_document(b, error_document(absolute, message));
+        browser_commit_document(b, error_document(absolute, message));
         return;
     }
     if (app->net == NULL) {
         app->net = net_init(find_ca_bundle(), app->timeout_ms, app->insecure);
     }
     if (app->net == NULL) {
-        browser_load_document(b, error_document(absolute, "Network is not available"));
+        browser_commit_document(b, error_document(absolute, "Network is not available"));
         return;
     }
 
@@ -243,7 +243,7 @@ static void load_url_into_browser(struct app *app, struct browser *b, struct can
     if (doc == NULL) {
         doc = error_document(absolute, err[0] != '\0' ? err : "Network error");
     }
-    browser_load_document(b, doc);
+    browser_commit_document(b, doc);
 }
 
 static void run_browser(struct app *app)

@@ -1,0 +1,730 @@
+#include "html/html_parse.h"
+
+#include "gumbo.h"
+#include "html/color.h"
+#include "net/url.h"
+#include "platform/log.h"
+
+#include <ctype.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MAX_DEPTH 160
+
+struct style_state {
+    bool bold;
+    bool link;
+    bool small;
+    bool code;
+    bool underline;
+    uint32_t color;
+    int font_size;
+    const char *href;
+};
+
+struct builder {
+    struct document *doc;
+    const char *base_url;
+    enum block_kind pending_kind;
+    struct block *cur;
+    bool in_pre;
+    bool in_cell;
+};
+
+static struct block *ensure_block(struct builder *b)
+{
+    if (b->cur == NULL) {
+        b->cur = doc_add_block(b->doc, b->pending_kind);
+        b->pending_kind = BLOCK_P;
+    }
+    return b->cur;
+}
+
+static void finish_block(struct builder *b)
+{
+    b->cur = NULL;
+    b->pending_kind = BLOCK_P;
+}
+
+static enum text_style current_style(const struct style_state *st)
+{
+    if (st->link) {
+        return STYLE_LINK;
+    }
+    if (st->bold || st->font_size >= 5) {
+        return STYLE_BOLD;
+    }
+    if (st->small || (st->font_size >= 1 && st->font_size <= 3)) {
+        return STYLE_SMALL;
+    }
+    if (st->code) {
+        return STYLE_CODE;
+    }
+    return STYLE_BODY;
+}
+
+static void add_text(struct builder *b, const char *text, size_t len,
+                     const struct style_state *st)
+{
+    if (text == NULL || len == 0) {
+        return;
+    }
+    size_t cap = b->in_pre ? len * 4 + 1 : len + 1;
+    char *buf = malloc(cap);
+    if (buf == NULL) {
+        return;
+    }
+    size_t n = 0;
+    bool only_space = true;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)text[i];
+        if (c == '\r') {
+            continue;
+        }
+        if (c == '\t') {
+            if (b->in_pre) {
+                for (int k = 0; k < 4; k++) {
+                    buf[n++] = ' ';
+                }
+            } else {
+                buf[n++] = ' ';
+            }
+            continue;
+        }
+        if (!b->in_pre && (c == '\n' || c == '\v' || c == '\f')) {
+            c = ' ';
+        }
+        if (c != ' ' && c != '\n' && c != '\t') {
+            only_space = false;
+        }
+        buf[n++] = (char)c;
+    }
+    buf[n] = '\0';
+    if (n == 0 || (!b->in_pre && only_space && b->cur == NULL)) {
+        free(buf);
+        return;
+    }
+
+    struct block *block = ensure_block(b);
+    if (block != NULL) {
+        enum text_style style = current_style(st);
+        const char *copy = doc_strdup_len(b->doc, buf, n);
+        if (copy != NULL) {
+            block_add_styled_run(block, copy, style, st->color, st->underline, st->href);
+        }
+    }
+    free(buf);
+}
+
+static void add_newline(struct builder *b)
+{
+    struct block *block = ensure_block(b);
+    if (block != NULL) {
+        block_add_run(block, "\n", STYLE_BODY);
+    }
+}
+
+static void add_placeholder(struct builder *b, const char *prefix, const char *value,
+                            const char *suffix, const struct style_state *st)
+{
+    size_t plen = strlen(prefix);
+    size_t vlen = value != NULL ? strlen(value) : 0;
+    size_t slen = strlen(suffix);
+    char *buf = malloc(plen + vlen + slen + 1);
+    if (buf == NULL) {
+        return;
+    }
+    memcpy(buf, prefix, plen);
+    if (vlen > 0) {
+        memcpy(buf + plen, value, vlen);
+    }
+    memcpy(buf + plen + vlen, suffix, slen);
+    buf[plen + vlen + slen] = '\0';
+    add_text(b, buf, plen + vlen + slen, st);
+    free(buf);
+}
+
+static bool is_block_tag(GumboTag tag)
+{
+    switch (tag) {
+    case GUMBO_TAG_H1:
+    case GUMBO_TAG_H2:
+    case GUMBO_TAG_H3:
+    case GUMBO_TAG_H4:
+    case GUMBO_TAG_H5:
+    case GUMBO_TAG_H6:
+    case GUMBO_TAG_HGROUP:
+    case GUMBO_TAG_P:
+    case GUMBO_TAG_DIV:
+    case GUMBO_TAG_BLOCKQUOTE:
+    case GUMBO_TAG_ADDRESS:
+    case GUMBO_TAG_ARTICLE:
+    case GUMBO_TAG_SECTION:
+    case GUMBO_TAG_NAV:
+    case GUMBO_TAG_ASIDE:
+    case GUMBO_TAG_HEADER:
+    case GUMBO_TAG_FOOTER:
+    case GUMBO_TAG_MAIN:
+    case GUMBO_TAG_FIGURE:
+    case GUMBO_TAG_FIGCAPTION:
+    case GUMBO_TAG_DETAILS:
+    case GUMBO_TAG_SUMMARY:
+    case GUMBO_TAG_FORM:
+    case GUMBO_TAG_FIELDSET:
+    case GUMBO_TAG_LEGEND:
+    case GUMBO_TAG_DL:
+    case GUMBO_TAG_DT:
+    case GUMBO_TAG_DD:
+    case GUMBO_TAG_MENU:
+    case GUMBO_TAG_DIR:
+    case GUMBO_TAG_CENTER:
+    case GUMBO_TAG_PRE:
+    case GUMBO_TAG_LISTING:
+    case GUMBO_TAG_XMP:
+    case GUMBO_TAG_PLAINTEXT:
+    case GUMBO_TAG_HR:
+    case GUMBO_TAG_UL:
+    case GUMBO_TAG_OL:
+    case GUMBO_TAG_LI:
+    case GUMBO_TAG_TABLE:
+    case GUMBO_TAG_CAPTION:
+    case GUMBO_TAG_THEAD:
+    case GUMBO_TAG_TBODY:
+    case GUMBO_TAG_TFOOT:
+    case GUMBO_TAG_TR:
+    case GUMBO_TAG_TD:
+    case GUMBO_TAG_TH:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void walk_node(struct builder *b, GumboNode *node, const struct style_state *st,
+                      int depth);
+
+static void walk_children(struct builder *b, GumboNode *node, const struct style_state *st,
+                          int depth)
+{
+    if (depth > MAX_DEPTH) {
+        return;
+    }
+    GumboElement *el = &node->v.element;
+    for (unsigned int i = 0; i < el->children.length; i++) {
+        walk_node(b, (GumboNode *)el->children.data[i], st, depth + 1);
+    }
+}
+
+static int parse_font_size(const char *s)
+{
+    if (s == NULL) {
+        return 0;
+    }
+    while (*s == ' ' || *s == '\t') {
+        s++;
+    }
+    int value;
+    if (*s == '+' || *s == '-') {
+        value = 3 + atoi(s);
+    } else {
+        value = atoi(s);
+    }
+    if (value < 1) {
+        return 0;
+    }
+    if (value > 7) {
+        value = 7;
+    }
+    return value;
+}
+
+static void resolve_link(struct builder *b, GumboElement *el,
+                         const struct style_state *st, struct style_state *s2)
+{
+    GumboAttribute *href = gumbo_get_attribute(&el->attributes, "href");
+    if (href == NULL) {
+        return;
+    }
+    s2->link = true;
+    s2->href = NULL;
+    if (href->value == NULL || href->value[0] == '\0') {
+        return;
+    }
+    struct url u;
+    char err[128];
+    if (url_resolve(b->base_url, href->value, &u, err, sizeof(err)) != 0) {
+        return;
+    }
+    if (strcmp(u.scheme, "http") != 0 && strcmp(u.scheme, "https") != 0 &&
+        strcmp(u.scheme, "navinet") != 0) {
+        return;
+    }
+    char abs[URL_MAX];
+    if (url_to_string(&u, abs, sizeof(abs)) != 0) {
+        return;
+    }
+    const char *copy = doc_strdup_len(b->doc, abs, strlen(abs));
+    if (copy != NULL) {
+        s2->href = copy;
+    }
+    (void)st;
+}
+
+static void walk_element(struct builder *b, GumboNode *node, const struct style_state *st,
+                         int depth)
+{
+    if (depth > MAX_DEPTH) {
+        return;
+    }
+    GumboElement *el = &node->v.element;
+    if (el->tag_namespace != GUMBO_NAMESPACE_HTML) {
+        return;
+    }
+    GumboTag tag = el->tag;
+
+    switch (tag) {
+    case GUMBO_TAG_HEAD:
+    case GUMBO_TAG_TITLE:
+    case GUMBO_TAG_BASE:
+    case GUMBO_TAG_META:
+    case GUMBO_TAG_LINK:
+    case GUMBO_TAG_STYLE:
+    case GUMBO_TAG_SCRIPT:
+    case GUMBO_TAG_NOSCRIPT:
+    case GUMBO_TAG_TEMPLATE:
+    case GUMBO_TAG_NOFRAMES:
+    case GUMBO_TAG_IFRAME:
+    case GUMBO_TAG_FRAME:
+    case GUMBO_TAG_FRAMESET:
+    case GUMBO_TAG_EMBED:
+    case GUMBO_TAG_OBJECT:
+    case GUMBO_TAG_PARAM:
+    case GUMBO_TAG_VIDEO:
+    case GUMBO_TAG_AUDIO:
+    case GUMBO_TAG_SOURCE:
+    case GUMBO_TAG_TRACK:
+    case GUMBO_TAG_CANVAS:
+    case GUMBO_TAG_SVG:
+    case GUMBO_TAG_MATH:
+    case GUMBO_TAG_MAP:
+    case GUMBO_TAG_AREA:
+    case GUMBO_TAG_APPLET:
+        return;
+    default:
+        break;
+    }
+
+    if (tag == GUMBO_TAG_TABLE || tag == GUMBO_TAG_THEAD ||
+        tag == GUMBO_TAG_TBODY || tag == GUMBO_TAG_TFOOT) {
+        finish_block(b);
+        bool old_cell = b->in_cell;
+        b->in_cell = false;
+        walk_children(b, node, st, depth);
+        b->in_cell = old_cell;
+        finish_block(b);
+        return;
+    }
+
+    if (is_block_tag(tag) && !b->in_cell) {
+        switch (tag) {
+        case GUMBO_TAG_H1:
+        case GUMBO_TAG_H2:
+        case GUMBO_TAG_H3:
+        case GUMBO_TAG_H4:
+        case GUMBO_TAG_H5:
+        case GUMBO_TAG_H6: {
+            finish_block(b);
+            if (tag == GUMBO_TAG_H1) {
+                b->pending_kind = BLOCK_H1;
+            } else if (tag == GUMBO_TAG_H2) {
+                b->pending_kind = BLOCK_H2;
+            } else {
+                b->pending_kind = BLOCK_H3;
+            }
+            walk_children(b, node, st, depth);
+            finish_block(b);
+            return;
+        }
+        case GUMBO_TAG_CENTER:
+            finish_block(b);
+            b->pending_kind = BLOCK_CENTER;
+            walk_children(b, node, st, depth);
+            finish_block(b);
+            return;
+        case GUMBO_TAG_PRE:
+        case GUMBO_TAG_LISTING:
+        case GUMBO_TAG_XMP:
+        case GUMBO_TAG_PLAINTEXT: {
+            finish_block(b);
+            b->pending_kind = BLOCK_PRE;
+            bool old_pre = b->in_pre;
+            b->in_pre = true;
+            walk_children(b, node, st, depth);
+            b->in_pre = old_pre;
+            finish_block(b);
+            return;
+        }
+        case GUMBO_TAG_HR:
+            finish_block(b);
+            doc_add_block(b->doc, BLOCK_HR);
+            return;
+        case GUMBO_TAG_UL:
+        case GUMBO_TAG_OL:
+        case GUMBO_TAG_MENU:
+        case GUMBO_TAG_DIR:
+            finish_block(b);
+            walk_children(b, node, st, depth);
+            finish_block(b);
+            return;
+        case GUMBO_TAG_LI:
+            finish_block(b);
+            b->pending_kind = BLOCK_LIST;
+            walk_children(b, node, st, depth);
+            finish_block(b);
+            return;
+        case GUMBO_TAG_CAPTION:
+            finish_block(b);
+            b->pending_kind = BLOCK_H3;
+            walk_children(b, node, st, depth);
+            finish_block(b);
+            return;
+        case GUMBO_TAG_TR:
+            finish_block(b);
+            walk_children(b, node, st, depth);
+            finish_block(b);
+            return;
+        case GUMBO_TAG_TD:
+        case GUMBO_TAG_TH: {
+            if (b->cur == NULL) {
+                b->pending_kind = BLOCK_P;
+                ensure_block(b);
+            } else if (b->cur->nruns > 0) {
+                block_add_styled_run(b->cur, "  ", STYLE_BODY, 0, false, NULL);
+            }
+            struct style_state s2 = *st;
+            if (tag == GUMBO_TAG_TH) {
+                s2.bold = true;
+            }
+            bool old_cell = b->in_cell;
+            b->in_cell = true;
+            walk_children(b, node, &s2, depth);
+            b->in_cell = old_cell;
+            return;
+        }
+        case GUMBO_TAG_P:
+        case GUMBO_TAG_DIV:
+        case GUMBO_TAG_BLOCKQUOTE:
+        case GUMBO_TAG_ADDRESS:
+        case GUMBO_TAG_ARTICLE:
+        case GUMBO_TAG_SECTION:
+        case GUMBO_TAG_NAV:
+        case GUMBO_TAG_ASIDE:
+        case GUMBO_TAG_HEADER:
+        case GUMBO_TAG_FOOTER:
+        case GUMBO_TAG_MAIN:
+        case GUMBO_TAG_FIGURE:
+        case GUMBO_TAG_FIGCAPTION:
+        case GUMBO_TAG_DETAILS:
+        case GUMBO_TAG_SUMMARY:
+        case GUMBO_TAG_FORM:
+        case GUMBO_TAG_FIELDSET:
+        case GUMBO_TAG_LEGEND:
+        case GUMBO_TAG_DL:
+        case GUMBO_TAG_DT:
+        case GUMBO_TAG_DD:
+        case GUMBO_TAG_HGROUP:
+        default:
+            finish_block(b);
+            b->pending_kind = BLOCK_P;
+            walk_children(b, node, st, depth);
+            finish_block(b);
+            return;
+        }
+    }
+
+    if (tag == GUMBO_TAG_BR) {
+        add_newline(b);
+        return;
+    }
+    if (tag == GUMBO_TAG_WBR) {
+        return;
+    }
+    if (tag == GUMBO_TAG_IMG) {
+        GumboAttribute *alt = gumbo_get_attribute(&el->attributes, "alt");
+        if (alt != NULL && alt->value != NULL && alt->value[0] != '\0') {
+            add_placeholder(b, "[", alt->value, "]", st);
+        } else {
+            add_placeholder(b, "[", "image", "]", st);
+        }
+        return;
+    }
+    if (tag == GUMBO_TAG_INPUT) {
+        add_placeholder(b, "[", "input", "]", st);
+        return;
+    }
+    if (tag == GUMBO_TAG_TEXTAREA) {
+        add_placeholder(b, "[", "textarea", "]", st);
+        return;
+    }
+
+    struct style_state s2 = *st;
+    switch (tag) {
+    case GUMBO_TAG_A:
+        resolve_link(b, el, st, &s2);
+        break;
+    case GUMBO_TAG_B:
+    case GUMBO_TAG_STRONG:
+    case GUMBO_TAG_H1:
+    case GUMBO_TAG_H2:
+    case GUMBO_TAG_H3:
+    case GUMBO_TAG_H4:
+    case GUMBO_TAG_H5:
+    case GUMBO_TAG_H6:
+        s2.bold = true;
+        break;
+    case GUMBO_TAG_SMALL:
+    case GUMBO_TAG_SUB:
+    case GUMBO_TAG_SUP:
+        s2.small = true;
+        break;
+    case GUMBO_TAG_CODE:
+    case GUMBO_TAG_TT:
+    case GUMBO_TAG_KBD:
+    case GUMBO_TAG_SAMP:
+    case GUMBO_TAG_VAR:
+        s2.code = true;
+        break;
+    case GUMBO_TAG_U:
+    case GUMBO_TAG_INS:
+        s2.underline = true;
+        break;
+    case GUMBO_TAG_BIG:
+        if (s2.font_size < 5) {
+            s2.font_size = 5;
+        }
+        break;
+    case GUMBO_TAG_FONT: {
+        GumboAttribute *color = gumbo_get_attribute(&el->attributes, "color");
+        uint32_t rgb = 0;
+        if (color != NULL && color->value != NULL &&
+            html_parse_color(color->value, &rgb)) {
+            s2.color = DOC_COLOR_SET | rgb;
+        }
+        GumboAttribute *size = gumbo_get_attribute(&el->attributes, "size");
+        if (size != NULL && size->value != NULL) {
+            int fs = parse_font_size(size->value);
+            if (fs > 0) {
+                s2.font_size = fs;
+            }
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    walk_children(b, node, &s2, depth);
+}
+
+static void walk_node(struct builder *b, GumboNode *node, const struct style_state *st,
+                      int depth)
+{
+    if (node == NULL || depth > MAX_DEPTH) {
+        return;
+    }
+    switch (node->type) {
+    case GUMBO_NODE_TEXT:
+    case GUMBO_NODE_CDATA:
+    case GUMBO_NODE_WHITESPACE:
+        if (node->v.text.text != NULL) {
+            add_text(b, node->v.text.text, strlen(node->v.text.text), st);
+        }
+        break;
+    case GUMBO_NODE_ELEMENT:
+        walk_element(b, node, st, depth);
+        break;
+    case GUMBO_NODE_DOCUMENT: {
+        GumboDocument *d = &node->v.document;
+        for (unsigned int i = 0; i < d->children.length; i++) {
+            walk_node(b, (GumboNode *)d->children.data[i], st, depth + 1);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static GumboNode *find_element(GumboNode *node, GumboTag tag, int depth)
+{
+    if (node == NULL || depth > MAX_DEPTH) {
+        return NULL;
+    }
+    if (node->type == GUMBO_NODE_ELEMENT) {
+        if (node->v.element.tag == tag &&
+            node->v.element.tag_namespace == GUMBO_NAMESPACE_HTML) {
+            return node;
+        }
+        GumboElement *el = &node->v.element;
+        for (unsigned int i = 0; i < el->children.length; i++) {
+            GumboNode *found = find_element((GumboNode *)el->children.data[i], tag, depth + 1);
+            if (found != NULL) {
+                return found;
+            }
+        }
+    } else if (node->type == GUMBO_NODE_DOCUMENT) {
+        GumboDocument *d = &node->v.document;
+        for (unsigned int i = 0; i < d->children.length; i++) {
+            GumboNode *found = find_element((GumboNode *)d->children.data[i], tag, depth + 1);
+            if (found != NULL) {
+                return found;
+            }
+        }
+    }
+    return NULL;
+}
+
+static void collect_title(GumboNode *node, char *buf, size_t cap, size_t *used, int depth)
+{
+    if (node == NULL || depth > MAX_DEPTH) {
+        return;
+    }
+    if (node->type == GUMBO_NODE_TEXT || node->type == GUMBO_NODE_WHITESPACE ||
+        node->type == GUMBO_NODE_CDATA) {
+        const char *t = node->v.text.text;
+        if (t == NULL) {
+            return;
+        }
+        for (; *t != '\0' && *used + 1 < cap; t++) {
+            char c = *t;
+            if (c == '\n' || c == '\r' || c == '\t') {
+                c = ' ';
+            }
+            buf[(*used)++] = c;
+        }
+        buf[*used] = '\0';
+        return;
+    }
+    if (node->type == GUMBO_NODE_ELEMENT) {
+        GumboElement *el = &node->v.element;
+        if (el->tag == GUMBO_TAG_SCRIPT || el->tag == GUMBO_TAG_STYLE) {
+            return;
+        }
+        for (unsigned int i = 0; i < el->children.length; i++) {
+            collect_title((GumboNode *)el->children.data[i], buf, cap, used, depth + 1);
+        }
+    }
+}
+
+struct document *html_parse_document(const char *html, size_t len, const char *url,
+                                     const char *fallback_title)
+{
+    struct document *doc = doc_create("", url != NULL ? url : "");
+    if (doc == NULL) {
+        return NULL;
+    }
+    if (url != NULL) {
+        const char *u = doc_strdup_len(doc, url, strlen(url));
+        if (u != NULL) {
+            doc->url = u;
+        }
+    }
+    if (fallback_title != NULL && fallback_title[0] != '\0') {
+        const char *t = doc_strdup_len(doc, fallback_title, strlen(fallback_title));
+        if (t != NULL) {
+            doc->title = t;
+        }
+    }
+
+    GumboOutput *output =
+        gumbo_parse_with_options(&kGumboDefaultOptions, html != NULL ? html : "", len);
+    if (output == NULL) {
+        log_error("Gumbo failed to parse document");
+        const char *empty = doc_strdup_len(doc, "(empty page)", 12);
+        if (empty != NULL) {
+            doc_add_text(doc, BLOCK_P, STYLE_MUTED, empty);
+        }
+        return doc;
+    }
+
+    GumboNode *title_node = find_element(output->root, GUMBO_TAG_TITLE, 0);
+    if (title_node != NULL) {
+        char title_buf[256];
+        size_t title_len = 0;
+        title_buf[0] = '\0';
+        collect_title(title_node, title_buf, sizeof(title_buf), &title_len, 0);
+        while (title_len > 0 &&
+               (title_buf[title_len - 1] == ' ' || title_buf[title_len - 1] == '\t')) {
+            title_buf[--title_len] = '\0';
+        }
+        size_t start = 0;
+        while (title_buf[start] == ' ') {
+            start++;
+        }
+        if (title_buf[start] != '\0') {
+            const char *t = doc_strdup_len(doc, title_buf + start, title_len - start);
+            if (t != NULL) {
+                doc->title = t;
+            }
+        }
+    }
+
+    GumboNode *body_node = find_element(output->root, GUMBO_TAG_BODY, 0);
+    if (body_node != NULL) {
+        GumboElement *body = &body_node->v.element;
+        uint32_t rgb = 0;
+        GumboAttribute *a;
+        if ((a = gumbo_get_attribute(&body->attributes, "bgcolor")) != NULL &&
+            html_parse_color(a->value, &rgb)) {
+            doc->bg_color = DOC_COLOR_SET | rgb;
+        }
+        if ((a = gumbo_get_attribute(&body->attributes, "text")) != NULL &&
+            html_parse_color(a->value, &rgb)) {
+            doc->text_color = DOC_COLOR_SET | rgb;
+        }
+        if ((a = gumbo_get_attribute(&body->attributes, "link")) != NULL &&
+            html_parse_color(a->value, &rgb)) {
+            doc->link_color = DOC_COLOR_SET | rgb;
+        }
+    }
+
+    char base_buf[URL_MAX];
+    snprintf(base_buf, sizeof(base_buf), "%s", doc->url != NULL ? doc->url : "");
+    GumboNode *base_node = find_element(output->root, GUMBO_TAG_BASE, 0);
+    if (base_node != NULL) {
+        GumboAttribute *href = gumbo_get_attribute(&base_node->v.element.attributes, "href");
+        if (href != NULL && href->value != NULL && href->value[0] != '\0') {
+            struct url base_url;
+            char err[128];
+            if (url_resolve(base_buf, href->value, &base_url, err, sizeof(err)) == 0 &&
+                url_is_http(&base_url)) {
+                char abs[URL_MAX];
+                if (url_to_string(&base_url, abs, sizeof(abs)) == 0) {
+                    snprintf(base_buf, sizeof(base_buf), "%s", abs);
+                }
+            }
+        }
+    }
+
+    struct builder builder;
+    memset(&builder, 0, sizeof(builder));
+    builder.doc = doc;
+    builder.base_url = base_buf;
+    builder.pending_kind = BLOCK_P;
+
+    struct style_state initial;
+    memset(&initial, 0, sizeof(initial));
+    walk_node(&builder, output->root, &initial, 0);
+    finish_block(&builder);
+
+    if (doc->nblocks == 0) {
+        const char *empty = doc_strdup_len(doc, "(empty page)", 12);
+        if (empty != NULL) {
+            doc_add_text(doc, BLOCK_P, STYLE_MUTED, empty);
+        }
+    }
+
+    gumbo_destroy_output(&kGumboDefaultOptions, output);
+    return doc;
+}

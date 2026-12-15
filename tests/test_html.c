@@ -1,5 +1,5 @@
 #include "doc/document.h"
-#include "html/html_text.h"
+#include "html/html_parse.h"
 #include "layout/layout.h"
 
 #include <assert.h>
@@ -28,8 +28,8 @@ static int count_kind(const struct document *doc, enum block_kind kind)
     return n;
 }
 
-static int find_run_style(const struct document *doc, const char *needle,
-                          enum text_style *style_out)
+static const struct text_run *find_run(const struct document *doc, const char *needle,
+                                       enum text_style *style_out)
 {
     for (int i = 0; i < doc->nblocks; i++) {
         const struct block *b = &doc->blocks[i];
@@ -38,11 +38,11 @@ static int find_run_style(const struct document *doc, const char *needle,
                 if (style_out != NULL) {
                     *style_out = b->runs[r].style;
                 }
-                return 1;
+                return &b->runs[r];
             }
         }
     }
-    return 0;
+    return NULL;
 }
 
 static char *collect_text(const struct document *doc)
@@ -75,20 +75,22 @@ int main(void)
     const char *html =
         "<!doctype html><html><head><title>Test &amp; Page</title>"
         "<style>body { color: red; }</style>"
-        "<script>alert(\"nope\");</script></head><body>"
+        "<script>alert(\"nope\");</script></head>"
+        "<body bgcolor=\"#000000\" text=\"white\" link=\"red\">"
         "<h1>Heading One</h1>"
         "<p>Hello <b>bold</b> and <a href=\"x\">a link</a> &amp; caf&eacute;. "
         "Line two<br>after break.</p>"
         "<ul><li>first item<li>second item</ul>"
         "<pre>  pre line 1\npre line 2</pre>"
         "<hr>"
-        "<p><img alt=\"A picture\"> <small>tiny</small> &#169; 2026 &#x2603; &unknown;</p>"
+        "<p><img alt=\"A picture\"> <small>tiny</small> &#169; 2026 &#x2603; &unknown; "
+        "<font color=\"#00ff00\">green</font></p>"
         "<table><tr><th>H1</th><th>H2</th></tr><tr><td>a</td><td>b</td></tr></table>"
         "</body></html>";
 
-    struct document *doc = html_to_document(html, strlen(html),
-                                            "https://example.com/page",
-                                            "Example Domain");
+    struct document *doc = html_parse_document(html, strlen(html),
+                                               "https://example.com/page",
+                                               "Example Domain");
     assert(doc != NULL);
     assert(strcmp(doc->title, "Test & Page") == 0);
     assert(strcmp(doc->url, "https://example.com/page") == 0);
@@ -102,10 +104,20 @@ int main(void)
     const char *pre = find_block_text(doc, BLOCK_PRE);
     assert(pre != NULL && strstr(pre, "  pre line 1\npre line 2") != NULL);
 
+    assert(doc->bg_color == (DOC_COLOR_SET | 0x000000u));
+    assert(doc->text_color == (DOC_COLOR_SET | 0xffffffu));
+    assert(doc->link_color == (DOC_COLOR_SET | 0xff0000u));
+
     enum text_style style = STYLE_BODY;
-    assert(find_run_style(doc, "bold", &style) && style == STYLE_BOLD);
-    assert(find_run_style(doc, "a link", &style) && style == STYLE_LINK);
-    assert(find_run_style(doc, "tiny", &style) && style == STYLE_SMALL);
+    const struct text_run *run = find_run(doc, "bold", &style);
+    assert(run != NULL && style == STYLE_BOLD);
+    run = find_run(doc, "a link", &style);
+    assert(run != NULL && style == STYLE_LINK);
+    assert(run->href != NULL && strcmp(run->href, "https://example.com/x") == 0);
+    run = find_run(doc, "tiny", &style);
+    assert(run != NULL && style == STYLE_SMALL);
+    run = find_run(doc, "green", &style);
+    assert(run != NULL && run->color == (DOC_COLOR_SET | 0x00ff00u));
 
     char *all = collect_text(doc);
     assert(strstr(all, "color: red") == NULL);
@@ -113,7 +125,8 @@ int main(void)
     assert(strstr(all, "caf\xc3\xa9") != NULL);
     assert(strstr(all, "[A picture]") != NULL);
     assert(strstr(all, "\xc2\xa9") != NULL);
-    assert(strstr(all, "2026 ?") != NULL);
+    assert(strstr(all, "2026 \xe2\x98\x83") != NULL);
+    assert(strstr(all, "green") != NULL);
     assert(strstr(all, "&unknown;") != NULL);
     assert(strstr(all, "first item") != NULL);
     assert(strstr(all, "second item") != NULL);
@@ -131,7 +144,7 @@ int main(void)
 
     /* Malformed markup must not crash. */
     const char *bad = "<p>unclosed <b>bold <i>ital <div><td>x";
-    doc = html_to_document(bad, strlen(bad), "https://example.com/", "bad");
+    doc = html_parse_document(bad, strlen(bad), "https://example.com/", "bad");
     assert(doc != NULL);
     layout_init(&l);
     layout_document(doc, 0, 0, 200, &l);

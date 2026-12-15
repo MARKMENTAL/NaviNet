@@ -23,10 +23,68 @@ static void set_status(struct browser *b, double now, const char *fmt, ...)
     b->status_until = now + 1.8;
 }
 
-static void set_pending(struct browser *b, const char *url)
+static void request_navigation(struct browser *b, const char *url,
+                               enum browser_nav_mode mode)
 {
     snprintf(b->pending_url, sizeof(b->pending_url), "%s", url != NULL ? url : "");
     b->has_pending = b->pending_url[0] != '\0';
+    b->nav_mode = mode;
+}
+
+static void history_replace(struct browser *b, int index, const char *url)
+{
+    if (index < 0 || index >= b->history_count || url == NULL) {
+        return;
+    }
+    char *copy = strdup(url);
+    if (copy == NULL) {
+        return;
+    }
+    free(b->history[index]);
+    b->history[index] = copy;
+}
+
+static void history_push(struct browser *b, const char *url)
+{
+    if (url == NULL || url[0] == '\0') {
+        return;
+    }
+    if (b->history_count >= BROWSER_HISTORY_MAX) {
+        free(b->history[0]);
+        memmove(&b->history[0], &b->history[1],
+                sizeof(b->history[0]) * (BROWSER_HISTORY_MAX - 1));
+        b->history_count--;
+        if (b->history_index > 0) {
+            b->history_index--;
+        }
+    }
+    char *copy = strdup(url);
+    if (copy == NULL) {
+        return;
+    }
+    b->history[b->history_count++] = copy;
+    b->history_index = b->history_count - 1;
+}
+
+static void history_truncate_after(struct browser *b, int index)
+{
+    for (int i = index + 1; i < b->history_count; i++) {
+        free(b->history[i]);
+        b->history[i] = NULL;
+    }
+    if (b->history_count > index + 1) {
+        b->history_count = index + 1;
+    }
+}
+
+static void history_clear(struct browser *b)
+{
+    for (int i = 0; i < b->history_count; i++) {
+        free(b->history[i]);
+        b->history[i] = NULL;
+    }
+    b->history_count = 0;
+    b->history_index = -1;
 }
 
 static void clamp_scroll(struct browser *b)
@@ -73,6 +131,33 @@ static void clear_held(struct browser *b)
     b->held_r1 = false;
 }
 
+static void browser_update_hover(struct browser *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    b->hover_href = NULL;
+    b->hover_op = -1;
+    if (b->editing || b->layout.nops <= 0) {
+        return;
+    }
+    int px = b->viewport_x + b->pointer_x;
+    int py = b->pointer_y + b->scroll_y;
+    for (int i = 0; i < b->layout.nops; i++) {
+        const struct draw_op *op = &b->layout.ops[i];
+        if (op->type != OP_TEXT || op->href == NULL || op->font == NULL) {
+            continue;
+        }
+        int top = op->y - op->font->ascent;
+        int bottom = op->y + op->font->descent;
+        if (px >= op->x && px < op->x + op->w && py >= top && py < bottom) {
+            b->hover_href = op->href;
+            b->hover_op = i;
+            return;
+        }
+    }
+}
+
 static void browser_relayout(struct browser *b)
 {
     layout_free(&b->layout);
@@ -108,6 +193,10 @@ void browser_init(struct browser *b, struct document *doc, int screen_w, int scr
     b->pointer_y = b->viewport_h / 2;
     clamp_pointer(b);
     browser_relayout(b);
+    if (doc != NULL && doc->url != NULL && doc->url[0] != '\0') {
+        history_push(b, doc->url);
+    }
+    browser_update_hover(b);
     b->dirty = true;
 }
 
@@ -116,6 +205,7 @@ void browser_free(struct browser *b)
     if (b == NULL) {
         return;
     }
+    history_clear(b);
     layout_free(&b->layout);
     doc_free(b->doc);
     b->doc = NULL;
@@ -128,6 +218,7 @@ void browser_set_scroll(struct browser *b, int y)
     }
     b->scroll_y = y;
     clamp_scroll(b);
+    browser_update_hover(b);
     b->dirty = true;
 }
 
@@ -136,6 +227,8 @@ void browser_load_document(struct browser *b, struct document *doc)
     if (b == NULL || doc == NULL) {
         return;
     }
+    b->hover_href = NULL;
+    b->hover_op = -1;
     layout_free(&b->layout);
     doc_free(b->doc);
     b->doc = doc;
@@ -147,7 +240,52 @@ void browser_load_document(struct browser *b, struct document *doc)
     clear_held(b);
     b->scroll_y = 0;
     browser_relayout(b);
+    browser_update_hover(b);
     b->dirty = true;
+}
+
+void browser_commit_document(struct browser *b, struct document *doc)
+{
+    if (b == NULL || doc == NULL) {
+        return;
+    }
+    const char *url = doc->url != NULL ? doc->url : "";
+    if (url[0] != '\0') {
+        switch (b->nav_mode) {
+        case NAV_BACK:
+            if (b->history_index > 0) {
+                b->history_index--;
+            }
+            history_replace(b, b->history_index, url);
+            break;
+        case NAV_FORWARD:
+            if (b->history_index + 1 < b->history_count) {
+                b->history_index++;
+            }
+            history_replace(b, b->history_index, url);
+            break;
+        case NAV_RELOAD:
+            if (b->history_count == 0) {
+                history_push(b, url);
+            } else {
+                history_replace(b, b->history_index, url);
+            }
+            break;
+        case NAV_NORMAL:
+        default:
+            if (b->history_count == 0 || b->history_index < 0 ||
+                b->history_index >= b->history_count ||
+                strcmp(b->history[b->history_index], url) != 0) {
+                if (b->history_count > 0 && b->history_index + 1 < b->history_count) {
+                    history_truncate_after(b, b->history_index);
+                }
+                history_push(b, url);
+            }
+            break;
+        }
+    }
+    b->nav_mode = NAV_NORMAL;
+    browser_load_document(b, doc);
 }
 
 bool browser_take_pending(struct browser *b, char *out, size_t outlen)
@@ -172,6 +310,8 @@ static void open_editor(struct browser *b)
     b->osk_shift = false;
     b->status[0] = '\0';
     b->status_until = 0.0;
+    b->hover_href = NULL;
+    b->hover_op = -1;
     clear_held(b);
     b->dirty = true;
 }
@@ -290,7 +430,7 @@ static void handle_editing_key(struct browser *b, const struct key_event *ev, do
         break;
     case NK_START:
         if (b->edit_url[0] != '\0') {
-            set_pending(b, b->edit_url);
+            request_navigation(b, b->edit_url, NAV_NORMAL);
             b->editing = false;
             b->status[0] = '\0';
             b->status_until = 0.0;
@@ -413,15 +553,34 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         }
         break;
     case NK_MENU:
-        set_pending(b, "navinet://start");
+        request_navigation(b, "navinet://start", NAV_NORMAL);
         set_status(b, now, "Home");
         break;
     case NK_A:
-        set_status(b, now, "Click at %d,%d (link hit-testing in M3)",
-                   b->pointer_x, b->pointer_y);
+        browser_update_hover(b);
+        if (b->hover_href != NULL) {
+            request_navigation(b, b->hover_href, NAV_NORMAL);
+            set_status(b, now, "Opening link...");
+        } else {
+            set_status(b, now, "No link under pointer");
+        }
         break;
     case NK_B:
-        set_status(b, now, "Back: history in M3");
+        if (b->select_held) {
+            if (b->history_index + 1 >= b->history_count) {
+                set_status(b, now, "No next page");
+                break;
+            }
+            request_navigation(b, b->history[b->history_index + 1], NAV_FORWARD);
+            set_status(b, now, "Forward");
+        } else {
+            if (b->history_index <= 0) {
+                set_status(b, now, "No previous page");
+                break;
+            }
+            request_navigation(b, b->history[b->history_index - 1], NAV_BACK);
+            set_status(b, now, "Back");
+        }
         break;
     case NK_X:
     case NK_Y:
@@ -429,7 +588,7 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         break;
     case NK_START:
         if (b->doc != NULL && b->doc->url != NULL && b->doc->url[0] != '\0') {
-            set_pending(b, b->doc->url);
+            request_navigation(b, b->doc->url, NAV_RELOAD);
             set_status(b, now, "Reloading...");
         }
         break;
@@ -463,6 +622,7 @@ void browser_tick(struct browser *b, double now)
     int old_px = b->pointer_x;
     int old_py = b->pointer_y;
     int old_scroll = b->scroll_y;
+    const char *old_hover = b->hover_href;
     bool had_status = b->status_until > 0.0;
 
     int dx = 0;
@@ -532,6 +692,7 @@ void browser_tick(struct browser *b, double now)
     }
 
     clamp_scroll(b);
+    browser_update_hover(b);
 
     if (b->status_until > 0.0 && now >= b->status_until) {
         b->status[0] = '\0';
@@ -539,7 +700,7 @@ void browser_tick(struct browser *b, double now)
     }
 
     if (b->pointer_x != old_px || b->pointer_y != old_py ||
-        b->scroll_y != old_scroll ||
+        b->scroll_y != old_scroll || b->hover_href != old_hover ||
         (had_status && b->status_until == 0.0)) {
         b->dirty = true;
     }
@@ -556,8 +717,13 @@ static void draw_top_bar(struct browser *b, struct canvas *c)
                    THEME_CHROME_BG);
     int baseline = 6 + (&font_small_bold)->ascent;
     font_draw_text(c, &font_small_bold, 34, baseline, "NaviNet", -1, THEME_CHROME_TEXT);
-    font_draw_text(c, &font_small, 98, baseline, "<", 1, THEME_CHROME_DIM);
-    font_draw_text(c, &font_small, 112, baseline, ">", 1, THEME_CHROME_DIM);
+    uint32_t back_color = (b->history_index > 0) ? THEME_CHROME_ACCENT : THEME_CHROME_DIM;
+    uint32_t forward_color =
+        (b->history_index >= 0 && b->history_index + 1 < b->history_count)
+            ? THEME_CHROME_ACCENT
+            : THEME_CHROME_DIM;
+    font_draw_text(c, &font_small, 98, baseline, "<", 1, back_color);
+    font_draw_text(c, &font_small, 112, baseline, ">", 1, forward_color);
 
     int fx = 126;
     int fy = 4;
@@ -602,7 +768,10 @@ static void draw_content(struct browser *b, struct canvas *c)
     int vh = b->viewport_h;
 
     canvas_set_clip(c, vx, vy, vw, vh);
-    canvas_fill_rect(c, vx, vy, vw, vh, THEME_PAGE_BG);
+    uint32_t page_bg = (b->doc != NULL && (b->doc->bg_color & DOC_COLOR_SET))
+                           ? DOC_COLOR_RGB(b->doc->bg_color)
+                           : THEME_PAGE_BG;
+    canvas_fill_rect(c, vx, vy, vw, vh, page_bg);
 
     for (int i = 0; i < b->layout.nops; i++) {
         const struct draw_op *op = &b->layout.ops[i];
@@ -626,6 +795,17 @@ static void draw_content(struct browser *b, struct canvas *c)
                 continue;
             }
             canvas_fill_rect(c, op->x, y, op->w, 1, op->color);
+        }
+    }
+
+    if (b->hover_op >= 0 && b->hover_op < b->layout.nops) {
+        const struct draw_op *op = &b->layout.ops[b->hover_op];
+        if (op->type == OP_TEXT && op->href != NULL && op->font != NULL) {
+            int top = vy + op->y - b->scroll_y - op->font->ascent - 1;
+            int h = op->font->line_height + 2;
+            if (top + h >= vy && top <= vy + vh) {
+                canvas_rect(c, op->x - 1, top, op->w + 2, h, THEME_ACCENT);
+            }
         }
     }
 
@@ -689,8 +869,11 @@ static void draw_status_bar(struct browser *b, struct canvas *c)
     } else if (b->editing) {
         left = "A type  B del  Y space  START go  SELECT shift  L2/R2 sym  X cancel";
         color = THEME_CHROME_DIM;
+    } else if (b->hover_href != NULL) {
+        left = b->hover_href;
+        color = THEME_CHROME_ACCENT;
     } else {
-        left = "D-pad move  A click  L/R scroll  Y address  MENU home  SELECT+MENU quit";
+        left = "D-pad move  A open  L/R scroll  Y address  MENU home  SELECT+MENU quit";
         color = THEME_CHROME_DIM;
     }
     canvas_set_clip(c, 6, y0 + 1, right_x - 12, STATUS_H - 1);

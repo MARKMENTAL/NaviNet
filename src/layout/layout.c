@@ -35,6 +35,7 @@ struct line_seg {
     const struct font *font;
     uint32_t color;
     bool underline;
+    const char *href;
     int width;
 };
 
@@ -69,7 +70,7 @@ static struct draw_op *layout_op(struct layout *out)
 }
 
 static void layout_text(struct layout *out, const struct font *font, int x, int baseline,
-                        const char *text, int len, uint32_t color)
+                        const char *text, int len, uint32_t color, const char *href)
 {
     struct draw_op *op = layout_op(out);
     if (op == NULL) {
@@ -84,6 +85,7 @@ static void layout_text(struct layout *out, const struct font *font, int x, int 
     op->font = font;
     op->text = text;
     op->len = len;
+    op->href = href;
 }
 
 static void layout_rect(struct layout *out, int x, int y, int w, int h, uint32_t color)
@@ -140,7 +142,7 @@ static void line_recompute(struct line *ln, const struct font *base)
 }
 
 static void line_add(struct line *ln, const struct font *font, const char *text, int len,
-                     uint32_t color, bool underline)
+                     uint32_t color, bool underline, const char *href)
 {
     if (ln->nsegs >= MAX_LINE_SEGS || len <= 0) {
         return;
@@ -151,6 +153,7 @@ static void line_add(struct line *ln, const struct font *font, const char *text,
     s->font = font;
     s->color = color;
     s->underline = underline;
+    s->href = href;
     s->width = font_text_width(font, text, len);
     ln->width += s->width;
     if (font->ascent > ln->ascent) {
@@ -200,7 +203,7 @@ static void flush_line(struct layout *out, struct line *ln, const struct font *b
     int cx = x + offset;
     for (int i = 0; i < ln->nsegs; i++) {
         const struct line_seg *s = &ln->segs[i];
-        layout_text(out, s->font, cx, baseline, s->text, s->len, s->color);
+        layout_text(out, s->font, cx, baseline, s->text, s->len, s->color, s->href);
         if (s->underline) {
             layout_hline(out, cx, baseline + 2, s->width, s->color);
         }
@@ -287,21 +290,27 @@ static const struct font *run_font(const struct block_style *bs, enum block_kind
     }
 }
 
-static uint32_t run_color(const struct block_style *bs, enum text_style style)
+static uint32_t run_color(const struct document *doc, const struct block_style *bs,
+                          const struct text_run *run)
 {
-    if (style == STYLE_LINK) {
-        return THEME_LINK;
+    if (run->color & DOC_COLOR_SET) {
+        return DOC_COLOR_RGB(run->color);
     }
-    if (style == STYLE_MUTED) {
+    if (run->style == STYLE_LINK) {
+        return (doc->link_color & DOC_COLOR_SET) ? DOC_COLOR_RGB(doc->link_color) : THEME_LINK;
+    }
+    if (run->style == STYLE_MUTED) {
         return THEME_MUTED;
+    }
+    if (doc->text_color & DOC_COLOR_SET) {
+        return DOC_COLOR_RGB(doc->text_color);
     }
     return bs->color;
 }
 
-/* Returns true when the run ended the paragraph's current line. */
-static void layout_inline(struct layout *out, const struct block *block,
-                          const struct block_style *bs, int x, int max_width,
-                          int *line_top)
+static void layout_inline(struct layout *out, const struct document *doc,
+                          const struct block *block, const struct block_style *bs,
+                          int x, int max_width, int *line_top)
 {
     struct line ln;
     line_reset(&ln, bs->font);
@@ -309,8 +318,9 @@ static void layout_inline(struct layout *out, const struct block *block,
     for (int r = 0; r < block->nruns; r++) {
         const struct text_run *run = &block->runs[r];
         const struct font *font = run_font(bs, block->kind, run->style);
-        uint32_t color = run_color(bs, run->style);
-        bool underline = run->style == STYLE_LINK;
+        uint32_t color = run_color(doc, bs, run);
+        bool underline = run->underline || run->style == STYLE_LINK;
+        const char *href = run->href;
         const char *p = run->text;
         if (p == NULL) {
             continue;
@@ -342,9 +352,9 @@ static void layout_inline(struct layout *out, const struct block *block,
                 }
                 if (multiple) {
                     static const char spaces[] = "    ";
-                    line_add(&ln, font, spaces, 4, color, underline);
+                    line_add(&ln, font, spaces, 4, color, underline, href);
                 } else {
-                    line_add(&ln, font, p - 1, 1, color, underline);
+                    line_add(&ln, font, p - 1, 1, color, underline, href);
                 }
                 continue;
             }
@@ -392,7 +402,7 @@ static void layout_inline(struct layout *out, const struct block *block,
                                    bs->leading, false);
                         line_reset(&ln, bs->font);
                     }
-                    line_add(&ln, font, chunk, (int)(q - chunk), color, underline);
+                    line_add(&ln, font, chunk, (int)(q - chunk), color, underline, href);
                     if (q < p) {
                         flush_line(out, &ln, bs->font, x, max_width, bs->align, line_top,
                                    bs->leading, false);
@@ -405,7 +415,7 @@ static void layout_inline(struct layout *out, const struct block *block,
                                bs->leading, false);
                     line_reset(&ln, bs->font);
                 }
-                line_add(&ln, font, word, word_len, color, underline);
+                line_add(&ln, font, word, word_len, color, underline, href);
             }
         }
     }
@@ -430,8 +440,9 @@ static int pre_line_count(const struct block *block)
     return lines;
 }
 
-static void layout_pre(struct layout *out, const struct block *block,
-                       const struct block_style *bs, int x, int width, int *line_top)
+static void layout_pre(struct layout *out, const struct document *doc,
+                       const struct block *block, const struct block_style *bs,
+                       int x, int width, int *line_top)
 {
     const int pad = 8;
     const int line_h = bs->font->line_height + bs->leading;
@@ -452,14 +463,19 @@ static void layout_pre(struct layout *out, const struct block *block,
     struct line ln;
     line_reset(&ln, bs->font);
     for (int r = 0; r < block->nruns; r++) {
-        const char *p = block->runs[r].text;
+        const struct text_run *run = &block->runs[r];
+        const char *p = run->text;
         if (p == NULL) {
             continue;
         }
+        uint32_t color = run_color(doc, bs, run);
+        bool underline = run->underline || run->style == STYLE_LINK;
+        const char *href = run->href;
         const char *line_start = p;
         while (*p != '\0') {
             if (*p == '\n') {
-                line_add(&ln, bs->font, line_start, (int)(p - line_start), THEME_TEXT, false);
+                line_add(&ln, bs->font, line_start, (int)(p - line_start), color,
+                         underline, href);
                 flush_line(out, &ln, bs->font, text_x, text_w, ALIGN_LEFT, &y,
                            bs->leading, true);
                 line_reset(&ln, bs->font);
@@ -469,7 +485,7 @@ static void layout_pre(struct layout *out, const struct block *block,
                 p++;
             }
         }
-        line_add(&ln, bs->font, line_start, (int)(p - line_start), THEME_TEXT, false);
+        line_add(&ln, bs->font, line_start, (int)(p - line_start), color, underline, href);
     }
     flush_line(out, &ln, bs->font, text_x, text_w, ALIGN_LEFT, &y, bs->leading, true);
 
@@ -504,7 +520,7 @@ int layout_document(const struct document *doc, int x, int y, int width,
         line_top += bs.margin_top;
 
         if (block->kind == BLOCK_PRE) {
-            layout_pre(out, block, &bs, x, width, &line_top);
+            layout_pre(out, doc, block, &bs, x, width, &line_top);
         } else {
             int content_x = x + bs.indent;
             int content_w = width - bs.indent;
@@ -517,7 +533,7 @@ int layout_document(const struct document *doc, int x, int y, int width,
                 layout_rect(out, x + 5, baseline - 5, 4, 4, THEME_ACCENT);
             }
 
-            layout_inline(out, block, &bs, content_x, content_w, &line_top);
+            layout_inline(out, doc, block, &bs, content_x, content_w, &line_top);
         }
 
         line_top += bs.margin_bottom;

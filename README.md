@@ -7,49 +7,56 @@ forms, and presentational markup. No JavaScript, no modern CSS engine, no SDL.
 ```
   640x480 fbdev ──► 180° dirty-rect blit
         ▲
-   gamepad evdev ──► virtual pointer + on-screen keyboard
+   gamepad evdev ──► virtual pointer + QWERTY on-screen keyboard
         ▲
-   HTML → text/block tree ──► line layout ──► display list
+   Gumbo HTML5 DOM ──► NaviNet block/run model ──► line layout ──► display list
         ▲
    HTTP/1.1 + mbedTLS 3.6 (TLS 1.2/1.3) + bundled CA roots
 ```
 
 ## Status
 
-**M2: networking, URL entry / OSK, and an HTML-to-text reader.** The app now
-starts on the built-in start page; press **Y** to type an address and **Start**
-to go.
+**M3: Gumbo HTML parsing, rich text layout, clickable links, and history.**
+The app starts on the built-in start page; press **Y** to enter an address, or
+move the pointer onto a link and press **A**.
 
 What works:
 
-- **Networking:** URL parsing/normalisation (bare hosts default to
-  `https://`), DNS via `getaddrinfo`, HTTP/1.1 GET, redirects (up to 5 hops),
-  chunked bodies, `Content-Length` and EOF bodies, 2 MB page cap, per-hop
-  timeouts, and clear error pages for bad URLs, HTTP 4xx/5xx, network failures
-  and certificate errors.
+- **HTML parsing:** vendored Gumbo 0.10.1 (HTML5-tolerant) DOM converted into
+  NaviNet's block/run model. Handles headings, paragraphs, divs, block
+  containers, lists, pre/listing/xmp, horizontal rules, `<center>`, line
+  breaks, bold/strong, small, code/tt/kbd/samp/var, underline (`u`/`ins`),
+  `<font color/size>`, body `bgcolor`/`text`/`link`, links and `<base href>`.
+  Scripts, styles, iframes/objects/media, forms controls (shown as text
+  placeholders for now) are skipped or simplified. Malformed markup is handled
+  by Gumbo.
+- **Links & history:** link targets are resolved against the page URL/`<base>`
+  and scheme-checked. Hovering a link outlines it and shows the target URL in
+  the status bar; **A** opens it. **B** goes back, **SELECT+B** goes forward
+  (up to 32 history entries), **START** reloads, **MENU** returns home.
+- **Networking (M2):** URL parsing/normalisation (bare hosts default to
+  `https://`), DNS, HTTP/1.1 GET, redirects, chunked bodies, 2 MB page cap,
+  per-hop timeouts, loading and error pages.
 - **TLS:** vendored mbedTLS 3.6.2 with the bundled Mozilla CA root store
   (`app/res/cacert.pem`, 113 roots), SNI, hostname verification, TLS 1.2 and
   TLS 1.3. `--insecure` exists for debugging only.
-- **HTML-as-text:** scripts/styles/comments are skipped; headings, paragraphs,
-  lists, pre blocks, horizontal rules, `<br>`, image `alt` text and inline
-  bold/small/link styling are mapped into NaviNet's document model. Named and
-  numeric entities are decoded; charsets fall back from UTF-8 to
-  ISO-8859-1/Windows-1252 using HTTP headers or `<meta>`.
+- **Text & encoding:** Terminus bitmap fonts (8×16, 12×24, 16×32; regular and
+  bold), UTF-8 with Latin-1/Windows-1252 fallback, entity decoding via Gumbo.
 - **On-screen keyboard:** 10-column D-pad keyboard with a QWERTY letter layer,
-  a symbols layer, one-shot shift, caret movement, backspace,
-  `.com/.org/.net/www./https:/http:` shortcuts, and a horizontal-scrolling
-  address field. Press **Y** or **X** to open it.
-- **Browser flow:** a local "Loading…" page is shown before the blocking fetch;
-  START reloads the current URL, MENU returns to the built-in start page, and
-  SELECT+MENU quits.
-- **Rendering:** Terminus bitmap fonts (8×16, 12×24, 16×32; regular/bold),
-  wrapping, scrolling viewport, pointer, scrollbar and chrome from M1. Redraws
-  are skipped while idle.
+  symbols layer, one-shot shift, caret movement, backspace, shortcut keys,
+  and a horizontal-scrolling address field.
+- **Rendering:** wrapping viewport, scrollbar, pointer acceleration, edge
+  scrolling, idle redraw suppression, body/font colors, hover outlines.
 
-Still to come: clickable links and history (M3, with Gumbo and real layout),
-images/tables/forms (M4), and performance/packaging polish (M5). Gzip-encoded
-responses are not supported yet (the client requests `identity`); cookies and
-POST are not implemented.
+Still to come: **M4** real images (PNG/GIF/JPEG), table layout, forms and GET
+submission, bookmarks and a generated start page. **M5** performance (dirty
+rects / partial redraw), a smaller mbedTLS configuration, packaging polish.
+
+Known limits: no JavaScript or author CSS; tables are flattened into text rows
+with cell separators; images are shown as `[alt]`/`[image]`; only Latin-1
+glyphs are in the bitmap fonts (other Unicode shows `?`); gzip responses,
+cookies and POST are not implemented; link clicks for `mailto:`/`javascript:`
+and other unsupported schemes are non-clickable.
 
 The roadmap is in [`docs/PLAN.md`](docs/PLAN.md); device quirks are in
 [`docs/DEVICE.md`](docs/DEVICE.md).
@@ -72,12 +79,14 @@ NAVINET_FB=build/host/fb.raw NAVINET_AUTOSHOT=1 \
   build/host/navinet
 ```
 
-Dependencies:
+Vendored dependencies:
 
-- **mbedTLS 3.6.2** is vendored under `third_party/mbedtls/` (only `library/`,
-  `include/`, `LICENSE`). `make fetch-mbedtls` re-downloads the pinned tarball.
-- **Terminus 4.49.1** glyphs are generated into `src/text/fonts_data.c`;
-  `make fonts` regenerates it.
+- **Gumbo 0.10.1** under `third_party/gumbo/` (Apache-2.0); `make fetch-gumbo`
+  re-downloads the pinned tarball.
+- **mbedTLS 3.6.2** under `third_party/mbedtls/` (Apache-2.0); `make
+  fetch-mbedtls` refreshes it.
+- **Terminus 4.49.1** glyphs generated into `src/text/fonts_data.c`; `make
+  fonts` regenerates them.
 - **CA bundle:** `app/res/cacert.pem` (Mozilla bundle via curl.se).
 
 ## Install and run
@@ -85,7 +94,7 @@ Dependencies:
 The device is reachable over SSH (see `AGENTS.md`).
 
 ```sh
-make deploy            # copies app/ (including res/) to /mnt/SDCARD/App/NaviNet
+make deploy            # copies app/ (binary, res/, licenses/) to /mnt/SDCARD/App/NaviNet
 make run               # runs via SSH with MainUI suspended; SELECT+MENU quits
 make shot              # autoshot of the start page → build/shot/shot.png
 NAVINET_URL=https://example.com make shot   # autoshot of a live page
@@ -98,18 +107,16 @@ Useful runtime options (`navinet --help`): `--url URL` / `NAVINET_URL`,
 `NAVINET_CA_BUNDLE`, `NAVINET_FB`, `NAVINET_INPUT`, `NAVINET_TIMEOUT_MS`,
 `NAVINET_SHOW_OSK`.
 
-The CA bundle is found via `NAVINET_CA_BUNDLE`, then `res/cacert.pem`
-(device cwd), then `app/res/cacert.pem` (host run from the repo root).
-
 ## Controls
 
 **Browsing**
 
 | Button | Action |
 |---|---|
-| D-pad | Move pointer (accelerates while held) |
-| A | Click placeholder (link hit-testing is M3) |
-| B | Back placeholder (history is M3) |
+| D-pad | Move pointer (accelerates while held); hovering a link shows its URL |
+| A | Open link under pointer |
+| B | Back |
+| SELECT + B | Forward |
 | L1 / R1 | Scroll up / down (hold repeats) |
 | SELECT + L1 / R1 | Page up / down |
 | SELECT + D-pad up/down | Scroll 32 px |
@@ -138,21 +145,19 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
 ## Architecture
 
 - `src/net/url.*`: RFC-3986-style parsing, normalisation and resolution.
-- `src/net/charset.*`: Content-Type/meta charset detection and UTF-8 fallback
-  from ISO-8859-1/Windows-1252.
+- `src/net/charset.*`: Content-Type/meta charset detection and UTF-8 fallback.
 - `src/net/http.*`: sockets, DNS, HTTP/1.1, chunked decoding, redirects,
   timeouts, TLS via mbedTLS, CA verification.
-- `src/net/loader.*`: response → document (HTML, plain text, error pages,
-  loading page).
-- `src/html/entities.*`, `src/html/html_text.*`: entity decoder and the
-  temporary HTML-to-text parser that builds the existing block/run model.
+- `src/net/loader.*`: response → document (HTML, plain text, error/loading
+  pages).
+- `src/html/html_parse.*`: Gumbo DOM → block/run document, style state (bold,
+  small, code, underline, font color/size), body colors, link resolution, base
+  href, title.
+- `src/html/color.*`: HTML color parsing (`#rgb`, `#rrggbb`, names).
+- `src/doc/`, `src/layout/`, `src/text/`: block/run model (with hrefs and
+  colors), line layout, draw ops, bitmap fonts.
 - `src/ui/osk.*`: keyboard layers and labels; `src/ui/browser.c`: chrome, OSK,
-  editing state, navigation requests, pointer/scroll state.
-- `src/doc/`, `src/layout/`, `src/text/`: M1 document/layout/font engine.
-
-The network fetch is synchronous with a 30 s per-hop deadline (configurable
-with `NAVINET_TIMEOUT_MS`). The loading page is presented before blocking so
-the screen shows progress; input/cancel during a load is not handled yet.
+  editing, pointer/hover hit-testing, history, navigation requests.
 
 ## Device notes
 
@@ -162,17 +167,18 @@ the screen shows progress; input/cancel during a load is not handled yet.
   SELECT=rightctrl, START=enter, MENU=esc). `keymon` keeps working.
 - Apps live in `/mnt/SDCARD/App/<name>/`; NaviNet ships `res/cacert.pem` and
   `licenses/` inside its folder.
-- Device measurements (M2): example.com over TLS 1.3 in ~1 s including startup;
-  Hacker News page loaded, ~3.3 MB RSS while idle, ~0 CPU when idle.
+- Device measurements (M3): example.com / info.cern.ch fetch in ~1 s including
+  startup; Hacker News loads via Gumbo with ~4.1 MB RSS while idle and ~0 CPU
+  when idle. Binary ~4.5 MB (default mbedTLS + Gumbo configurations).
 
 ## Third-party
 
 - Toolchain: [shauninman/miyoomini-toolchain-buildroot](https://github.com/shauninman/miyoomini-toolchain-buildroot) v0.0.3 (GCC 8.3, glibc 2.28).
+- [Gumbo](https://github.com/google/gumbo-parser) 0.10.1 (Apache-2.0), vendored.
 - [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/) 3.6.2 (Apache-2.0), vendored.
 - [Terminus](https://terminus-font.sourceforge.net/) 4.49.1 (SIL OFL 1.1).
 - CA root bundle from [curl.se/ca](https://curl.se/ca/) (Mozilla, MPL-2.0).
-- Gumbo, stb_image and miniz will be vendored in later milestones. See
-  `THIRD_PARTY.md`.
+- stb_image and miniz will be vendored in M4. See `THIRD_PARTY.md`.
 
 ## License
 

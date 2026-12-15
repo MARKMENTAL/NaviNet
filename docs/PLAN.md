@@ -79,8 +79,8 @@ cookies, HTTP/2, authentication, downloads, media, tabs, SVG.
 | 0 | done | Scaffolding, pinned toolchain, fb/input/canvas bring-up, deploy/shot scripts, Apps entry |
 | 1 | done | Terminus bitmap font pipeline, text, wrapping, clipping, scrolling viewport, chrome, pointer |
 | 2 | done | URL/HTTP/TLS (mbedTLS 3.6.2 + CA bundle), error/loading pages, OSK, HTML-to-text view |
-| 3 | next | Gumbo integration, style resolution, block/inline layout, headings/lists/pre/hr/links/colors, pointer hit-testing, history |
-| 4 | planned | Images with floats/alt, tables with spans, forms + GET submission, bookmarks, start page |
+| 3 | done | Gumbo HTML5 parser, block/run style resolution (colors, links, headings/lists/pre/hr), pointer hit-testing, history |
+| 4 | next | Images with floats/alt, tables with spans, forms + GET submission, bookmarks, start page |
 | 5 | planned | Performance/memory tuning, smaller TLS build, text sizes, fit-to-width, packaging, device soak |
 | 6 | optional | Minimal CSS subset, gzip, cookies, POST, meta-refresh, downloads |
 

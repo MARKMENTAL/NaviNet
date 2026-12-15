@@ -1,3 +1,4 @@
+#include "net/loader.h"
 #include "ui/browser.h"
 #include "ui/demo.h"
 #include "ui/osk.h"
@@ -147,6 +148,70 @@ int main(void)
     send_key(&b, NK_X, true, 3.97);
     send_key(&b, NK_X, false, 3.975);
     assert(!b.editing);
+
+    /* Hover and click a link on the demo page. */
+    int link_op = -1;
+    for (int i = 0; i < b.layout.nops; i++) {
+        const struct draw_op *op = &b.layout.ops[i];
+        if (op->type == OP_TEXT && op->href != NULL) {
+            link_op = i;
+            break;
+        }
+    }
+    assert(link_op >= 0);
+    const struct draw_op *link = &b.layout.ops[link_op];
+    char link_url[BROWSER_URL_MAX];
+    snprintf(link_url, sizeof(link_url), "%s", link->href);
+    browser_set_scroll(&b, link->y - b.viewport_h / 2);
+    b.pointer_x = link->x + link->w / 2;
+    b.pointer_y = link->y - link->font->ascent + 2 - b.scroll_y;
+    browser_tick(&b, 5.0);
+    assert(b.hover_href != NULL && strcmp(b.hover_href, link_url) == 0);
+
+    send_key(&b, NK_A, true, 5.1);
+    send_key(&b, NK_A, false, 5.11);
+    assert(browser_take_pending(&b, pending, sizeof(pending)));
+    assert(strcmp(pending, link_url) == 0);
+    browser_commit_document(&b, message_document(link_url, "Example", "linked page"));
+    assert(b.history_count == 2 && b.history_index == 1);
+    assert(strcmp(b.history[1], link_url) == 0);
+
+    /* Back and forward navigate through history. */
+    send_key(&b, NK_B, true, 5.2);
+    send_key(&b, NK_B, false, 5.21);
+    assert(browser_take_pending(&b, pending, sizeof(pending)));
+    assert(strcmp(pending, "navinet://start") == 0);
+    browser_commit_document(&b, demo_document());
+    assert(b.history_count == 2 && b.history_index == 0);
+
+    send_key(&b, NK_SELECT, true, 5.3);
+    send_key(&b, NK_B, true, 5.31);
+    send_key(&b, NK_B, false, 5.32);
+    send_key(&b, NK_SELECT, false, 5.33);
+    assert(browser_take_pending(&b, pending, sizeof(pending)));
+    assert(strcmp(pending, link_url) == 0);
+    browser_commit_document(&b, message_document(link_url, "Example", "forward"));
+    assert(b.history_count == 2 && b.history_index == 1);
+
+    /* Reload replaces the current history entry. */
+    send_key(&b, NK_START, true, 5.4);
+    send_key(&b, NK_START, false, 5.41);
+    assert(browser_take_pending(&b, pending, sizeof(pending)));
+    assert(strcmp(pending, link_url) == 0);
+    browser_commit_document(&b, message_document(link_url, "Example", "reload"));
+    assert(b.history_count == 2 && b.history_index == 1);
+
+    /* Going back and then navigating normally drops the forward entry. */
+    send_key(&b, NK_B, true, 5.5);
+    send_key(&b, NK_B, false, 5.51);
+    assert(browser_take_pending(&b, pending, sizeof(pending)));
+    browser_commit_document(&b, demo_document());
+    assert(b.history_index == 0);
+    b.nav_mode = NAV_NORMAL;
+    browser_commit_document(&b,
+                            message_document("https://other.example/", "Other", "x"));
+    assert(b.history_count == 2 && b.history_index == 1);
+    assert(strcmp(b.history[1], "https://other.example/") == 0);
 
     /* SELECT + MENU quits. */
     assert(!b.quit);

@@ -1,7 +1,7 @@
 #include "net/loader.h"
 
 #include "doc/document.h"
-#include "html/html_text.h"
+#include "html/html_parse.h"
 #include "net/charset.h"
 #include "net/http.h"
 #include "net/url.h"
@@ -137,7 +137,7 @@ struct document *load_url_document(struct net_ctx *net, const char *url,
 
     struct document *doc;
     if (is_html) {
-        doc = html_to_document(utf8, utf8_len, resp.final_url, fallback_title);
+        doc = html_parse_document(utf8, utf8_len, resp.final_url, fallback_title);
     } else if (is_plain) {
         doc = doc_create("", "");
         if (doc != NULL) {

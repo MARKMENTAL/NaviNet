@@ -31,6 +31,9 @@ struct document *demo_document(void)
                      "keyboard are all in place.", STYLE_BODY);
 
     add(doc, BLOCK_H2, STYLE_BODY, "What works now");
+    add(doc, BLOCK_LIST, STYLE_BODY, "Gumbo HTML5 parsing with real block/inline layout");
+    add(doc, BLOCK_LIST, STYLE_BODY, "Clickable links with hover targets; B back, SELECT+B forward");
+    add(doc, BLOCK_LIST, STYLE_BODY, "Body/font colors, links, headings, lists, pre blocks and rules");
     add(doc, BLOCK_LIST, STYLE_BODY, "HTTPS with bundled CA roots and TLS 1.2 / TLS 1.3");
     add(doc, BLOCK_LIST, STYLE_BODY, "HTTP/1.1 with redirects, chunked bodies and timeouts");
     add(doc, BLOCK_LIST, STYLE_BODY, "URL bar and on-screen keyboard (press Y)");
@@ -85,23 +88,24 @@ struct document *demo_document(void)
 
     add(doc, BLOCK_H2, STYLE_BODY, "Links");
     b = doc_add_block(doc, BLOCK_P);
-    block_add_run(b, "example.com", STYLE_LINK);
+    block_add_styled_run(b, "example.com", STYLE_LINK, 0, true, "https://example.com/");
     block_add_run(b, " · ", STYLE_BODY);
-    block_add_run(b, "info.cern.ch", STYLE_LINK);
+    block_add_styled_run(b, "info.cern.ch", STYLE_LINK, 0, true,
+                         "http://info.cern.ch/hypertext/WWW/TheProject.html");
     block_add_run(b, " · ", STYLE_BODY);
-    block_add_run(b, "news.ycombinator.com", STYLE_LINK);
+    block_add_styled_run(b, "news.ycombinator.com", STYLE_LINK, 0, true,
+                         "https://news.ycombinator.com/");
     block_add_run(b, " · ", STYLE_BODY);
-    block_add_run(b, "wiby.me", STYLE_LINK);
+    block_add_styled_run(b, "wiby.me", STYLE_LINK, 0, true, "https://wiby.me/");
     add(doc, BLOCK_P, STYLE_MUTED,
-        "Paths and link hit-testing arrive in M3 with the HTML parser.");
+        "Point at a link to see its target; press A to open it. B goes back, SELECT+B goes forward.");
 
     add(doc, BLOCK_H2, STYLE_BODY, "Next steps");
-    add(doc, BLOCK_LIST, STYLE_BODY, "M3: Gumbo parsing, real block/inline layout, link hit-testing, history");
     add(doc, BLOCK_LIST, STYLE_BODY, "M4: images, tables, forms, bookmarks and the start page");
     add(doc, BLOCK_LIST, STYLE_BODY, "M5: dirty-rect rendering, smaller TLS build, polish");
     doc_add_block(doc, BLOCK_HR);
     add(doc, BLOCK_CENTER, STYLE_MUTED,
-        "NaviNet M2 · 640×480 · Terminus 4.49.1");
+        "NaviNet M3 · 640×480 · Terminus 4.49.1");
 
     return doc;
 }

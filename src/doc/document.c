@@ -80,15 +80,24 @@ struct block *doc_add_block(struct document *doc, enum block_kind kind)
 
 void block_add_run(struct block *block, const char *text, enum text_style style)
 {
+    block_add_styled_run(block, text, style, 0, false, NULL);
+}
+
+void block_add_styled_run(struct block *block, const char *text, enum text_style style,
+                          uint32_t color, bool underline, const char *href)
+{
     if (block == NULL || text == NULL) {
         return;
     }
     if (grow((void **)&block->runs, &block->capacity, block->nruns, sizeof(*block->runs)) != 0) {
         return;
     }
-    block->runs[block->nruns].text = text;
-    block->runs[block->nruns].style = style;
-    block->nruns++;
+    struct text_run *run = &block->runs[block->nruns++];
+    run->text = text;
+    run->style = style;
+    run->href = href;
+    run->color = color;
+    run->underline = underline;
 }
 
 struct block *doc_add_text(struct document *doc, enum block_kind kind,

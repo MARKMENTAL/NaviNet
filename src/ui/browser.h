@@ -10,6 +10,14 @@
 #include <stddef.h>
 
 #define BROWSER_URL_MAX 2048
+#define BROWSER_HISTORY_MAX 32
+
+enum browser_nav_mode {
+    NAV_NORMAL = 0,
+    NAV_BACK,
+    NAV_FORWARD,
+    NAV_RELOAD,
+};
 
 struct browser {
     struct document *doc;
@@ -60,12 +68,21 @@ struct browser {
 
     char pending_url[BROWSER_URL_MAX];
     bool has_pending;
+    enum browser_nav_mode nav_mode;
+
+    const char *hover_href;
+    int hover_op;
+
+    char *history[BROWSER_HISTORY_MAX];
+    int history_count;
+    int history_index;
 };
 
 void browser_init(struct browser *b, struct document *doc, int screen_w, int screen_h);
 void browser_free(struct browser *b);
 void browser_set_scroll(struct browser *b, int y);
 void browser_load_document(struct browser *b, struct document *doc);
+void browser_commit_document(struct browser *b, struct document *doc);
 bool browser_take_pending(struct browser *b, char *out, size_t outlen);
 void browser_open_editor(struct browser *b);
 
