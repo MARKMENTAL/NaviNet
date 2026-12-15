@@ -16,9 +16,9 @@ forms, and presentational markup. No JavaScript, no modern CSS engine, no SDL.
 
 ## Status
 
-**M3: Gumbo HTML parsing, rich text layout, clickable links, and history.**
-The app starts on the built-in start page; press **Y** to enter an address, or
-move the pointer onto a link and press **A**.
+**NaviNet v0.1.0 — milestones M0–M5 complete.** The app starts on the
+generated start page; press **Y** to enter an address, or move the pointer
+onto a link and press **A**.
 
 **M4 is complete:** 4a (recursive block lists, image/form runs, float-aware
 layout), 4b (real image loading), 4c (real table layout), 4d (interactive
@@ -36,12 +36,12 @@ GET submission. **SELECT+A** toggles a bookmark for the current page
 (`data/bookmarks.txt`); the generated start page (`navinet://start`) offers a
 FrogFind GET search and lists saved bookmarks and quick links.
 
-**M5 is in progress:** 5a (dirty-rect rendering, partial framebuffer presents
-and scroll-shifting backbuffer redraws), 5b (measure-only table height
-passing / layout efficiency), 5c (trimmed client-only mbedTLS config +
-stripped release binary) and 5d (Compact/Normal/Large text sizes and
-fit-to-width checks) are done. Remaining M5 work is packaging and device soak
-(5e).
+**M5 is complete (NaviNet v0.1.0):** 5a (dirty-rect rendering, partial
+framebuffer presents and scroll-shifting backbuffer redraws), 5b (measure-only
+table height passing / layout efficiency), 5c (trimmed client-only mbedTLS
+config + stripped release binary), 5d (Compact/Normal/Large text sizes and
+fit-to-width checks) and 5e (packaging polish, GPLv3 licensing and device
+soak) are done.
 
 What works:
 
@@ -122,8 +122,6 @@ What works:
   a stress test; a 300-row / 48 KB nested table renders on device at ~6.0 MB
   `VmHWM`.
 
-Still to come in M5: packaging polish and device soak (M5e).
-
 Known limits: no JavaScript or author CSS; table `border` thickness is drawn
 as a 1 px grid, table/cell `nowrap` and row-level align attributes are not
 implemented, and table layout uses an intrinsic-width estimator; forms are
@@ -176,7 +174,7 @@ make deploy            # copies app/ (binary, res/, licenses/) to /mnt/SDCARD/Ap
 make run               # runs via SSH with MainUI suspended; SELECT+MENU quits
 make shot              # autoshot of the start page → build/shot/shot.png
 NAVINET_URL=https://example.com make shot   # autoshot of a live page
-make dist              # dist/NaviNet.zip
+make dist              # build dist/NaviNet.zip (v0.1.0, GPLv3 license + docs)
 ```
 
 Useful runtime options (`navinet --help`): `--url URL` / `NAVINET_URL`,
@@ -262,14 +260,17 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
   SELECT=rightctrl, START=enter, MENU=esc). `keymon` keeps working.
 - Apps live in `/mnt/SDCARD/App/<name>/`; NaviNet ships `res/cacert.pem` and
   `licenses/` inside its folder.
-- Device measurements (M5d): example.com / news.ycombinator.com negotiate
-  TLS 1.3; a local OpenSSL TLS 1.2 server connects via `--insecure` on host and
-  device; FrogFind HTTP search works. The generated start page renders on
-  device in Compact, Normal and Large presets (seeded via `settings.txt`);
-  host tests verify fit-to-width behavior for forms, images and tables in all
-  presets. The packaged stripped `app/navinet` is ~739 KB (under the 2 MB
-  budget) while `build/arm/navinet` stays unstripped (~3.7 MB) for debugging.
-  Hacker News idle RSS remains ~4.1 MB with ~0 CPU when idle.
+- Device measurements (M5e / v0.1.0): the final release binary passed a
+  12-URL site/fixture matrix for two rounds (24 loads) with exit status 0 on
+  every load: example.com, info.cern.ch, Hacker News, lite.duckduckgo.com,
+  wiby.me, 68k.news (redirects to FrogFind), mobile Wikipedia, FrogFind search,
+  and local images/tables/forms/large-table fixtures. TLS 1.3 and a local
+  OpenSSL TLS 1.2 test both pass; the generated start page renders in all
+  three text presets. After load, example.com idled at 0 CPU ticks over a 5 s
+  window with ~3.3 MB `VmHWM`; Hacker News settled at ~4.2 MB `VmHWM` with
+  2 CPU ticks over 5 s, with no RSS growth while idle. The packaged stripped
+  `app/navinet` is ~739 KB (unstripped `build/arm/navinet` ~3.7 MB); the release
+  zip is ~486 KB (both well under their 2 MB budgets).
 
 ## Third-party
 
@@ -282,5 +283,12 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
 
 ## License
 
-TBD for the project as a whole; third-party licenses are listed in
-`THIRD_PARTY.md`. NaviNet's original code is intended to be permissive.
+NaviNet is free software: you can redistribute it and/or modify it under the
+terms of the **GNU General Public License as published by the Free Software
+Foundation, version 3 of the License** (GPLv3). See [`LICENSE`](LICENSE) for
+the full text; packaged builds also include
+`licenses/NaviNet-GPL-3.0.txt`.
+
+Third-party components are used under their respective licenses, which are
+compatible with GPLv3 redistribution and listed in
+[`THIRD_PARTY.md`](THIRD_PARTY.md) and shipped under `licenses/`.

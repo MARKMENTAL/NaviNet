@@ -26,11 +26,12 @@ link hit-testing, history) is complete. M4 is complete: 4a (recursive
 block/image/form foundation + float-aware layout), 4b (image fetching,
 stb_image decoding, floats/alt fallback, SELECT+X image toggle), 4c (real
 table layout), 4d (interactive forms + GET submission) and 4e (bookmarks +
-generated start page) are done. M5 is in progress: 5a (dirty-rect rendering,
-partial presents, scroll-shifting backbuffer redraws), 5b (measure-only layout
-efficiency), 5c (trimmed mbedTLS config + stripped release binary) and 5d
-(text size presets + fit-to-width polish) are done. See `docs/PLAN.md` for the
-full architecture, feature scope and roadmap.
+generated start page) are done. M5 is complete (NaviNet v0.1.0): 5a
+(dirty-rect rendering, partial presents, scroll-shifting backbuffer redraws),
+5b (measure-only layout efficiency), 5c (trimmed mbedTLS config + stripped
+release binary), 5d (text size presets + fit-to-width polish) and 5e
+(packaging polish, GPLv3 licensing and device soak) are done. See
+`docs/PLAN.md` for the full architecture, feature scope and roadmap.
 
 ## Layout
 
@@ -228,12 +229,26 @@ dynamically; vendor everything else statically.
   example.com/Hacker News, TLS 1.2 via local OpenSSL s_server (`--insecure`)
   on host + device, FrogFind HTTP, and CA bundle parsing. ARM text ~736 KB
   (was ~983 KB), stripped package ~723 KB.
+- 5e release/packaging: Makefile `VERSION := 0.1.0` (passed via
+  `-DNAVINET_VERSION`; start page footer uses it). NaviNet is licensed GPLv3:
+  root `LICENSE` and `app/licenses/NaviNet-GPL-3.0.txt`; README/THIRD_PARTY
+  updated for GPLv3 compatibility. `make dist` copies
+  `config.json launch.sh icon.png navinet licenses res LICENSE README.md
+  THIRD_PARTY.md` plus an empty `data/`, forces 755 on launch.sh/navinet, and
+  produces `dist/NaviNet.zip` (~486 KB). Source/test/mbedTLS build rules now
+  depend on `Makefile` (and mbedTLS config header) to avoid stale version/flag
+  builds. Soak: 12-URL matrix x2 rounds (24 loads) all exit 0; local fixtures +
+  remote sites verified; idle example.com 0 CPU ticks/5s, ~3.3 MB VmHWM;
+  Hacker News ~4.2 MB VmHWM, 2 ticks/5s, stable RSS.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body
   cap.
 - Gumbo uses its default build; mbedTLS uses the NaviNet user config above.
   `build/arm/navinet` is ~3.7 MB unstripped with debug info (~750 KB text);
-  `app/navinet` is stripped to ~739 KB. Peak RAM remains dominated by image
-  decoded budget (8 MB cap).
+  `app/navinet` is stripped to ~739 KB in v0.1.0. Peak RAM remains dominated
+  by image decoded budget (8 MB cap).
+- Project license: GNU GPLv3 (`LICENSE`; packaged in
+  `app/licenses/NaviNet-GPL-3.0.txt`). Bundled third-party components are
+  GPLv3-compatible and documented in `THIRD_PARTY.md` / `app/licenses/`.
 

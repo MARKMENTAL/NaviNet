@@ -4,7 +4,7 @@
 # `make host` builds with the host compiler for fast syntax checks and for
 # running the framebuffer test against a regular file instead of /dev/fb0.
 
-VERSION       := 0.1.0-m3
+VERSION       := 0.1.0
 ROOT          := $(CURDIR)
 TOOLCHAIN     ?= $(ROOT)/.toolchain/miyoomini-toolchain
 CROSS         ?= $(TOOLCHAIN)/usr/bin/arm-linux-gnueabihf-
@@ -48,16 +48,16 @@ arm: build/arm/navinet
 
 host: build/host/navinet
 
-build/arm/obj/%.o: src/%.c
+build/arm/obj/%.o: src/%.c Makefile
 	@mkdir -p $(dir $@)
 	$(ARM_CC) $(COMMON_CFLAGS) $(ARM_CFLAGS) -ffunction-sections -fdata-sections -c $< -o $@
 
-build/arm/obj/mbedtls/%.o: $(MBEDTLS_DIR)/library/%.c
+build/arm/obj/mbedtls/%.o: $(MBEDTLS_DIR)/library/%.c Makefile src/net/mbedtls_navinet_config.h
 	@mkdir -p $(dir $@)
 	$(ARM_CC) -O2 -g $(ARM_CFLAGS) -I$(MBEDTLS_DIR)/include -Isrc \
 		$(MBEDTLS_USER_CONFIG) -ffunction-sections -fdata-sections -c $< -o $@
 
-build/arm/obj/gumbo/%.o: $(GUMBO_DIR)/src/%.c
+build/arm/obj/gumbo/%.o: $(GUMBO_DIR)/src/%.c Makefile
 	@mkdir -p $(dir $@)
 	$(ARM_CC) -O2 -g $(ARM_CFLAGS) -I$(GUMBO_DIR)/src -w \
 		-ffunction-sections -fdata-sections -c $< -o $@
@@ -66,15 +66,15 @@ build/arm/navinet: $(ARM_OBJ) $(ARM_MBEDTLS_OBJ) $(ARM_GUMBO_OBJ)
 	@mkdir -p $(dir $@)
 	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $^ -o $@ $(LDLIBS)
 
-build/host/obj/%.o: src/%.c
+build/host/obj/%.o: src/%.c Makefile
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(COMMON_CFLAGS) $(HOST_CFLAGS) -c $< -o $@
 
-build/host/obj/mbedtls/%.o: $(MBEDTLS_DIR)/library/%.c
+build/host/obj/mbedtls/%.o: $(MBEDTLS_DIR)/library/%.c Makefile src/net/mbedtls_navinet_config.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) -O2 -g -I$(MBEDTLS_DIR)/include -Isrc $(MBEDTLS_USER_CONFIG) -c $< -o $@
 
-build/host/obj/gumbo/%.o: $(GUMBO_DIR)/src/%.c
+build/host/obj/gumbo/%.o: $(GUMBO_DIR)/src/%.c Makefile
 	@mkdir -p $(dir $@)
 	$(HOST_CC) -O2 -g -I$(GUMBO_DIR)/src -w -c $< -o $@
 
@@ -93,7 +93,7 @@ HOST_TESTS   := build/host/test_text build/host/test_layout \
 
 -include $(ARM_OBJ:.o=.d) $(HOST_OBJ:.o=.d) $(HOST_TESTS:=.d)
 
-build/host/test_%: tests/test_%.c $(HOST_LIB_OBJ) $(HOST_MBEDTLS_OBJ) $(HOST_GUMBO_OBJ)
+build/host/test_%: tests/test_%.c $(HOST_LIB_OBJ) $(HOST_MBEDTLS_OBJ) $(HOST_GUMBO_OBJ) Makefile
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(COMMON_CFLAGS) $< $(HOST_LIB_OBJ) $(HOST_MBEDTLS_OBJ) $(HOST_GUMBO_OBJ) -o $@ $(LDLIBS)
 
@@ -124,13 +124,15 @@ shot: deploy
 	./scripts/shot.sh
 
 dist: package icon
-	@rm -rf dist/NaviNet
+	@rm -rf dist/NaviNet dist/NaviNet.zip
 	@mkdir -p dist/NaviNet
 	@cp app/config.json app/launch.sh app/icon.png app/navinet dist/NaviNet/
 	@cp -r app/licenses app/res dist/NaviNet/
+	@cp LICENSE README.md THIRD_PARTY.md dist/NaviNet/
+	@chmod 755 dist/NaviNet/launch.sh dist/NaviNet/navinet
 	@mkdir -p dist/NaviNet/data
 	@cd dist && zip -q -r NaviNet.zip NaviNet
-	@echo "dist/NaviNet.zip"
+	@echo "dist/NaviNet.zip ($(VERSION))"
 
 icon:
 	@python3 scripts/make-icon.py app/icon.png

@@ -4,8 +4,13 @@
 #include "platform/log.h"
 #include "ui/bookmarks.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef NAVINET_VERSION
+#define NAVINET_VERSION "dev"
+#endif
 
 static const char *own(struct document *doc, const char *text)
 {
@@ -112,8 +117,10 @@ struct document *start_page_document(void)
     add_quick_link(doc, "info.cern.ch",
                    "http://info.cern.ch/hypertext/WWW/TheProject.html");
     doc_add_block(doc, BLOCK_HR);
-    add_text(doc, BLOCK_CENTER, STYLE_MUTED,
-             "NaviNet M4 · 640×480 · Terminus 4.49.1");
+    char footer[96];
+    snprintf(footer, sizeof(footer), "NaviNet %s · 640×480 · Terminus 4.49.1",
+             NAVINET_VERSION);
+    add_text(doc, BLOCK_CENTER, STYLE_MUTED, footer);
 
     return doc;
 }

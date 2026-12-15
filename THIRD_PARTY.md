@@ -1,7 +1,11 @@
 # Third-party components
 
-NaviNet's own code is intended to be permissively licensed. The components
-below are vendored or bundled as the engine gets built out.
+NaviNet is licensed under the GNU General Public License, version 3
+(GPL-3.0). See `LICENSE` at the repository root and
+`app/licenses/NaviNet-GPL-3.0.txt` in packaged builds.
+
+The vendored and bundled third-party components below are compatible with
+GPLv3 redistribution and are used under their respective licenses.
 
 ## In use
 
@@ -29,12 +33,7 @@ Pinned tarball hashes:
 Regenerate/update vendor sources with `make fonts`, `make fetch-mbedtls`,
 `make fetch-gumbo` and `make fetch-stb`.
 
-## Planned
-
-| Component | Version | License | Use |
-|---|---|---|---|
-| [miniz](https://github.com/richgel999/miniz) | pinned | MIT | gzip/deflate (optional) |
-
-Nothing GPL is linked into the browser itself; GPL toolchain output is used
-only to build. Release binaries link libc/libm dynamically against the device
-glibc 2.28.
+Nothing GPL-incompatible is linked into the browser. The GPLv3 toolchain is
+used only as a build tool; release binaries link libc/libm dynamically against
+the device glibc 2.28. The full license texts for NaviNet and all bundled
+components ship in `app/licenses/`.

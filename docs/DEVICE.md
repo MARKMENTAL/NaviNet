@@ -101,8 +101,10 @@ statically linked; only libc/libm/libpthread should be dynamic.
   device. Plain HTTP and redirects (`http://github.com` → `https://github.com`)
   work as well.
 - `example.com`, `info.cern.ch`, Hacker News, `lite.duckduckgo.com`,
-  `wiby.me` were reachable during bring-up.
-- 68k.news failed the crosware curl CA path check; retest with our TLS stack.
+  `wiby.me`, `68k.news` (redirects to FrogFind news), mobile Wikipedia and
+  FrogFind were all reachable with the final v0.1.0 TLS/HTTP stack.
+- Mobile Wikipedia loads; its SVG logo asset is unsupported (fallback text is
+  rendered), matching the documented image format limits.
 - CA parsing and network setup are lazy: the start page opens offline and
   TLS is initialised on the first URL fetch.
 - Gzip-encoded responses are not decoded yet; the client sends
@@ -140,8 +142,20 @@ statically linked; only libc/libm/libpthread should be dynamic.
   Normal and Large text sizes by seeding `settings.txt`; host tests cover
   L2/R2 cycling/clamping, settings persistence preserving both keys, and
   fit-to-width bounds for images/tables/form controls in all presets.
-- Shipped binary is ~739 KB stripped after M5d (under the 2 MB budget);
+- M5e device soak (v0.1.0): the release binary ran a 12-URL matrix twice
+  (24 loads, all exit status 0): example.com, news.ycombinator.com,
+  info.cern.ch, lite.duckduckgo.com, wiby.me, 68k.news, mobile Wikipedia,
+  FrogFind search, local images/tables/forms fixtures and the 48 KB
+  large-table fixture. Expected fallback paths behaved: missing fixture PNG
+  returned 404 alt fallback, SVG logo asset unsupported fallback. Interactive
+  idle checks after load: example.com 0 CPU ticks over 5 s and
+  ~3.3 MB `VmHWM`; Hacker News ~4.2 MB `VmHWM`, 2 CPU ticks over 5 s, stable
+  RSS. Release zip: ~486 KB, containing `LICENSE`, `README.md`,
+  `THIRD_PARTY.md`, `licenses/`, `res/`, `config.json`, `launch.sh`, `icon.png`,
+  stripped `navinet` and empty `data/`; launch.sh/navinet are 755 in the zip.
+- Shipped binary is ~739 KB stripped after M5d/M5e (under the 2 MB budget);
   unstripped `build/arm/navinet` is ~3.7 MB with debug sections (~750 KB text).
   Static mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,
-  `--gc-sections`.
+  `--gc-sections`. Project license: GPLv3 (`LICENSE` and
+  `licenses/NaviNet-GPL-3.0.txt`).
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).

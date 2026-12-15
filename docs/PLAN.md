@@ -86,7 +86,7 @@ cookies, HTTP/2, authentication, downloads, media, tabs, SVG.
 | 2 | done | URL/HTTP/TLS (mbedTLS 3.6.2 + CA bundle), error/loading pages, OSK, HTML-to-text view |
 | 3 | done | Gumbo HTML5 parser, block/run style resolution (colors, links, headings/lists/pre/hr), pointer hit-testing, history |
 | 4 | done | Images with floats/alt, tables with spans, forms + GET submission, bookmarks, start page — 4a foundation + 4b images + 4c tables + 4d forms + 4e bookmarks/start page |
-| 5 | in progress | Performance/memory tuning, smaller TLS build, text sizes, fit-to-width, packaging, device soak — 5a dirty-rect rendering/scroll shift + 5b measure-only layout + 5c trimmed mbedTLS/stripped binary + 5d text sizes/fit-to-width done |
+| 5 | done | Performance/memory tuning, smaller TLS build, text sizes, fit-to-width, packaging, device soak — 5a rendering/scroll shift, 5b measure-only layout, 5c trimmed mbedTLS/stripped binary, 5d text sizes/fit-to-width, 5e packaging/GPLv3/soak |
 | 6 | optional | Minimal CSS subset, gzip, cookies, POST, meta-refresh, downloads |
 
 ## Planned controls
@@ -122,7 +122,8 @@ italic may be synthesized. Colors: white page, dark text, classic blue links.
 - Layout of a 100 KB page on device: < 250 ms.
 - Scroll redraw: < 16 ms.
 - Peak RAM: < 24 MB; page cap 4 MB; image cap 8 MB.
-- Binary: < 2 MB; release zip < 2 MB.
+- Binary: < 2 MB; release zip < 2 MB. (v0.1.0: ~739 KB stripped binary,
+  ~486 KB zip.)
 
 ## Testing
 
@@ -140,4 +141,6 @@ redraw; a partial `fb_present_rect` test checks rotated/unrotated regions.
 `tests/test_table.c` includes a large nested/spanned table stress case to
 exercise the measure-only height pass. `tests/test_textsize.c` covers
 settings persistence, Compact/Normal/Large font presets, L2/R2 behavior and
-fit-to-width bounds across presets.
+fit-to-width bounds across presets. M5e device soak ran a 12-URL remote/local
+fixture matrix twice (24 loads, all exit 0) plus idle RSS/CPU checks; release
+v0.1.0 binary ~739 KB, zip ~486 KB, all within budget.
