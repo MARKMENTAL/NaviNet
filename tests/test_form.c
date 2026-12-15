@@ -300,13 +300,13 @@ static void test_form_interaction(void)
     assert(strcmp(b.edit_url, "abc") == 0);
     send_key(&b, NK_B, true, 1.1);
     send_key(&b, NK_B, false, 1.11);
-    send_key(&b, NK_A, true, 1.12); /* OSK starts on 'q'. */
+    send_key(&b, NK_A, true, 1.12); /* US OSK starts on '1'. */
     send_key(&b, NK_A, false, 1.13);
-    assert(strcmp(b.edit_url, "abq") == 0);
+    assert(strcmp(b.edit_url, "ab1") == 0);
     send_key(&b, NK_START, true, 1.14);
     send_key(&b, NK_START, false, 1.15);
     assert(!b.editing);
-    assert(strcmp(q->value, "abq") == 0);
+    assert(strcmp(q->value, "ab1") == 0);
 
     /* Password editing is cancelled with X and leaves the value intact. */
     click_control(&b, pw, 2.0);

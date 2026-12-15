@@ -261,7 +261,7 @@ static void test_render_equivalence(void)
 
     send_key(&b, NK_A, true, 4.1);
     release_key(&b, NK_A, 4.11);
-    assert(strcmp(b.edit_url, "q") == 0);
+    assert(strcmp(b.edit_url, "1") == 0);
     n = render_incremental(&b, &inc, rects);
     assert(n >= 1);
     check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
@@ -339,7 +339,7 @@ static void test_render_equivalence(void)
     send_key(&b, NK_START, true, 7.3);
     release_key(&b, NK_START, 7.31);
     assert(!b.editing);
-    assert(strcmp(q->value, "abcq") == 0);
+    assert(strcmp(q->value, "abc1") == 0);
     n = render_incremental(&b, &inc, rects);
     assert(n >= 1);
     check_full_equiv(&b, &inc, &full, inc_pix, full_pix);

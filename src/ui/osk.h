@@ -11,7 +11,9 @@
 struct osk_key {
     const char *label;
     const char *text;
-    bool shift;
+    const char *shift_label;
+    const char *shift_text;
+    bool shift; /* SHIFT modifier key */
 };
 
 extern const struct osk_key osk_layers[OSK_LAYERS][OSK_ROWS][OSK_COLS];

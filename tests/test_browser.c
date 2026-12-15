@@ -97,26 +97,55 @@ int main(void)
     assert(browser_take_pending(&b, pending, sizeof(pending)));
     assert(strcmp(pending, "navinet://start") == 0);
 
-    /* OSK editor: QWERTY layer, type "a.com", shift, backspace, cursor, layer, GO. */
-    assert(strcmp(osk_layers[0][0][0].label, "q") == 0);
-    assert(strcmp(osk_layers[0][0][9].label, "p") == 0);
-    assert(strcmp(osk_layers[0][1][0].label, "a") == 0);
-    assert(strcmp(osk_layers[0][2][0].label, "z") == 0);
+    /* OSK editor: US layout, type "a.com", shift, backspace, cursor, layer, GO. */
+    assert(strcmp(osk_layers[0][0][0].label, "1") == 0);
+    assert(strcmp(osk_layers[0][0][9].label, "0") == 0);
+    assert(strcmp(osk_layers[0][1][0].label, "q") == 0);
+    assert(strcmp(osk_layers[0][1][9].label, "p") == 0);
+    assert(strcmp(osk_layers[0][2][0].label, "a") == 0);
+    assert(strcmp(osk_layers[0][2][9].label, ";") == 0);
+    assert(strcmp(osk_layers[0][3][0].label, "z") == 0);
+    assert(strcmp(osk_layers[0][3][9].label, "/") == 0);
+    char keybuf[16];
+    osk_key_text(&osk_layers[0][0][0], false, keybuf, sizeof(keybuf));
+    assert(strcmp(keybuf, "1") == 0);
+    osk_key_text(&osk_layers[0][0][0], true, keybuf, sizeof(keybuf));
+    assert(strcmp(keybuf, "!") == 0);
+    osk_key_label(&osk_layers[0][0][8], true, keybuf, sizeof(keybuf));
+    assert(strcmp(keybuf, "(") == 0);
+    osk_key_text(&osk_layers[0][2][9], true, keybuf, sizeof(keybuf));
+    assert(strcmp(keybuf, ":") == 0);
+    osk_key_text(&osk_layers[0][3][7], true, keybuf, sizeof(keybuf));
+    assert(strcmp(keybuf, "<") == 0);
+    osk_key_text(&osk_layers[0][3][8], true, keybuf, sizeof(keybuf));
+    assert(strcmp(keybuf, ">") == 0);
+    osk_key_text(&osk_layers[0][3][9], true, keybuf, sizeof(keybuf));
+    assert(strcmp(keybuf, "?") == 0);
 
     send_key(&b, NK_Y, true, 3.7);
     send_key(&b, NK_Y, false, 3.71);
     assert(b.editing);
     assert(b.edit_url[0] == '\0');
 
-    /* Initial selection is "q"; move down to row 1 col 0 ("a") and type. */
-    send_key(&b, NK_DOWN, true, 3.715);
-    send_key(&b, NK_DOWN, false, 3.718);
+    /* Initial selection is row 0 col 0 ("1"); type it, then backspace. */
+    send_key(&b, NK_A, true, 3.712);
+    send_key(&b, NK_A, false, 3.713);
+    assert(strcmp(b.edit_url, "1") == 0);
+    send_key(&b, NK_B, true, 3.714);
+    send_key(&b, NK_B, false, 3.715);
+    assert(b.edit_url[0] == '\0');
+
+    /* Move down to row 2 col 0 ("a") and type. */
+    for (int i = 0; i < 2; i++) {
+        send_key(&b, NK_DOWN, true, 3.716 + i * 0.01);
+        send_key(&b, NK_DOWN, false, 3.718 + i * 0.01);
+    }
     send_key(&b, NK_A, true, 3.72);
     send_key(&b, NK_A, false, 3.73);
     assert(strcmp(b.edit_url, "a") == 0);
 
-    /* Row 1 col 0 -> row 4 col 0 (SHIFT) -> col 1 (.com). */
-    for (int i = 0; i < 3; i++) {
+    /* Row 2 col 0 -> row 4 col 0 (SHIFT) -> col 1 (.com). */
+    for (int i = 0; i < 2; i++) {
         send_key(&b, NK_DOWN, true, 3.74 + i * 0.01);
         send_key(&b, NK_DOWN, false, 3.745 + i * 0.01);
     }
@@ -126,11 +155,11 @@ int main(void)
     send_key(&b, NK_A, false, 3.815);
     assert(strcmp(b.edit_url, "a.com") == 0);
 
-    /* One-shot shift, then row 4 col 1 -> row 1 col 1 -> col 0 ("a"). */
+    /* One-shot shift, then row 4 col 1 -> row 2 col 1 -> col 0 ("a"). */
     send_key(&b, NK_SELECT, true, 3.82);
     send_key(&b, NK_SELECT, false, 3.825);
     assert(b.osk_shift);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 2; i++) {
         send_key(&b, NK_UP, true, 3.83 + i * 0.01);
         send_key(&b, NK_UP, false, 3.835 + i * 0.01);
     }

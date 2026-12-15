@@ -165,6 +165,9 @@ statically linked; only libc/libm/libpthread should be dynamic.
   page; repeated `e` artifacts in Projects/Retro/Console/Forgejo are gone,
   Nerd icons and UTF-8 text render cleanly. Host generator now self-checks
   packed rows against Pillow masks for every glyph.
+- KF1 device test: US-style OSK rendered on device (number row top, QWERTY
+  rows, bottom shortcuts, shifted symbols) and host `test_browser`/render/
+  form suites pass.
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
   mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,

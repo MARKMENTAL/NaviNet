@@ -280,6 +280,14 @@ dynamically; vendor everything else statically.
   Source Nerd font licenses/notice are in `app/licenses/`; current stripped
   package ~3.9 MB (~6.8 MB unstripped), release zip ~1.6 MB (M6 approved 3–4 MB
   binary budget).
+- KF1 OSK layout: 5×10 US-style keyboard (`struct osk_key` now has optional
+  `shift_label`/`shift_text` for non-letter shifted symbols): row0 `1..0`,
+  row1 `qwertyuiop`, row2 `asdfghjkl;`, row3 `zxcvbnm,./`, row4
+  SHIFT/.com/.org/.net/www./https:/http:///?/= (kept shortcut row). SELECT
+  shifts letters uppercase and US symbols (`1`→`!`, `;`→`:`, `,`→`<`, `.`→`>`,
+  `/`→`?`, `=`→`+`); L2/R2 symbols layer retained for extra characters.
+  Tests updated in test_browser/test_form/test_render; device OSK screenshot
+  verified.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body

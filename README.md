@@ -48,7 +48,7 @@ NaviNet writes its settings, bookmarks, screenshots and logs under `NaviNet/data
 - **Fonts & UTF-8** — four selectable page families: **Terminus** (broad BMP Unicode), **ProggyClean CE Nerd Font**, **BigBlueTermPlus Nerd Font** and **DepartureMono Nerd Font** (BMP UTF-8 plus Powerline/PUA/Nerd icons, with Terminus fallback).
 - **Themes** — 39 terminal-style color themes plus Default, recoloring the page **and** the browser header, footer, scrollbars, form controls and on-screen keyboard.
 - **Direct networking** — HTTP/1.1 with redirects and chunked bodies, TLS 1.2/1.3 via trimmed mbedTLS, bundled Mozilla CA roots and hostname verification.
-- **Handheld UI** — gamepad pointer, QWERTY/symbol on-screen keyboard, smooth scrolling, dirty-rect redraws, low idle CPU and a single stripped ARM binary.
+- **Handheld UI** — gamepad pointer, US-style QWERTY on-screen keyboard (number row on top, shifted US symbols, symbols layer for extras), smooth scrolling, dirty-rect redraws, low idle CPU and a single stripped ARM binary.
 
 ## Controls
 
@@ -73,7 +73,7 @@ NaviNet writes its settings, bookmarks, screenshots and logs under `NaviNet/data
 
 Moving the pointer near the top/bottom of the viewport auto-scrolls.
 
-**On-screen keyboard**
+**On-screen keyboard** — US-style 5×10 layout with the number row on top, QWERTY rows below, shift for uppercase and US shifted symbols (`!@#$…`, `:`/`<`/`>`/`?`), and L2/R2 for the extra symbols layer.
 
 | Button | Action |
 |---|---|
