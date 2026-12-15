@@ -1,5 +1,6 @@
 #include "ui/browser.h"
 #include "ui/demo.h"
+#include "ui/osk.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -72,15 +73,26 @@ int main(void)
     assert(browser_take_pending(&b, pending, sizeof(pending)));
     assert(strcmp(pending, "navinet://start") == 0);
 
-    /* OSK editor: type "a.com", shift, backspace, cursor, layer, GO. */
+    /* OSK editor: QWERTY layer, type "a.com", shift, backspace, cursor, layer, GO. */
+    assert(strcmp(osk_layers[0][0][0].label, "q") == 0);
+    assert(strcmp(osk_layers[0][0][9].label, "p") == 0);
+    assert(strcmp(osk_layers[0][1][0].label, "a") == 0);
+    assert(strcmp(osk_layers[0][2][0].label, "z") == 0);
+
     send_key(&b, NK_Y, true, 3.7);
     send_key(&b, NK_Y, false, 3.71);
     assert(b.editing);
     assert(b.edit_url[0] == '\0');
+
+    /* Initial selection is "q"; move down to row 1 col 0 ("a") and type. */
+    send_key(&b, NK_DOWN, true, 3.715);
+    send_key(&b, NK_DOWN, false, 3.718);
     send_key(&b, NK_A, true, 3.72);
     send_key(&b, NK_A, false, 3.73);
     assert(strcmp(b.edit_url, "a") == 0);
-    for (int i = 0; i < 4; i++) {
+
+    /* Row 1 col 0 -> row 4 col 0 (SHIFT) -> col 1 (.com). */
+    for (int i = 0; i < 3; i++) {
         send_key(&b, NK_DOWN, true, 3.74 + i * 0.01);
         send_key(&b, NK_DOWN, false, 3.745 + i * 0.01);
     }
@@ -90,10 +102,11 @@ int main(void)
     send_key(&b, NK_A, false, 3.815);
     assert(strcmp(b.edit_url, "a.com") == 0);
 
+    /* One-shot shift, then row 4 col 1 -> row 1 col 1 -> col 0 ("a"). */
     send_key(&b, NK_SELECT, true, 3.82);
     send_key(&b, NK_SELECT, false, 3.825);
     assert(b.osk_shift);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
         send_key(&b, NK_UP, true, 3.83 + i * 0.01);
         send_key(&b, NK_UP, false, 3.835 + i * 0.01);
     }

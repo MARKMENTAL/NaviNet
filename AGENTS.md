@@ -101,7 +101,7 @@ dynamically; vendor everything else statically.
 - Browser controls (M2): D-pad moves the pointer (accelerating), L1/R1 scroll
   while held, SELECT+L1/R1 page, SELECT+D-pad 32 px, Y/X opens the OSK/address
   bar, START reloads, MENU loads `navinet://start`, SELECT+MENU quits. While
-  editing: D-pad selects keys, A types, B backspace, Y space, START go,
+  editing: D-pad selects keys on the QWERTY/symbol layers, A types, B backspace, Y space, START go,
   SELECT shift, L1/R1 caret, L2/R2 layer, X/MENU cancel. A/B link clicks and
   history remain placeholders until M3.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body

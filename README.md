@@ -35,10 +35,10 @@ What works:
   bold/small/link styling are mapped into NaviNet's document model. Named and
   numeric entities are decoded; charsets fall back from UTF-8 to
   ISO-8859-1/Windows-1252 using HTTP headers or `<meta>`.
-- **On-screen keyboard:** 10-column D-pad keyboard with letter/symbol layers,
-  one-shot shift, caret movement, backspace, `.com/.org/.net/www./https:/http:`
-  shortcuts, and a horizontal-scrolling address field. Press **Y** or **X** to
-  open it.
+- **On-screen keyboard:** 10-column D-pad keyboard with a QWERTY letter layer,
+  a symbols layer, one-shot shift, caret movement, backspace,
+  `.com/.org/.net/www./https:/http:` shortcuts, and a horizontal-scrolling
+  address field. Press **Y** or **X** to open it.
 - **Browser flow:** a local "Loading…" page is shown before the blocking fetch;
   START reloads the current URL, MENU returns to the built-in start page, and
   SELECT+MENU quits.
