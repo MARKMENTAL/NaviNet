@@ -76,6 +76,14 @@ struct browser {
     bool held_r1;
     bool select_held;
 
+    /* KF/QSI double-tap state for L1 (top) and R1 (bottom). */
+    double l1_tap_press;
+    double l1_last_tap;
+    double r1_tap_press;
+    double r1_last_tap;
+    bool l1_tap_suppress;
+    bool r1_tap_suppress;
+
     bool editing;
     struct form_control *edit_control; /* non-NULL when editing a form field */
     char edit_url[BROWSER_URL_MAX];

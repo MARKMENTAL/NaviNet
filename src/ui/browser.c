@@ -24,6 +24,9 @@
 #define OSK_GAP_X 2
 #define OSK_GAP_Y 4
 
+#define QUICKSCROLL_TAP_MAX 0.30
+#define QUICKSCROLL_DOUBLE_GAP 0.35
+
 static const char *text_size_name(enum text_size_mode mode)
 {
     switch (mode) {
@@ -588,6 +591,12 @@ static void clear_held(struct browser *b)
     b->held_right = false;
     b->held_l1 = false;
     b->held_r1 = false;
+    b->l1_tap_press = 0.0;
+    b->l1_last_tap = 0.0;
+    b->r1_tap_press = 0.0;
+    b->r1_last_tap = 0.0;
+    b->l1_tap_suppress = false;
+    b->r1_tap_suppress = false;
 }
 
 static void browser_update_hover(struct browser *b)
@@ -1147,8 +1156,38 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         case NK_DOWN: b->held_down = false; break;
         case NK_LEFT: b->held_left = false; break;
         case NK_RIGHT: b->held_right = false; break;
-        case NK_L1: b->held_l1 = false; break;
-        case NK_R1: b->held_r1 = false; break;
+        case NK_L1:
+            if (b->l1_tap_suppress) {
+                b->l1_tap_suppress = false;
+                b->l1_tap_press = 0.0;
+                b->l1_last_tap = 0.0;
+            } else {
+                if (b->l1_tap_press > 0.0 && now >= b->l1_tap_press &&
+                    now - b->l1_tap_press <= QUICKSCROLL_TAP_MAX) {
+                    b->l1_last_tap = now;
+                } else {
+                    b->l1_last_tap = 0.0;
+                }
+                b->l1_tap_press = 0.0;
+            }
+            b->held_l1 = false;
+            break;
+        case NK_R1:
+            if (b->r1_tap_suppress) {
+                b->r1_tap_suppress = false;
+                b->r1_tap_press = 0.0;
+                b->r1_last_tap = 0.0;
+            } else {
+                if (b->r1_tap_press > 0.0 && now >= b->r1_tap_press &&
+                    now - b->r1_tap_press <= QUICKSCROLL_TAP_MAX) {
+                    b->r1_last_tap = now;
+                } else {
+                    b->r1_last_tap = 0.0;
+                }
+                b->r1_tap_press = 0.0;
+            }
+            b->held_r1 = false;
+            break;
         default: break;
         }
         return;
@@ -1195,6 +1234,9 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         break;
     case NK_L1:
         if (b->select_held) {
+            b->l1_tap_press = 0.0;
+            b->l1_last_tap = 0.0;
+            b->l1_tap_suppress = false;
             int old_scroll = b->scroll_y;
             b->scroll_y -= b->viewport_h - 32;
             clamp_scroll(b);
@@ -1202,11 +1244,26 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
             browser_update_hover(b);
             set_status(b, now, "page up");
         } else if (!b->held_l1) {
-            b->held_l1 = true;
+            if (b->l1_last_tap > 0.0 && now >= b->l1_last_tap &&
+                now - b->l1_last_tap <= QUICKSCROLL_DOUBLE_GAP) {
+                b->l1_tap_suppress = true;
+                b->l1_tap_press = 0.0;
+                b->l1_last_tap = 0.0;
+                b->held_l1 = false;
+                browser_set_scroll(b, 0);
+                set_status(b, now, "Top");
+            } else {
+                b->l1_tap_press = now;
+                b->l1_last_tap = 0.0;
+                b->held_l1 = true;
+            }
         }
         break;
     case NK_R1:
         if (b->select_held) {
+            b->r1_tap_press = 0.0;
+            b->r1_last_tap = 0.0;
+            b->r1_tap_suppress = false;
             int old_scroll = b->scroll_y;
             b->scroll_y += b->viewport_h - 32;
             clamp_scroll(b);
@@ -1214,7 +1271,19 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
             browser_update_hover(b);
             set_status(b, now, "page down");
         } else if (!b->held_r1) {
-            b->held_r1 = true;
+            if (b->r1_last_tap > 0.0 && now >= b->r1_last_tap &&
+                now - b->r1_last_tap <= QUICKSCROLL_DOUBLE_GAP) {
+                b->r1_tap_suppress = true;
+                b->r1_tap_press = 0.0;
+                b->r1_last_tap = 0.0;
+                b->held_r1 = false;
+                browser_set_scroll(b, b->max_scroll);
+                set_status(b, now, "Bottom");
+            } else {
+                b->r1_tap_press = now;
+                b->r1_last_tap = 0.0;
+                b->held_r1 = true;
+            }
         }
         break;
     case NK_MENU:

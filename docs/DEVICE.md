@@ -168,6 +168,9 @@ statically linked; only libc/libm/libpthread should be dynamic.
 - KF1 device test: US-style OSK rendered on device (number row top, QWERTY
   rows, bottom shortcuts, shifted symbols) and host `test_browser`/render/
   form suites pass.
+- QSI1 device sanity: ARM build/package deployed; host `test_browser` verifies
+  double-tap L1 top / R1 bottom, long-hold and tap-gap rejection, SELECT+L1/R1
+  paging isolation. OSK caret tests still pass.
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
   mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,

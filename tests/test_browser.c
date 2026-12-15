@@ -285,6 +285,61 @@ int main(void)
     assert(browser_take_pending(&b, pending, sizeof(pending)));
     assert(strcmp(pending, "https://other.example/") == 0);
 
+    /* QSI1: double-tap L1 jumps to top, double-tap R1 jumps to bottom. */
+    browser_commit_document(&b, test_page_document());
+    assert(b.max_scroll > 0);
+    int max_scroll = b.max_scroll;
+    browser_set_scroll(&b, max_scroll / 2);
+
+    send_key(&b, NK_L1, true, 10.0);
+    send_key(&b, NK_L1, false, 10.03);
+    send_key(&b, NK_L1, true, 10.10);
+    send_key(&b, NK_L1, false, 10.13);
+    assert(b.scroll_y == 0);
+    assert(strstr(b.status, "Top") != NULL);
+    assert(!b.held_l1);
+
+    browser_set_scroll(&b, 200);
+    send_key(&b, NK_R1, true, 10.2);
+    send_key(&b, NK_R1, false, 10.23);
+    send_key(&b, NK_R1, true, 10.30);
+    send_key(&b, NK_R1, false, 10.33);
+    assert(b.scroll_y == max_scroll);
+    assert(strstr(b.status, "Bottom") != NULL);
+    assert(!b.held_r1);
+
+    /* A long hold is not a tap. */
+    browser_set_scroll(&b, 150);
+    send_key(&b, NK_L1, true, 10.4);
+    send_key(&b, NK_L1, false, 10.75);
+    send_key(&b, NK_L1, true, 10.8);
+    send_key(&b, NK_L1, false, 10.83);
+    assert(b.scroll_y == 150);
+
+    /* Two taps spaced beyond the double-tap window do not jump. */
+    browser_set_scroll(&b, 150);
+    send_key(&b, NK_R1, true, 10.9);
+    send_key(&b, NK_R1, false, 10.93);
+    send_key(&b, NK_R1, true, 11.4);
+    send_key(&b, NK_R1, false, 11.43);
+    assert(b.scroll_y == 150);
+
+    /* SELECT + L1 still pages and does not trigger quick-scroll. */
+    browser_set_scroll(&b, max_scroll);
+    send_key(&b, NK_L1, true, 11.6);
+    send_key(&b, NK_L1, false, 11.63);
+    send_key(&b, NK_SELECT, true, 11.65);
+    send_key(&b, NK_L1, true, 11.66);
+    send_key(&b, NK_L1, false, 11.67);
+    send_key(&b, NK_SELECT, false, 11.68);
+    int expected_page = max_scroll - (b.viewport_h - 32);
+    if (expected_page < 0) {
+        expected_page = 0;
+    }
+    assert(b.scroll_y == expected_page);
+    assert(expected_page > 0);
+    assert(strstr(b.status, "page up") != NULL);
+
     /* SELECT + MENU quits. */
     assert(!b.quit);
     send_key(&b, NK_SELECT, true, 4.0);

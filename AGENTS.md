@@ -121,7 +121,8 @@ dynamically; vendor everything else statically.
   browser translates by `viewport_y - scroll_y` and clips to the viewport.
 - Browser controls (M3): D-pad moves the pointer, hovering a link outlines it
   and shows the target in the status bar; A opens the link, B goes back,
-  SELECT+B goes forward, L1/R1 scroll while held, SELECT+L1/R1 page,
+  SELECT+B goes forward, L1/R1 scroll while held (double-tap L1 = top,
+  double-tap R1 = bottom via QSI1 tap state; SELECT+L1/R1 page),
   SELECT+D-pad 32 px, Y/X opens the OSK/address bar, SELECT+X toggles images
   and reloads, START reloads, MENU loads `navinet://start`, SELECT+MENU quits.
   While editing: D-pad selects keys on the QWERTY/symbol layers, A types,
@@ -288,6 +289,13 @@ dynamically; vendor everything else statically.
   `/`→`?`, `=`→`+`); L2/R2 symbols layer retained for extra characters.
   Tests updated in test_browser/test_form/test_render; device OSK screenshot
   verified.
+- QSI1 quick-scroll: `browser` tracks `l1/r1_tap_press`, `l1/r1_last_tap`,
+  `l1/r1_tap_suppress` (cleared by `clear_held` on load/editor). A quick tap is
+  press→release ≤0.30 s; a second non-SELECT press within 0.35 s of the tap
+  release jumps to top (L1) or `max_scroll` (R1) via `browser_set_scroll` and
+  sets status `Top`/`Bottom`, suppressing hold-scroll until release. Long
+  holds, slow taps, SELECT+L1/R1 paging and OSK L1/R1 caret movement do not
+  trigger quick-scroll. Tested in `tests/test_browser.c`.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body
