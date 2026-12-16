@@ -148,6 +148,7 @@ struct document {
     struct block_list body;
     const char *title;
     const char *url;
+    const char *body_onload; /* raw <body onload="..."> expression, if any */
     char **owned;
     int nowned;
     int owned_capacity;

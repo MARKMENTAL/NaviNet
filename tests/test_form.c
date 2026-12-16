@@ -493,11 +493,106 @@ static void test_form_interaction(void)
     browser_free(&b);
 }
 
+
+static void test_onload_compat(void)
+{
+    /* Exact loading-page pattern: body onload submits a hidden POST form. */
+    const char *loading_html =
+        "<html><head><title>Generating Image...</title></head>"
+        "<body onload=\"document.forms[0].submit();\">"
+        "<h1>Generating Your Image...</h1>"
+        "<form method=\"post\" action=\"generate.php\">"
+        "<input type=\"hidden\" name=\"prompt\" value=\"a &amp; b\">"
+        "<input type=\"hidden\" name=\"size\" value=\"512\">"
+        "</form></body></html>";
+    struct document *doc = html_parse_document(loading_html, strlen(loading_html),
+                                               "http://example.com/app/loading.php",
+                                               "loading");
+    assert(doc != NULL && doc->nforms == 1);
+    assert(doc->body_onload != NULL);
+    assert(strcmp(doc->body_onload, "document.forms[0].submit();") == 0);
+
+    struct browser b;
+    browser_init(&b, doc, 640, 480);
+    struct browser_request req;
+    assert(browser_take_request(&b, &req));
+    assert(req.method == BROWSER_METHOD_POST);
+    assert(strcmp(req.url, "http://example.com/app/generate.php") == 0);
+    assert(strcmp(req.body, "prompt=a+%26+b&size=512") == 0);
+    assert(req.body_len == strlen(req.body));
+    assert(strstr(b.status, "Submitting") != NULL);
+    assert(!browser_take_request(&b, &req));
+    browser_free(&b);
+
+    /* Id/name lookup, whitespace, both quote styles, and multiple statements. */
+    const char *named_html =
+        "<html><body onload=\"\n document.forms [ 'first' ] . submit ( ) ;\n"
+        "document.forms[&quot;second&quot;] . submit ( ) ; \n\">"
+        "<form id=\"first\" action=\"/one\" method=\"get\">"
+        "<input name=\"x\" value=\"1\"></form>"
+        "<form name=\"second\" action=\"/two\" method=\"post\">"
+        "<input name=\"y\" value=\"2\"></form>"
+        "</body></html>";
+    doc = html_parse_document(named_html, strlen(named_html),
+                              "https://example.com/page", "named");
+    assert(doc != NULL && doc->nforms == 2);
+    browser_init(&b, doc, 640, 480);
+    assert(browser_take_request(&b, &req));
+    assert(req.method == BROWSER_METHOD_POST);
+    assert(strcmp(req.url, "https://example.com/two") == 0);
+    assert(strcmp(req.body, "y=2") == 0);
+    assert(!browser_take_request(&b, &req));
+    browser_free(&b);
+
+    /* GET auto-submit through the browser_commit_document load path. */
+    const char *get_html =
+        "<html><body onload=\"document.forms[0].submit()\">"
+        "<form action=\"/search?old=1\" method=\"get\">"
+        "<input name=\"q\" value=\"hello world\"></form>"
+        "</body></html>";
+    struct document *start = doc_create("Start", "navinet://start");
+    assert(start != NULL);
+    browser_init(&b, start, 640, 480);
+    doc = html_parse_document(get_html, strlen(get_html),
+                              "https://example.com/form", "get");
+    assert(doc != NULL);
+    browser_commit_document(&b, doc);
+    assert(browser_take_request(&b, &req));
+    assert(req.method == BROWSER_METHOD_GET);
+    assert(strcmp(req.url, "https://example.com/search?q=hello+world") == 0);
+    assert(req.body_len == 0);
+    browser_free(&b);
+
+    /* Unsupported or malformed onload expressions do not navigate. */
+    const char *ignored = "<html><body onload=\"%s\">"
+                          "<form action=\"/x\" method=\"get\">"
+                          "<input name=\"q\" value=\"1\"></form>"
+                          "</body></html>";
+    const char *bad_exprs[] = {
+        "alert('x');",
+        "document.forms[3].submit();",
+        "document.forms['missing'].submit();",
+        "document.forms[0].submit(",
+        "window.onload = function(){ document.forms[0].submit(); };",
+        "document.forms[0].submit(); bogus();",
+    };
+    for (size_t i = 0; i < sizeof(bad_exprs) / sizeof(bad_exprs[0]); i++) {
+        char buf[512];
+        snprintf(buf, sizeof(buf), ignored, bad_exprs[i]);
+        doc = html_parse_document(buf, strlen(buf), "https://example.com/page", "bad");
+        assert(doc != NULL && doc->nforms == 1);
+        browser_init(&b, doc, 640, 480);
+        assert(!browser_take_request(&b, &req));
+        browser_free(&b);
+    }
+}
+
 int main(void)
 {
     test_form_parse();
     test_form_query();
     test_form_interaction();
+    test_onload_compat();
     printf("test_form: ok\n");
     return 0;
 }

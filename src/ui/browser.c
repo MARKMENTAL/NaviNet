@@ -2,6 +2,7 @@
 #include "ui/browser.h"
 
 #include "form/form.h"
+#include "html/js_compat.h"
 #include "image/image.h"
 #include "net/url.h"
 #include "platform/log.h"
@@ -1539,6 +1540,25 @@ static void browser_dispatch_load_events(struct browser *b)
     }
 }
 
+static void browser_run_onload_shim(struct browser *b)
+{
+    if (b == NULL || b->doc == NULL || b->doc->body_onload == NULL) {
+        return;
+    }
+    struct js_compat_result result;
+    char err[160];
+    err[0] = '\0';
+    if (js_compat_eval_onload(b->doc, b->doc->body_onload, &result, err,
+                              sizeof(err)) != 0) {
+        log_error("jdfc1 onload: %s",
+                  err[0] != '\0' ? err : "unsupported expression");
+        return;
+    }
+    for (int i = 0; i < result.nforms; i++) {
+        submit_form(b, result.forms[i], NULL, b->last_now);
+    }
+}
+
 static void browser_relayout(struct browser *b)
 {
     find_reset(b);
@@ -1596,6 +1616,7 @@ void browser_init(struct browser *b, struct document *doc, int screen_w, int scr
     }
     browser_update_hover(b);
     browser_dispatch_load_events(b);
+    browser_run_onload_shim(b);
 }
 
 void browser_free(struct browser *b)
@@ -1649,6 +1670,7 @@ void browser_load_document(struct browser *b, struct document *doc)
     browser_relayout(b);
     browser_update_hover(b);
     browser_dispatch_load_events(b);
+    browser_run_onload_shim(b);
 }
 
 void browser_commit_document(struct browser *b, struct document *doc)

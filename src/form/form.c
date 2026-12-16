@@ -38,6 +38,7 @@ void form_free(struct form *form)
         return;
     }
     DMFM_FREE(form->action);
+    DMFM_FREE(form->name);
     DMFM_FREE(form->method);
     for (int i = 0; i < form->ncontrols; i++) {
         control_free(form->controls[i]);
@@ -54,6 +55,16 @@ void form_set_action(struct form *form, const char *action)
     char *copy = dup_str(action);
     DMFM_FREE(form->action);
     form->action = copy;
+}
+
+void form_set_name(struct form *form, const char *name)
+{
+    if (form == NULL) {
+        return;
+    }
+    char *copy = dup_str(name);
+    DMFM_FREE(form->name);
+    form->name = copy;
 }
 
 void form_set_method(struct form *form, const char *method)

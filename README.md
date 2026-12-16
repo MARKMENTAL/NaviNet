@@ -44,6 +44,7 @@ NaviNet writes its settings, bookmarks, screenshots and logs under `NaviNet/data
 - **Real tables** — `colspan`/`rowspan`, captions, borders, cellpadding/cellspacing, alignment, table/cell backgrounds, width attributes and nested tables.
 - **Images** — PNG, GIF (first frame), JPEG and BMP with scaling, borders, left/right floats, `alt` fallback and an images on/off setting.
 - **Interactive forms** — text, password, hidden, checkbox, radio, select, textarea, submit, reset, button and image controls; on-screen keyboard editing; GET and POST submission (`application/x-www-form-urlencoded`).
+- **Legacy form auto-submit (JDFC1)** — a narrow `<body onload="document.forms[...].submit()">` compatibility shim auto-submits indexed or id/name forms through the normal GET/POST path; it is not a general JavaScript interpreter.
 - **Bookmarks & start page** — `SELECT + A` toggles a bookmark for the current http/https page. The generated start page offers FrogFind search, saved bookmarks, quick links, settings and a theme picker.
 - **Fonts & UTF-8** — four selectable page families: **Terminus** (broad BMP Unicode), **ProggyClean CE Nerd Font**, **BigBlueTermPlus Nerd Font** and **DepartureMono Nerd Font** (BMP UTF-8 plus Powerline/PUA/Nerd icons, with Terminus fallback).
 - **Themes** — 39 terminal-style color themes plus Default, recoloring the page **and** the browser header, footer, scrollbars, form controls and on-screen keyboard.
@@ -116,7 +117,7 @@ theme=Default
 
 ## Known limits
 
-- No JavaScript, cookies/login sessions, downloads, PDFs, file uploads or multipart/form-data.
+- No general JavaScript (only the JDFC1 `<body onload>` `document.forms[...].submit()` auto-submit shim), cookies/login sessions, downloads, PDFs, file uploads or multipart/form-data.
 - No local `file://` browser yet; pages should be hosted or served over HTTP/HTTPS (a LAN web server works well for offline sheets).
 - No modern CSS engine; table `border` is drawn as a 1 px grid, `nowrap` and row-level align attributes are not implemented, and table widths use an intrinsic estimator.
 - Forms submit as `application/x-www-form-urlencoded` via GET or POST. POST bodies reuse the 4 KB form buffer; 301/302/303 redirects switch POST to GET and 307/308 preserve POST, and URL-only history means Back/Forward/Reload re-request pages as GET. `<select>` cycles options rather than opening a popup; multipart/form-data, file inputs, multi-select and image-submit coordinates are not implemented.

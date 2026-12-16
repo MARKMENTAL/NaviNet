@@ -226,6 +226,17 @@ statically linked; only libc/libm/libpthread should be dynamic.
   content type and body. The deployed app also loaded the fixture form over
   HTTP with `make shot`. Host `test_http`/`test_form` and all 23 suites pass
   (including `NAVINET_DMFM_GUARD=1`).
+- JDFC1 device test: ARM package deployed (~4.05 MB stripped). Cross-compiled
+  `test_form` passed on-device including the new onload compatibility cases. A
+  local `/app/loading.php` fixture matched the PHP loading page (hidden POST
+  form, `body onload="document.forms[0].submit();"`, `<noscript>` fallback);
+  the device harness loaded it, auto-queued
+  `POST http://REDACTED_DEV_HOST:8765/app/generate.php` with body
+  `prompt=a+%26+b&size=512` (23 bytes), received the POST echo response and
+  rendered a screenshot showing “Image Generated”, `method=POST`,
+  `type=application/x-www-form-urlencoded` and the echoed body. Server log
+  confirmed `POST /app/generate.php` after `GET /app/loading.php`. Host
+  `test_form` passes normal and `NAVINET_DMFM_GUARD=1`; all 23 suites pass.
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
   mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,

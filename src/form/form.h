@@ -50,6 +50,7 @@ struct form_control {
 
 struct form {
     char *action;
+    char *name;
     char *method; /* "get" or "post" */
     struct form_control **controls;
     int ncontrols;
@@ -69,6 +70,7 @@ struct form_option *form_control_add_option(struct form_control *control,
                                              const char *text, const char *value);
 void form_control_select_option(struct form_control *control, int index);
 void form_set_action(struct form *form, const char *action);
+void form_set_name(struct form *form, const char *name);
 void form_set_method(struct form *form, const char *method);
 
 /* Display/value helpers. */

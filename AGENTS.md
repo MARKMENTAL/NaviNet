@@ -48,7 +48,7 @@ src/image/             image model, stb_image decode/probe, fallback/attrs; fetc
 src/form/              form/form_control model, options, defaults/reset, query encoding
 third_party/stb/       vendored stb_image.h v2.34 + LICENSE
 src/net/               url, charset, HTTP/1.1 (GET/POST), mbedTLS TLS/config, fetch-to-document loader
-src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names
+src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names, JDFC1 onload forms shim
 src/ui/                browser chrome/state, OSK, start page, playground, themes, bookmarks, settings, storage, pointer, test pattern
 src/script/            CRustScript: value model, lexer, AST/parser, type checker, bytecode compiler, VM/builtins, DOM host, runtime arenas
 third_party/gumbo/     vendored Gumbo 0.10.1 (src/, COPYING)
@@ -459,6 +459,28 @@ dynamically; vendor everything else statically.
   rejection and pending-request handoff. Passes host normal and
   `NAVINET_DMFM_GUARD=1`; cross-compiled tests and a local HTTP POST echo fixture
   with a UI submit harness verified POST on-device (see `docs/DEVICE.md`).
+- JDFC1 legacy form auto-submit: `document` now records the raw `<body
+  onload="...">` attribute (`body_onload`, owned via `doc_strdup_len`) and
+  `struct form` stores its `name` attribute (`form_set_name`) alongside the
+  existing id/dom element mapping. `src/html/js_compat.{c,h}` implements a
+  deliberately narrow evaluator (not general JS): it accepts whitespace,
+  newlines, optional/extra semicolons and multiple statements of the form
+  `document.forms[0].submit()` or `document.forms["id-or-name"].submit()`
+  (single/double quotes), resolving numeric indexes in document order and
+  string keys against form id/name, with an 8-submit cap and all-or-nothing
+  rejection of malformed/unsupported expressions. `browser` runs this shim at
+  the end of both `browser_init` and `browser_load_document` after layout and
+  CRustScript load events; each target uses the existing `submit_form(...,
+  NULL, ...)` path, reusing PRF1 GET/POST encoding, relative action resolution,
+  submit events, pending requests, redirects and URL-only history. Unsupported
+  expressions are logged (`jdfc1 onload: ...`) and ignored. `tests/test_form.c`
+  covers the exact PHP loading-page pattern (hidden POST fields + relative
+  `generate.php`), whitespace/quotes/multiple statements, id and name lookup,
+  GET via `browser_commit_document`, repeat-load behavior and malformed
+  expressions; all 23 suites pass host normal/`NAVINET_DMFM_GUARD=1` and the
+  cross-compiled `test_form` passes on device. Device fixture verified
+  `loading.php` onload auto-submitting `prompt=a+%26+b&size=512` to
+  `generate.php` and rendering the generated result (see `docs/DEVICE.md`).
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body

@@ -1151,6 +1151,10 @@ static void walk_element_inner(struct builder *b, GumboNode *node,
             GumboAttribute *method = gumbo_get_attribute(&el->attributes, "method");
             form_set_method(form, (method != NULL && method->value != NULL) ? method->value
                                                                              : "get");
+            GumboAttribute *name = gumbo_get_attribute(&el->attributes, "name");
+            if (name != NULL && name->value != NULL) {
+                form_set_name(form, name->value);
+            }
             attach_form_dom(b, node, form);
         }
         struct form *old_form = b->form;
@@ -1664,6 +1668,13 @@ struct document *html_parse_document(const char *html, size_t len, const char *u
         if ((a = gumbo_get_attribute(&body->attributes, "link")) != NULL &&
             html_parse_color(a->value, &rgb)) {
             doc->link_color = DOC_COLOR_SET | rgb;
+        }
+        if ((a = gumbo_get_attribute(&body->attributes, "onload")) != NULL &&
+            a->value != NULL && a->value[0] != '\0') {
+            const char *onload = doc_strdup_len(doc, a->value, strlen(a->value));
+            if (onload != NULL) {
+                doc->body_onload = onload;
+            }
         }
     }
 
