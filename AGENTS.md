@@ -85,7 +85,8 @@ Useful runtime flags/env: `--url URL` (`NAVINET_URL`), `--test-pattern`
 (`NAVINET_TEST_PATTERN=1`) for the M0 diagnostic screen, `--scroll N`
 (`NAVINET_SCROLL=N`), `--insecure` (`NAVINET_INSECURE=1`, debug only),
 `NAVINET_SHOT`, `NAVINET_AUTOSHOT=1`, `NAVINET_CA_BUNDLE`,
-`NAVINET_TIMEOUT_MS`, `NAVINET_SHOW_OSK`, `NAVINET_FB`, `NAVINET_INPUT`,
+`NAVINET_TIMEOUT_MS`/`--timeout MS` (top-level page/form timeout, default
+180000 ms; image/script fetches stay at 15 s), `NAVINET_SHOW_OSK`, `NAVINET_FB`, `NAVINET_INPUT`,
 `NAVINET_DMFM_GUARD=1` (guarded mmap/quarantine mode), `NAVINET_DMFM_STATS=1`
 (log DMFM stats at exit), `NAVINET_DMFM_QBLOCKS`/`NAVINET_DMFM_QBYTES`
 (quarantine limits); build with `DMFM_DISABLED=1` for raw-libc benchmarking.
@@ -502,6 +503,21 @@ dynamically; vendor everything else statically.
   Diffusion Result` HTML with generated image fetched/decoded (64x64) on both
   host and Miyoo Mini Plus; cross-compiled `test_http`/`test_form` and a live
   probe passed on-device. All 23 host suites pass normal/guard.
+- NNTT1 timeout tweak: top-level HTTP request timeout default raised from 30 s
+  to 180 s in `main.c` and `http.c` (`DEFAULT_TIMEOUT_MS`); image/external
+  script fetches keep explicit 15 s opts. `main.c` usage/arg parser adds
+  `--timeout MS` (positive validation) alongside `NAVINET_TIMEOUT_MS`. Timeout
+  errors now include the configured limit (`timed out after 180 s`,
+  `TLS handshake timed out after ...`, connect timeout formatting; sub-second
+  limits show ms) via `format_timeout_ms`/`stream_set_timeout_error`.
+  `tests/test_http.c` adds a delayed loopback response test: 400 ms delay with
+  100 ms timeout fails with `timed out after 100 ms`, while 200 ms delay with
+  1 s timeout succeeds. Verified against the live PHP target with LORA prompt
+  `[ZhengILLUS:0.75] a highly detailed cyberpunk city at night, neon
+  reflections, cinematic lighting` at 768x768, 35 steps (curl measured ~29.9 s,
+  right at the old 30 s limit): host and device probes succeed with the new
+  180 s default, result page and 768x768 generated image load; all 23 host
+  suites pass normal/guard.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body

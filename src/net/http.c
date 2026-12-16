@@ -31,7 +31,7 @@
 #define NAVINET_VERSION "dev"
 #endif
 
-#define DEFAULT_TIMEOUT_MS 30000
+#define DEFAULT_TIMEOUT_MS 180000
 #define DEFAULT_MAX_BODY (2u * 1024u * 1024u)
 #define MAX_HEADER_BYTES 65536
 #define MAX_REDIRECTS 6
@@ -64,6 +64,7 @@ struct stream {
     bool tls;
     mbedtls_ssl_context *ssl;
     int64_t deadline_ms;
+    int timeout_ms;
     char error[200];
 };
 
@@ -83,6 +84,24 @@ static int64_t now_ms(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static void format_timeout_ms(int timeout_ms, char *out, size_t cap)
+{
+    if (out == NULL || cap == 0) {
+        return;
+    }
+    if (timeout_ms <= 0) {
+        snprintf(out, cap, "0 ms");
+    } else if (timeout_ms >= 1000) {
+        if (timeout_ms % 1000 == 0) {
+            snprintf(out, cap, "%d s", timeout_ms / 1000);
+        } else {
+            snprintf(out, cap, "%d.%03d s", timeout_ms / 1000, timeout_ms % 1000);
+        }
+    } else {
+        snprintf(out, cap, "%d ms", timeout_ms);
+    }
 }
 
 static int remaining_ms(int64_t deadline)
@@ -320,8 +339,15 @@ static int connect_host(const struct url *u, int timeout_ms, char *err, size_t e
     }
     freeaddrinfo(res);
     if (fd < 0) {
-        set_err(err, errlen, "cannot connect to %s:%d: %s", u->host, u->port,
-                strerror(last_errno));
+        if (last_errno == ETIMEDOUT) {
+            char tbuf[32];
+            format_timeout_ms(timeout_ms, tbuf, sizeof(tbuf));
+            set_err(err, errlen, "cannot connect to %s:%d: timed out after %s",
+                    u->host, u->port, tbuf);
+        } else {
+            set_err(err, errlen, "cannot connect to %s:%d: %s", u->host, u->port,
+                    strerror(last_errno));
+        }
         return -1;
     }
     return fd;
@@ -379,7 +405,7 @@ static void tls_stop(struct tls_conn *conn)
 }
 
 static int tls_start(struct net_ctx *ctx, int fd, const char *host, int64_t deadline_ms,
-                     struct tls_conn *conn, char *err, size_t errlen)
+                     int timeout_ms, struct tls_conn *conn, char *err, size_t errlen)
 {
     dmfm_memset(conn, 0, sizeof(*conn));
     if (!ctx->tls_ready) {
@@ -427,7 +453,9 @@ static int tls_start(struct net_ctx *ctx, int fd, const char *host, int64_t dead
         if (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE ||
             ret == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) {
             if (remaining_ms(deadline_ms) <= 0) {
-                set_err(err, errlen, "TLS handshake timed out");
+                char tbuf[32];
+                format_timeout_ms(timeout_ms, tbuf, sizeof(tbuf));
+                set_err(err, errlen, "TLS handshake timed out after %s", tbuf);
                 goto fail;
             }
             continue;
@@ -435,6 +463,12 @@ static int tls_start(struct net_ctx *ctx, int fd, const char *host, int64_t dead
         break;
     }
     if (ret != 0) {
+        if (ret == MBEDTLS_ERR_SSL_TIMEOUT) {
+            char tbuf[32];
+            format_timeout_ms(timeout_ms, tbuf, sizeof(tbuf));
+            set_err(err, errlen, "TLS handshake timed out after %s", tbuf);
+            goto fail;
+        }
         uint32_t flags = mbedtls_ssl_get_verify_result(&conn->ssl);
         if (flags != 0 && !ctx->insecure) {
             char info[256];
@@ -477,18 +511,25 @@ static void stream_set_error(struct stream *st, const char *fmt, ...)
     va_end(ap);
 }
 
+static void stream_set_timeout_error(struct stream *st)
+{
+    char tbuf[32];
+    format_timeout_ms(st->timeout_ms, tbuf, sizeof(tbuf));
+    stream_set_error(st, "timed out after %s", tbuf);
+}
+
 static int stream_read(struct stream *st, unsigned char *buf, size_t len)
 {
     for (;;) {
         int rem = remaining_ms(st->deadline_ms);
         if (rem <= 0) {
-            stream_set_error(st, "timed out");
+            stream_set_timeout_error(st);
             return -1;
         }
         if (!st->tls) {
             int w = wait_fd(st->fd, POLLIN, st->deadline_ms);
             if (w == 0) {
-                stream_set_error(st, "timed out");
+                stream_set_timeout_error(st);
                 return -1;
             }
             if (w < 0) {
@@ -516,13 +557,21 @@ static int stream_read(struct stream *st, unsigned char *buf, size_t len)
             int w = wait_fd(st->fd, ret == MBEDTLS_ERR_SSL_WANT_READ ? POLLIN : POLLOUT,
                             st->deadline_ms);
             if (w <= 0) {
-                stream_set_error(st, w == 0 ? "timed out" : "poll failed");
+                if (w == 0) {
+                    stream_set_timeout_error(st);
+                } else {
+                    stream_set_error(st, "poll failed: %s", strerror(errno));
+                }
                 return -1;
             }
             continue;
         }
         if (ret == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) {
             continue;
+        }
+        if (ret == MBEDTLS_ERR_SSL_TIMEOUT) {
+            stream_set_timeout_error(st);
+            return -1;
         }
         char mbuf[128];
         mbed_error_string(ret, mbuf, sizeof(mbuf));
@@ -537,13 +586,13 @@ static int stream_write_all(struct stream *st, const unsigned char *buf, size_t 
     while (off < len) {
         int rem = remaining_ms(st->deadline_ms);
         if (rem <= 0) {
-            stream_set_error(st, "timed out");
+            stream_set_timeout_error(st);
             return -1;
         }
         if (!st->tls) {
             int w = wait_fd(st->fd, POLLOUT, st->deadline_ms);
             if (w == 0) {
-                stream_set_error(st, "timed out");
+                stream_set_timeout_error(st);
                 return -1;
             }
             if (w < 0) {
@@ -570,10 +619,18 @@ static int stream_write_all(struct stream *st, const unsigned char *buf, size_t 
             int w = wait_fd(st->fd, ret == MBEDTLS_ERR_SSL_WANT_READ ? POLLIN : POLLOUT,
                             st->deadline_ms);
             if (w <= 0) {
-                stream_set_error(st, w == 0 ? "timed out" : "poll failed");
+                if (w == 0) {
+                    stream_set_timeout_error(st);
+                } else {
+                    stream_set_error(st, "poll failed: %s", strerror(errno));
+                }
                 return -1;
             }
             continue;
+        }
+        if (ret == MBEDTLS_ERR_SSL_TIMEOUT) {
+            stream_set_timeout_error(st);
+            return -1;
         }
         char mbuf[128];
         mbed_error_string(ret, mbuf, sizeof(mbuf));
@@ -720,7 +777,7 @@ static int do_request(struct net_ctx *ctx, const struct url *u,
     dmfm_memset(&tls, 0, sizeof(tls));
     bool use_tls = strcmp(u->scheme, "https") == 0;
     if (use_tls) {
-        if (tls_start(ctx, fd, u->host, deadline, &tls, err, errlen) != 0) {
+        if (tls_start(ctx, fd, u->host, deadline, timeout_ms, &tls, err, errlen) != 0) {
             close(fd);
             return -1;
         }
@@ -733,6 +790,7 @@ static int do_request(struct net_ctx *ctx, const struct url *u,
     st.tls = use_tls;
     st.ssl = use_tls ? &tls.ssl : NULL;
     st.deadline_ms = deadline;
+    st.timeout_ms = timeout_ms;
 
     char host_header[340];
     format_host_header(u, host_header, sizeof(host_header));

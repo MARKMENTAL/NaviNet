@@ -28,6 +28,8 @@ static bool starts_with_text(const char *text, const char *prefix)
 #define REQ_SEP_LEN 9
 #define CAPTURE_CAP 16384
 
+static int g_test_response_delay_ms = 0;
+
 struct local_server {
     pid_t pid;
     int cap_fd;
@@ -190,6 +192,9 @@ static int run_local_server(int ready_fd, int cap_fd, const char *const *respons
             close(listen_fd);
             return 1;
         }
+        if (g_test_response_delay_ms > 0) {
+            usleep((useconds_t)g_test_response_delay_ms * 1000u);
+        }
         const char *reply = responses[i] != NULL ? responses[i] : "";
         size_t reply_len = strlen(reply);
         if (send_all_fd(conn, reply, reply_len) != (ssize_t)reply_len) {
@@ -284,6 +289,7 @@ static size_t finish_local_server(struct local_server *srv, char *log, size_t ca
 }
 
 #define REQUEST_COPY_CAP 4096
+
 
 static bool copy_request(const char *log, int index, char *out, size_t cap)
 {
@@ -737,6 +743,58 @@ static void test_cookie_bounds(void)
     net_free(net);
 }
 
+
+static void test_timeout_error(void)
+{
+    const char *responses[] = {
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n"
+        "Connection: close\r\n\r\nok",
+    };
+    struct net_ctx *net = test_net();
+    struct http_response resp;
+    char err[200];
+    char url[128];
+    struct http_opts opts;
+
+    struct local_server srv;
+    int port = 0;
+    g_test_response_delay_ms = 400;
+    assert(start_local_server(&srv, responses, 1, &port));
+    g_test_response_delay_ms = 0;
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/slow", port);
+    dmfm_memset(&opts, 0, sizeof(opts));
+    opts.timeout_ms = 100;
+    err[0] = '\0';
+    int rc = http_get(net, url, &opts, &resp, err, sizeof(err));
+    if (rc == 0) {
+        fprintf(stderr, "expected timeout error\n");
+        stop_local_server(&srv);
+    }
+    assert(rc != 0);
+    assert(strstr(err, "timed out after 100 ms") != NULL);
+    stop_local_server(&srv);
+
+    g_test_response_delay_ms = 200;
+    assert(start_local_server(&srv, responses, 1, &port));
+    g_test_response_delay_ms = 0;
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/delayed", port);
+    dmfm_memset(&opts, 0, sizeof(opts));
+    opts.timeout_ms = 1000;
+    err[0] = '\0';
+    rc = http_get(net, url, &opts, &resp, err, sizeof(err));
+    if (rc != 0) {
+        fprintf(stderr, "delayed response failed: %s\n", err);
+        stop_local_server(&srv);
+    }
+    assert(rc == 0);
+    assert(resp.status == 200 && resp.body_len == 2 && memcmp(resp.body, "ok", 2) == 0);
+    http_response_free(&resp);
+    char log[CAPTURE_CAP];
+    finish_local_server(&srv, log, sizeof(log));
+    assert(starts_with_text(log, "GET /delayed HTTP/1.1\r\n"));
+    net_free(net);
+}
+
 static void test_validation_and_limits(void)
 {
     struct net_ctx *net = test_net();
@@ -782,6 +840,7 @@ int main(void)
     test_cookie_redirect_and_paths();
     test_cookie_attributes();
     test_cookie_bounds();
+    test_timeout_error();
     test_validation_and_limits();
     printf("test_http: ok\n");
     return 0;

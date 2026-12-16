@@ -247,6 +247,17 @@ statically linked; only libc/libm/libpthread should be dynamic.
   its `generated_*.jpg` (64x64) fetched/decoded successfully (`loaded=1
   failed=0`). The same live probe passed on host; all 23 host suites pass
   normal and `NAVINET_DMFM_GUARD=1`.
+- NNTT1 device test: complex LORA prompt
+  `[ZhengILLUS:0.75] a highly detailed cyberpunk city at night, neon
+  reflections, cinematic lighting` at 768x768, 35 steps took ~29.9 s on the PHP
+  target (measured at the edge of the old 30 s timeout). With the new 180 s
+  default, host and Miyoo Mini Plus probes completed the full flow:
+  POST `loading.php` -> JDFC1 POST `generate.php` -> `302 result.php` with cookie
+  -> “Stable Diffusion Result” (1629 bytes) and `generated_*.jpg` (67424 bytes,
+  768x768) decoded (`loaded=1 failed=0`). Cross-compiled `test_http`/`test_form`
+  passed on-device, including delayed-response timeout tests; host all 23
+  suites pass normal and `NAVINET_DMFM_GUARD=1`; deployed package ~4.06 MB
+  stripped.
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
   mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,

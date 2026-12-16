@@ -151,6 +151,10 @@ Optional generated data targets: `make fonts` (Terminus), `make nerd-fonts`
 (Pillow/FreeType rasterization from `nerd-fonts/`) and `make themes`
 (`themes.toml` → `src/ui/themes_data.c`).
 
+Top-level page/form requests default to a 180-second network timeout, override
+with `--timeout MS` or `NAVINET_TIMEOUT_MS`; image and external-script fetches
+keep their 15-second limit.
+
 For memory-hardening diagnostics, set `NAVINET_DMFM_GUARD=1` to use guarded
 mmap allocations/quarantine and `NAVINET_DMFM_STATS=1` to log allocation
 statistics at exit. `make DMFM_DISABLED=1 host` builds a raw-libc benchmark

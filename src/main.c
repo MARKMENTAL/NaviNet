@@ -78,6 +78,7 @@ static void usage(const char *argv0)
     printf("  --autoshot       render one frame, save it, and exit\n");
     printf("  --scroll N       initial scroll offset in pixels (env NAVINET_SCROLL)\n");
     printf("  --url URL        load URL at startup (env NAVINET_URL)\n");
+  printf("  --timeout MS     network request timeout in ms (default 180000, env NAVINET_TIMEOUT_MS)\n");
     printf("  --insecure       skip TLS certificate verification (debug only)\n");
     printf("  --test-pattern   show the M0 diagnostic screen instead of the demo page\n");
     printf("  --no-rotate      do not rotate the blit by 180 degrees\n");
@@ -358,7 +359,7 @@ int main(int argc, char **argv)
     dmfm_memset(&app, 0, sizeof(app));
     app.running = true;
     app.shot_path = "data/shot.ppm";
-    app.timeout_ms = 30000;
+    app.timeout_ms = 180000;
 
     const char *fb_path = getenv("NAVINET_FB");
     const char *in_path = getenv("NAVINET_INPUT");
@@ -422,6 +423,13 @@ int main(int argc, char **argv)
             app.initial_scroll = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--url") == 0 && i + 1 < argc) {
             app.start_url = argv[++i];
+        } else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
+            int timeout = atoi(argv[++i]);
+            if (timeout <= 0) {
+                fprintf(stderr, "invalid timeout: %s\n", argv[i]);
+                return 2;
+            }
+            app.timeout_ms = timeout;
         } else if (strcmp(argv[i], "--insecure") == 0) {
             app.insecure = true;
         } else if (strcmp(argv[i], "--test-pattern") == 0) {
