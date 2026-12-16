@@ -631,8 +631,9 @@ dynamically; vendor everything else statically.
   device screenshot harness showed timer-updated DOM text (see
   `docs/DEVICE.md`).
 - GT text race demo: `tests/fixtures/gt_text_race.html` is a standalone
-  embedded-CRustScript offline page (5 cars, 5 laps, 12 sectors/lap) that
-  auto-starts a 3-tick text lights countdown and uses a 250 ms interval timer
+  offline page with external CRustScript `tests/fixtures/gt_text_race.crs`
+  (5 cars, 5 laps, 12 sectors/lap) that auto-starts a 3-tick text lights
+  countdown and uses a 250 ms interval timer
   plus a 13 s stop timeout to simulate a Gran Turismo-style race. It exercises
   functions (`fmt_time`/`two_digit`), mutable arrays for lap/progress/best
   state, `Vec<i32>` bubble-sorted standings, `Vec<String>` rolling event log,
@@ -664,7 +665,8 @@ dynamically; vendor everything else statically.
   state persistence in timer callbacks with DMFM cleanup, randomized race
   fixture repeat-load differences, and playground sample; passes normal,
   `NAVINET_DMFM_GUARD=1`, and on-device. `tests/fixtures/gt_text_race.html`
-  now uses `rand::rng()` for pace rolls, 5% slipstream boosts and start flavor
+  now loads its script externally from `tests/fixtures/gt_text_race.crs` and
+  uses `rand::rng()` for pace rolls, 5% slipstream boosts and start flavor
   messages, producing a different race each load.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.

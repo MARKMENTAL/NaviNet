@@ -305,10 +305,10 @@ statically linked; only libc/libm/libpthread should be dynamic.
 - CRS5 device test: ARM package deployed (~4.09 MB stripped). Cross-compiled
   `test_crs5` passed on-device, including diagnostics, range/float/probability
   checks, RNG timer persistence, playground random sample, and two runs of the
-  randomized `gt_text_race.html` fixture producing different final standings
-  and logs. The updated fixture was copied to
-  `/mnt/SDCARD/NaviNetPages/gt_text_race.html`; host all 27 suites pass normal,
-  and `test_crs5` passes with `NAVINET_DMFM_GUARD=1`.
+  randomized `gt_text_race.html` + external `gt_text_race.crs` fixture
+  producing different final standings and logs. Both files were copied to
+  `/mnt/SDCARD/NaviNetPages/`; host all 27 suites pass normal, and `test_crs5`
+  passes with `NAVINET_DMFM_GUARD=1`.
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
   mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,
