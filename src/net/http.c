@@ -1,6 +1,7 @@
 #include "platform/dmfm.h"
 #include "net/http.h"
 
+#include "net/cookie.h"
 #include "net/url.h"
 #include "platform/log.h"
 
@@ -39,6 +40,7 @@ struct net_ctx {
     mbedtls_x509_crt ca;
     mbedtls_ctr_drbg_context ctr_drbg;
     mbedtls_entropy_context entropy;
+    struct net_cookie_jar cookies;
     bool tls_ready;
     char tls_error[200];
     int timeout_ms;
@@ -144,6 +146,7 @@ struct net_ctx *net_init(const char *ca_bundle_path, int timeout_ms, bool insecu
     if (ctx == NULL) {
         return NULL;
     }
+    net_cookie_jar_init(&ctx->cookies);
     ctx->timeout_ms = timeout_ms > 0 ? timeout_ms : DEFAULT_TIMEOUT_MS;
     ctx->insecure = insecure;
 
@@ -740,7 +743,17 @@ static int do_request(struct net_ctx *ctx, const struct url *u,
     if (ct == NULL || ct[0] == '\0') {
         ct = "application/x-www-form-urlencoded";
     }
-    size_t req_cap = strlen(path) + strlen(host_header) + strlen(ct) + 256;
+    char cookie_value[NET_COOKIE_HEADER_MAX];
+    char cookie_line[NET_COOKIE_HEADER_MAX + 16];
+    size_t cookie_len = net_cookie_build_header(&ctx->cookies, u->host, path, use_tls,
+                                                cookie_value, sizeof(cookie_value));
+    if (cookie_len > 0) {
+        snprintf(cookie_line, sizeof(cookie_line), "Cookie: %s\r\n", cookie_value);
+    } else {
+        cookie_line[0] = '\0';
+    }
+    size_t req_cap = strlen(path) + strlen(host_header) + strlen(ct) +
+                     strlen(cookie_line) + 256;
     char *request = dmfm_malloc(req_cap);
     if (request == NULL) {
         set_err(err, errlen, "out of memory");
@@ -755,11 +768,12 @@ static int do_request(struct net_ctx *ctx, const struct url *u,
                            " (Miyoo Mini Plus; HTML 3.2)\r\n"
                            "Accept: text/html, text/plain;q=0.9, */*;q=0.1\r\n"
                            "Accept-Encoding: identity\r\n"
+                           "%s"
                            "Content-Type: %s\r\n"
                            "Content-Length: %zu\r\n"
                            "Connection: close\r\n"
                            "\r\n",
-                           path, host_header, ct, req_body_len);
+                           path, host_header, cookie_line, ct, req_body_len);
     } else {
         req_len = snprintf(request, req_cap,
                            "GET %s HTTP/1.1\r\n"
@@ -768,9 +782,10 @@ static int do_request(struct net_ctx *ctx, const struct url *u,
                            " (Miyoo Mini Plus; HTML 3.2)\r\n"
                            "Accept: text/html, text/plain;q=0.9, */*;q=0.1\r\n"
                            "Accept-Encoding: identity\r\n"
+                           "%s"
                            "Connection: close\r\n"
                            "\r\n",
-                           path, host_header);
+                           path, host_header, cookie_line);
     }
     if (req_len < 0 || (size_t)req_len >= req_cap) {
         set_err(err, errlen, "request is too long");
@@ -868,6 +883,8 @@ static int do_request(struct net_ctx *ctx, const struct url *u,
                 }
             } else if (strcasecmp(name, "content-encoding") == 0) {
                 snprintf(content_encoding, sizeof(content_encoding), "%s", value);
+            } else if (strcasecmp(name, "set-cookie") == 0) {
+                net_cookie_jar_store(&ctx->cookies, u->host, path, use_tls, value);
             }
         }
         p = next + 1;

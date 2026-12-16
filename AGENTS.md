@@ -47,7 +47,7 @@ src/layout/            recursive layout, float context, line breaking, OP_TEXT/R
 src/image/             image model, stb_image decode/probe, fallback/attrs; fetch in loader (4b)
 src/form/              form/form_control model, options, defaults/reset, query encoding
 third_party/stb/       vendored stb_image.h v2.34 + LICENSE
-src/net/               url, charset, HTTP/1.1 (GET/POST), mbedTLS TLS/config, fetch-to-document loader
+src/net/               url, charset, HTTP/1.1 (GET/POST, bounded cookie jar), mbedTLS TLS/config, fetch-to-document loader
 src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names, JDFC1 onload forms shim
 src/ui/                browser chrome/state, OSK, start page, playground, themes, bookmarks, settings, storage, pointer, test pattern
 src/script/            CRustScript: value model, lexer, AST/parser, type checker, bytecode compiler, VM/builtins, DOM host, runtime arenas
@@ -481,6 +481,27 @@ dynamically; vendor everything else statically.
   cross-compiled `test_form` passes on device. Device fixture verified
   `loading.php` onload auto-submitting `prompt=a+%26+b&size=512` to
   `generate.php` and rendering the generated result (see `docs/DEVICE.md`).
+- BCI1 bounded HTTP cookies: `src/net/cookie.{c,h}` implements a fixed
+  in-memory jar in `struct net_ctx` (`NET_COOKIE_MAX` 16 entries, bounded
+  host/path/name/value; host-only, Path matching, Secure only over HTTPS,
+  `Max-Age<=0` deletion, duplicate replacement, invalid names/values rejected,
+  `Cookie` header capped at `NET_COOKIE_HEADER_MAX`). `http.c` parses every
+  `Set-Cookie` response header in `do_request` before redirect handling (so
+  session cookies from a 302 are available to the next redirect hop), builds a
+  matching `Cookie:` request header, and includes it in request sizing for both
+  GET and POST. Cookies persist for the `net_ctx`/app-run lifetime across page
+  loads, forms, redirects and image fetches; there is no disk persistence or
+  Domain attribute support. `tests/test_http.c` adds loopback tests for
+  `302 + Set-Cookie` redirects (PHP `generate.php -> result.php` pattern),
+  later-request persistence, path scoping, Secure suppression over HTTP,
+  replacement, `Max-Age=0` deletion, invalid/oversized values and jar/header
+  bounds; loopback child now listens before announcing its port to avoid a
+  device scheduling race. Live target verification against
+  `http://REDACTED_LAN_HOST:9000`: root form POST -> `loading.php` JDFC1 onload ->
+  POST `generate.php` -> 302 `result.php` carrying `PHPSESSID` -> `Stable
+  Diffusion Result` HTML with generated image fetched/decoded (64x64) on both
+  host and Miyoo Mini Plus; cross-compiled `test_http`/`test_form` and a live
+  probe passed on-device. All 23 host suites pass normal/guard.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body

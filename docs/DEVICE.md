@@ -237,6 +237,16 @@ statically linked; only libc/libm/libpthread should be dynamic.
   `type=application/x-www-form-urlencoded` and the echoed body. Server log
   confirmed `POST /app/generate.php` after `GET /app/loading.php`. Host
   `test_form` passes normal and `NAVINET_DMFM_GUARD=1`; all 23 suites pass.
+- BCI1 device test: ARM package deployed (~4.06 MB stripped). Cross-compiled
+  `test_http` and `test_form` passed on-device, including loopback cookie
+  redirect/path/Secure/deletion/bounds tests. A live probe against
+  `http://REDACTED_LAN_HOST:9000` ran the complete PHP flow on-device:
+  POST `loading.php` (1007 bytes) -> JDFC1 auto-request POST `generate.php`
+  -> `302 result.php` with `Set-Cookie: PHPSESSID=...` retained by the cookie
+  jar -> `result.php` returned “Stable Diffusion Result” HTML (1293 bytes) and
+  its `generated_*.jpg` (64x64) fetched/decoded successfully (`loaded=1
+  failed=0`). The same live probe passed on host; all 23 host suites pass
+  normal and `NAVINET_DMFM_GUARD=1`.
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
   mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,

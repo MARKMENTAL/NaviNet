@@ -1,5 +1,6 @@
 #include "platform/dmfm.h"
 #include "doc/document.h"
+#include "net/cookie.h"
 #include "net/http.h"
 #include "net/loader.h"
 
@@ -156,16 +157,16 @@ static int run_local_server(int ready_fd, int cap_fd, const char *const *respons
         close(listen_fd);
         return 1;
     }
+    if (listen(listen_fd, 4) != 0) {
+        close(listen_fd);
+        return 1;
+    }
     int port = (int)ntohs(addr.sin_port);
     if (write_all_fd(ready_fd, &port, sizeof(port)) != (ssize_t)sizeof(port)) {
         close(listen_fd);
         return 1;
     }
     close(ready_fd);
-    if (listen(listen_fd, 4) != 0) {
-        close(listen_fd);
-        return 1;
-    }
     for (int i = 0; i < nresponses; i++) {
         int conn = accept(listen_fd, NULL, NULL);
         if (conn < 0) {
@@ -280,6 +281,38 @@ static size_t finish_local_server(struct local_server *srv, char *log, size_t ca
     assert(WIFEXITED(status));
     assert(WEXITSTATUS(status) == 0);
     return total;
+}
+
+#define REQUEST_COPY_CAP 4096
+
+static bool copy_request(const char *log, int index, char *out, size_t cap)
+{
+    if (out == NULL || cap == 0) {
+        return false;
+    }
+    out[0] = '\0';
+    const char *p = log;
+    for (int i = 0; i <= index; i++) {
+        if (p == NULL) {
+            return false;
+        }
+        if (i == index) {
+            const char *sep = strstr(p, REQ_SEP);
+            size_t len = sep != NULL ? (size_t)(sep - p) : strlen(p);
+            if (len >= cap) {
+                len = cap - 1;
+            }
+            dmfm_memcpy(out, p, len);
+            out[len] = '\0';
+            return true;
+        }
+        const char *sep = strstr(p, REQ_SEP);
+        if (sep == NULL) {
+            return false;
+        }
+        p = sep + REQ_SEP_LEN;
+    }
+    return false;
 }
 
 static struct net_ctx *test_net(void)
@@ -525,6 +558,185 @@ static void test_loader_post(void)
     net_free(net);
 }
 
+
+static void test_cookie_redirect_and_paths(void)
+{
+    const char *responses[] = {
+        "HTTP/1.1 302 Found\r\nLocation: /app/result.php\r\n"
+        "Set-Cookie: PHPSESSID=abc123; path=/\r\n"
+        "Content-Length: 0\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"
+        "Set-Cookie: flavor=vanilla; Path=/app\r\n"
+        "Content-Length: 6\r\nConnection: close\r\n\r\nresult",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+        "Content-Length: 4\r\nConnection: close\r\n\r\nsame",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+        "Content-Length: 5\r\nConnection: close\r\n\r\nother",
+    };
+    struct local_server srv;
+    int port = 0;
+    assert(start_local_server(&srv, responses, 4, &port));
+    struct net_ctx *net = test_net();
+    struct http_opts opts;
+    dmfm_memset(&opts, 0, sizeof(opts));
+    opts.timeout_ms = 5000;
+    char url[160];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/app/generate.php", port);
+    struct http_response resp;
+    char err[200];
+    err[0] = '\0';
+    int rc = http_post(net, url, NULL, "x=1", 3, &opts, &resp, err, sizeof(err));
+    if (rc != 0) {
+        fprintf(stderr, "cookie redirect request failed: %s\n", err);
+        stop_local_server(&srv);
+    }
+    assert(rc == 0);
+    assert(resp.status == 200 && resp.body_len == 6 &&
+           memcmp(resp.body, "result", 6) == 0);
+    assert(resp.final_url != NULL && strstr(resp.final_url, "/app/result.php") != NULL);
+    http_response_free(&resp);
+
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/app/other", port);
+    rc = http_get(net, url, &opts, &resp, err, sizeof(err));
+    assert(rc == 0 && resp.body_len == 4 && memcmp(resp.body, "same", 4) == 0);
+    http_response_free(&resp);
+
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/other", port);
+    rc = http_get(net, url, &opts, &resp, err, sizeof(err));
+    assert(rc == 0 && resp.body_len == 5 && memcmp(resp.body, "other", 5) == 0);
+    http_response_free(&resp);
+
+    char log[CAPTURE_CAP];
+    finish_local_server(&srv, log, sizeof(log));
+    char r0[REQUEST_COPY_CAP], r1[REQUEST_COPY_CAP];
+    char r2[REQUEST_COPY_CAP], r3[REQUEST_COPY_CAP];
+    assert(copy_request(log, 0, r0, sizeof(r0)));
+    assert(copy_request(log, 1, r1, sizeof(r1)));
+    assert(copy_request(log, 2, r2, sizeof(r2)));
+    assert(copy_request(log, 3, r3, sizeof(r3)));
+    assert(starts_with_text(r0, "POST /app/generate.php HTTP/1.1\r\n"));
+    assert(strstr(r0, "\r\nCookie:") == NULL);
+    assert(starts_with_text(r1, "GET /app/result.php HTTP/1.1\r\n"));
+    assert(strstr(r1, "\r\nCookie: PHPSESSID=abc123\r\n") != NULL);
+    assert(strstr(r1, "flavor=") == NULL);
+    assert(starts_with_text(r2, "GET /app/other HTTP/1.1\r\n"));
+    assert(strstr(r2, "\r\nCookie: PHPSESSID=abc123; flavor=vanilla\r\n") != NULL);
+    assert(starts_with_text(r3, "GET /other HTTP/1.1\r\n"));
+    assert(strstr(r3, "\r\nCookie: PHPSESSID=abc123\r\n") != NULL);
+    assert(strstr(r3, "flavor=") == NULL);
+    net_free(net);
+}
+
+static void test_cookie_attributes(void)
+{
+    char long_value[380];
+    dmfm_memset(long_value, 'x', 300);
+    long_value[300] = '\0';
+    char reply1[512];
+    snprintf(reply1, sizeof(reply1),
+             "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+             "Set-Cookie: sec=1; Path=/; Secure\r\n"
+             "Set-Cookie: tok=old; Path=/\r\n"
+             "Content-Length: 1\r\nConnection: close\r\n\r\na");
+    char reply2[1024];
+    snprintf(reply2, sizeof(reply2),
+             "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+             "Set-Cookie: tok=new; Path=/\r\n"
+             "Set-Cookie: bad name=x; Path=/\r\n"
+             "Set-Cookie: toolong=%s; Path=/\r\n"
+             "Content-Length: 1\r\nConnection: close\r\n\r\nb",
+             long_value);
+    const char *responses[] = {
+        reply1,
+        reply2,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1\r\n"
+        "Connection: close\r\n\r\nc",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+        "Set-Cookie: tok=gone; Max-Age=0; Path=/\r\n"
+        "Content-Length: 1\r\nConnection: close\r\n\r\nd",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1\r\n"
+        "Connection: close\r\n\r\ne",
+    };
+    struct local_server srv;
+    int port = 0;
+    assert(start_local_server(&srv, responses, 5, &port));
+    struct net_ctx *net = test_net();
+    struct http_opts opts;
+    dmfm_memset(&opts, 0, sizeof(opts));
+    opts.timeout_ms = 5000;
+    struct http_response resp;
+    char err[200];
+    char url[160];
+    for (int i = 0; i < 5; i++) {
+        snprintf(url, sizeof(url), "http://127.0.0.1:%d/c%d", port, i);
+        err[0] = '\0';
+        int rc = http_get(net, url, &opts, &resp, err, sizeof(err));
+        assert(rc == 0);
+        http_response_free(&resp);
+    }
+    char log[CAPTURE_CAP];
+    finish_local_server(&srv, log, sizeof(log));
+    char r0[REQUEST_COPY_CAP], r1[REQUEST_COPY_CAP];
+    char r2[REQUEST_COPY_CAP], r4[REQUEST_COPY_CAP];
+    assert(copy_request(log, 0, r0, sizeof(r0)));
+    assert(copy_request(log, 1, r1, sizeof(r1)));
+    assert(copy_request(log, 2, r2, sizeof(r2)));
+    assert(copy_request(log, 4, r4, sizeof(r4)));
+    assert(strstr(r0, "\r\nCookie:") == NULL);
+    assert(strstr(r1, "\r\nCookie: tok=old\r\n") != NULL);
+    assert(strstr(r1, "sec=1") == NULL);
+    assert(strstr(r2, "\r\nCookie: tok=new\r\n") != NULL);
+    assert(strstr(r2, "sec=1") == NULL);
+    assert(strstr(r2, "bad") == NULL);
+    assert(strstr(r2, "toolong") == NULL);
+    assert(strstr(r4, "\r\nCookie:") == NULL);
+    net_free(net);
+}
+
+static void test_cookie_bounds(void)
+{
+    char set_reply[2048];
+    size_t used = 0;
+    used += (size_t)snprintf(set_reply + used, sizeof(set_reply) - used,
+                             "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n");
+    for (int i = 0; i < NET_COOKIE_MAX + 4; i++) {
+        used += (size_t)snprintf(set_reply + used, sizeof(set_reply) - used,
+                                 "Set-Cookie: c%d=v%d; Path=/\r\n", i, i);
+    }
+    snprintf(set_reply + used, sizeof(set_reply) - used,
+             "Content-Length: 1\r\nConnection: close\r\n\r\na");
+    const char *responses[] = {
+        set_reply,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1\r\n"
+        "Connection: close\r\n\r\nb",
+    };
+    struct local_server srv;
+    int port = 0;
+    assert(start_local_server(&srv, responses, 2, &port));
+    struct net_ctx *net = test_net();
+    struct http_opts opts;
+    dmfm_memset(&opts, 0, sizeof(opts));
+    opts.timeout_ms = 5000;
+    struct http_response resp;
+    char err[200];
+    char url[160];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/set", port);
+    assert(http_get(net, url, &opts, &resp, err, sizeof(err)) == 0);
+    http_response_free(&resp);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/check", port);
+    assert(http_get(net, url, &opts, &resp, err, sizeof(err)) == 0);
+    http_response_free(&resp);
+    char log[CAPTURE_CAP];
+    finish_local_server(&srv, log, sizeof(log));
+    char r1[REQUEST_COPY_CAP];
+    assert(copy_request(log, 1, r1, sizeof(r1)));
+    assert(strstr(r1, "\r\nCookie:") != NULL);
+    assert(strstr(r1, "c0=v0") != NULL);
+    assert(strstr(r1, "c15=v15") != NULL);
+    assert(strstr(r1, "c16=") == NULL);
+    net_free(net);
+}
+
 static void test_validation_and_limits(void)
 {
     struct net_ctx *net = test_net();
@@ -567,6 +779,9 @@ int main(void)
     test_post_empty_body_and_get();
     test_redirects();
     test_loader_post();
+    test_cookie_redirect_and_paths();
+    test_cookie_attributes();
+    test_cookie_bounds();
     test_validation_and_limits();
     printf("test_http: ok\n");
     return 0;
