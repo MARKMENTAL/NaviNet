@@ -36,7 +36,7 @@ NaviNet is an OnionOS app folder.
 3. Insert the SD card, boot OnionOS, and open **Apps → NaviNet**.
 4. The built-in start page opens. Press **Y** to type an address, or point at a link and press **A**.
 
-NaviNet writes its settings, bookmarks, screenshots and logs under `NaviNet/data/`; downloaded files are saved to `/mnt/SDCARD/NaviNetDownloads/`. `SELECT + MENU` quits and returns to OnionOS.
+NaviNet writes its settings, bookmarks, screenshots and logs under `NaviNet/data/`; downloaded files are saved to `/mnt/SDCARD/NaviNetDownloads/`, and offline device pages live under `/mnt/SDCARD/NaviNetPages/` (created on launch). `SELECT + MENU` quits and returns to OnionOS.
 
 ## Features
 
@@ -51,6 +51,7 @@ NaviNet writes its settings, bookmarks, screenshots and logs under `NaviNet/data
 - **Direct networking** — HTTP/1.1 GET/POST with standard redirect handling, chunked bodies and a bounded in-memory session cookie jar (BCI1), TLS 1.2/1.3 via trimmed mbedTLS, bundled Mozilla CA roots and hostname verification.
 - **File downloads (DLI1)** — navigating to non-text/non-HTML responses streams files (PDF, video, archives, etc.) to `/mnt/SDCARD/NaviNetDownloads` with a 64 MiB cap, sanitized unique filenames and `Content-Disposition` support. `text/plain`/text pages still render inline; `Content-Disposition: attachment` forces download. `SELECT + Y` manually downloads the current page or inline image without leaving the page.
 - **Image viewer (JPBV1)** — direct JPEG/PNG/GIF/BMP URLs open a full-viewport viewer with Fit/100% toggle, preset zoom (10%–800%), D-pad/shoulder panning, and centered 1.5 MP decoding. Inline images open as an overlay with `A`; `SELECT + Y` saves the viewed image.
+- **Offline device pages (ODP1)** — local HTML/XHTML, `.txt`, directories and JPEG/PNG/GIF/BMP images are browsable through `navinet://pages/...` from `/mnt/SDCARD/NaviNetPages` (`NAVINET_PAGES_DIR` override). Directory URLs serve `index.html` or a generated listing; HTML pages resolve relative images and external CRustScript `.crs` files locally. Path traversal/symlink escapes are rejected, offline GET forms work (POST rejected), and offline pages can be bookmarked.
 - **Handheld UI** — gamepad pointer, US-style QWERTY on-screen keyboard (number row on top, shifted US symbols, symbols layer for extras), smooth scrolling with double-tap L1/R1 jump-to-top/bottom quick-scroll, dirty-rect redraws, low idle CPU and a single stripped ARM binary.
 - **Find on page** — X opens a bottom-right find box; START runs the search and cycles matches, B closes find. Matches are highlighted in high-contrast amber/orange with black text and the current match scrolls into view.
 - **Lightweight memory hardening** — checked allocations, canaries, pointer bounds and quarantined frees (DMFM) are enabled in the shipped ARM build with negligible overhead; an optional guard-page mode (`NAVINET_DMFM_GUARD=1`) tightens use-after-free/overflow detection for debugging.
@@ -142,6 +143,7 @@ theme=Default
 - Images have no SVG, WebP or animated GIF support. JPBV1 uses nearest-neighbour scaling, keeps the 1.5 MP decode cap, and does not apply EXIF rotation. Gzip responses are not decoded (NaviNet requests `Accept-Encoding: identity`).
 - Bundled fonts cover BMP glyphs only: no supplementary-plane Material Design icons (`U+F0001–F1AF0`), general emoji or CJK; missing codepoints show `?`, and complex text shaping is not implemented.
 - Network requests are synchronous: pages have a 2 MB cap, images 1.5 MB each / 20 per page / 8 MB decoded budget, and file downloads stream with a 64 MiB per-file cap. Downloads have no progress bar, cancel or resume. `SELECT + Y` saves HTML/text page source too when used on a page.
+- Offline pages are read directly from `/mnt/SDCARD/NaviNetPages` (2 MB page limit, local images use existing 1.5 MB/1.5 MP limits, local external scripts use the 64 KB/8-script limits). Only local `navinet://pages/...` relative assets are resolved offline; unknown direct file types show an error page. Offline pages do not run arbitrary classic JavaScript.
 - Modern sites may still render poorly or fail if they require general JavaScript, persistent/third-party cookies, modern CSS or unsupported TLS/HTTP features.
 - CRustScript user-defined structs/enums, generics, traits, string/vector formatting and timers are deferred to later passes. Ambiguous collection/enum constructors (`None`, empty `vec![]`, `Map::new()`, `Ok`/`Err`) require a type annotation or expected context; type inference is intentionally lightweight, not Hindley–Milner. `Vec`/`Map` values use reference semantics, and the built-in `str(value)` helper converts primitive values to `String` for console output; collections and enums are inspected via indexing, fields and `match`. `document.get_element_by_id()` returns `Element` directly (runtime error if missing).
 - CRustScript external scripts are limited to 8 files and 64 KB each; `SRC` bodies ignore inline content, relative URLs resolve against the document/base URL, and fetch errors are reported without stopping remaining inline scripts. Event callbacks are synchronous `fn() -> ()` closures; event arguments, `preventDefault`, and handler removal are not implemented yet. Only block-level elements and form controls/forms with IDs expose DOM handles.
@@ -151,7 +153,7 @@ theme=Default
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross-compile build/arm/navinet
-make test-host         # 24 native test suites + 180-degree blit check
+make test-host         # 25 native test suites + 180-degree blit check
 make package           # copy stripped ARM binary into app/
 make dist              # build dist/NaviNet.zip
 ```

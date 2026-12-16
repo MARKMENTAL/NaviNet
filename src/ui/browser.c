@@ -4,6 +4,7 @@
 #include "form/form.h"
 #include "html/js_compat.h"
 #include "image/image.h"
+#include "net/offline_pages.h"
 #include "net/url.h"
 #include "platform/log.h"
 #include "script/crs_runtime.h"
@@ -575,8 +576,14 @@ static void submit_form(struct browser *b, struct form *form,
         b->status_until = now + 3.0;
         return;
     }
-    if (!url_is_http(&u)) {
+    bool offline_action = offline_url_is_pages(&u);
+    if (!url_is_http(&u) && !offline_action) {
         set_status(b, now, "Unsupported form action");
+        b->status_until = now + 3.0;
+        return;
+    }
+    if (offline_action && is_post) {
+        set_status(b, now, "Offline pages do not support POST");
         b->status_until = now + 3.0;
         return;
     }
@@ -2774,8 +2781,15 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         if (b->select_held) {
             const char *doc_url =
                 (b->doc != NULL && b->doc->url != NULL) ? b->doc->url : "";
-            if (strncmp(doc_url, "http://", 7) != 0 &&
-                strncmp(doc_url, "https://", 8) != 0) {
+            struct url bookmark_url;
+            char bookmark_err[64];
+            bool bookmarkable =
+                strncmp(doc_url, "http://", 7) == 0 ||
+                strncmp(doc_url, "https://", 8) == 0 ||
+                (url_parse_absolute(doc_url, &bookmark_url, bookmark_err,
+                                    sizeof(bookmark_err)) == 0 &&
+                 offline_url_is_pages(&bookmark_url));
+            if (!bookmarkable) {
                 set_status(b, now, "Cannot bookmark this page");
                 break;
             }

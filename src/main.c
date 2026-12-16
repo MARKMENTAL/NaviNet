@@ -3,6 +3,7 @@
 #include "canvas/ppm.h"
 #include "net/http.h"
 #include "net/loader.h"
+#include "net/offline_pages.h"
 #include "net/url.h"
 #include "platform/fb.h"
 #include "platform/input.h"
@@ -234,12 +235,24 @@ static void load_request_into_browser(struct app *app, struct browser *b,
         browser_commit_document(b, error_document(input, "URL is too long"));
         return;
     }
-    if (!is_post && strcmp(u.scheme, "navinet") == 0) {
+    if (strcmp(u.scheme, "navinet") == 0) {
+        if (is_post) {
+            browser_commit_document(b, error_document(absolute,
+                                                      "Offline pages do not support POST"));
+            return;
+        }
         if (strcmp(u.host, "start") == 0 || u.host[0] == '\0') {
             browser_commit_document(b, start_page_document());
         } else if (strcmp(u.host, "playground") == 0) {
             const char *query = strchr(u.path, '?');
             browser_commit_document(b, playground_page_document(query != NULL ? query + 1 : ""));
+        } else if (strcmp(u.host, "pages") == 0) {
+            struct document *doc = load_offline_url_document(
+                absolute, browser_images_enabled(b), app->net, err, sizeof(err));
+            if (doc == NULL) {
+                doc = error_document(absolute, err[0] != '\0' ? err : "Offline page error");
+            }
+            browser_commit_document(b, doc);
         } else {
             browser_commit_document(b, error_document(absolute, "Unknown internal page"));
         }

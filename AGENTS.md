@@ -47,7 +47,7 @@ src/layout/            recursive layout, float context, line breaking, OP_TEXT/R
 src/image/             image model, stb_image decode/probe, fallback/attrs; fetch in loader (4b)
 src/form/              form/form_control model, options, defaults/reset, query encoding
 third_party/stb/       vendored stb_image.h v2.34 + LICENSE
-src/net/               url, charset, HTTP/1.1 (GET/POST, bounded cookie jar), downloads, mbedTLS TLS/config, loader
+src/net/               url, charset, HTTP/1.1 (GET/POST, bounded cookie jar), downloads, offline pages, mbedTLS TLS/config, loader
 src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names, JDFC1 onload forms shim
 src/ui/                browser chrome/state, image viewer, OSK, start page, playground, themes, bookmarks, settings, storage, pointer, test pattern
 src/script/            CRustScript: value model, lexer, AST/parser, type checker, bytecode compiler, VM/builtins, DOM host, runtime arenas
@@ -65,7 +65,7 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 24 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, image_view, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, http, input, 180° blit)
+make test-host         # native tests: 25 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, image_view, offline_pages, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, http, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1 (all BMP glyphs)
 make nerd-fonts        # regenerate src/text/nerd_fonts_data.c from nerd-fonts/ (Pillow)
@@ -87,7 +87,8 @@ Useful runtime flags/env: `--url URL` (`NAVINET_URL`), `--test-pattern`
 `NAVINET_SHOT`, `NAVINET_AUTOSHOT=1`, `NAVINET_CA_BUNDLE`,
 `NAVINET_TIMEOUT_MS`/`--timeout MS` (top-level page/form timeout, default
 180000 ms; image/script fetches stay at 15 s), `NAVINET_DOWNLOAD_DIR`
-(default `/mnt/SDCARD/NaviNetDownloads`), `NAVINET_SHOW_OSK`, `NAVINET_FB`, `NAVINET_INPUT`,
+(default `/mnt/SDCARD/NaviNetDownloads`), `NAVINET_PAGES_DIR` (default
+`/mnt/SDCARD/NaviNetPages`), `NAVINET_SHOW_OSK`, `NAVINET_FB`, `NAVINET_INPUT`,
 `NAVINET_DMFM_GUARD=1` (guarded mmap/quarantine mode), `NAVINET_DMFM_STATS=1`
 (log DMFM stats at exit), `NAVINET_DMFM_QBLOCKS`/`NAVINET_DMFM_QBYTES`
 (quarantine limits); build with `DMFM_DISABLED=1` for raw-libc benchmarking.
@@ -577,6 +578,34 @@ dynamically; vendor everything else statically.
   non-image download types. All 24 host suites pass normal/
   `NAVINET_DMFM_GUARD=1`; cross-compiled tests and a live device harness
   verified the target generated image in viewer (see `docs/DEVICE.md`).
+- ODP1 offline device pages: `src/net/offline_pages.{c,h}` adds the
+  `/mnt/SDCARD/NaviNetPages` root (override `NAVINET_PAGES_DIR`), strict
+  `navinet://pages/...` URL→path mapping (query/fragment stripped, percent
+  decoding per segment, rejection of `..`/backslash/control/overlong paths,
+  `realpath` containment against the canonical root including symlink escapes)
+  and bounded DMFM file reads. `loader.c` adds `load_offline_url_document`:
+  `.html/.htm/.xhtml` parse with the offline URL as base and local
+  image/external-CRustScript loading, `.txt` renders as plain text, JPEG/
+  PNG/GIF/BMP direct navigation opens JPBV1 viewer metadata, directory URLs
+  canonicalize with a trailing slash and prefer `index.html`/`index.htm` or
+  generate a sorted (capped 256) listing with parent/URL-encoded links and
+  directory suffixes; unknown types show an error document. `html_parse.c`
+  accepts `navinet://pages` URLs for `<img src>`, `<script SRC>` and `<base>`;
+  image/script loaders resolve offline assets from disk with existing
+  1.5 MB/1.5 MP/8 MB image and 64 KB/8-script limits (HTTP assets keep the
+  existing network path). `main.c` dispatches `navinet://pages/...` without
+  initializing TLS/net; `launch.sh` creates `/mnt/SDCARD/NaviNetPages`.
+  `browser.c` allows GET form actions on offline pages while rejecting POST
+  (`Offline pages do not support POST`), and allows bookmarking
+  `navinet://pages/...` URLs. `tests/test_offline_pages.c` (25th suite) creates
+  a self-contained temp tree and covers path mapping/traversal/symlink escape,
+  offline HTML base-relative links, local BMP image decode, external `.crs`
+  execution, plain text, direct offline JPBV1 image, percent-encoded names,
+  index.html/listings/link encoding, unsupported types, offline GET/POST forms
+  and offline bookmarking. All 25 host suites pass normal/
+  `NAVINET_DMFM_GUARD=1`; cross-compiled `test_offline_pages` passed on-device
+  and device autoshots verified index, listing and viewer pages (see
+  `docs/DEVICE.md`).
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 180 s default per-hop deadline (NNTT1;

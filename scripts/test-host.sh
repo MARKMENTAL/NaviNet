@@ -53,3 +53,4 @@ PY
 ./build/host/test_crs3
 ./build/host/test_http
 ./build/host/test_image_view
+./build/host/test_offline_pages

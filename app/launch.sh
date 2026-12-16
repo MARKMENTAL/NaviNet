@@ -10,6 +10,7 @@ cd "$APPDIR" || exit 0
 
 export HOME="$APPDIR/data"
 mkdir -p "$HOME"
+mkdir -p /mnt/SDCARD/NaviNetPages 2>/dev/null || true
 LOG="$HOME/navinet.log"
 
 # No core dumps on the SD card.

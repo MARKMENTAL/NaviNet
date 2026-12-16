@@ -33,6 +33,11 @@ struct document *load_request_document(struct net_ctx *net, const char *url,
 struct document *load_url_document(struct net_ctx *net, const char *url,
                                    bool images_enabled, char *err, size_t errlen);
 
+/* Loads a local navinet://pages/... document or asset tree. */
+struct document *load_offline_url_document(const char *url, bool images_enabled,
+                                           struct net_ctx *net, char *err,
+                                           size_t errlen);
+
 /* Downloads a URL to the download directory regardless of response type.
  * Returns 0 on success and fills result; HTTP error statuses do not save a
  * file and return -1 with err set. */

@@ -5,6 +5,7 @@
 #include "form/form.h"
 #include "html/color.h"
 #include "image/image.h"
+#include "net/offline_pages.h"
 #include "net/url.h"
 #include "platform/log.h"
 
@@ -1070,7 +1071,8 @@ static void parse_script_element(struct builder *b, GumboNode *node)
         char err[128];
         char abs_url[URL_MAX];
         if (url_resolve(b->base_url, src_attr->value, &u, err, sizeof(err)) == 0 &&
-            url_is_http(&u) && url_to_string(&u, abs_url, sizeof(abs_url)) == 0) {
+            (url_is_http(&u) || offline_url_is_pages(&u)) &&
+            url_to_string(&u, abs_url, sizeof(abs_url)) == 0) {
             doc_add_external_script(b->doc, abs_url);
         } else {
             doc_add_external_script(b->doc, src_attr->value);
@@ -1281,7 +1283,8 @@ static void walk_element_inner(struct builder *b, GumboNode *node,
         char err[128];
         char abs_url[URL_MAX];
         if (url_resolve(b->base_url, src->value, &u, err, sizeof(err)) != 0 ||
-            (strcmp(u.scheme, "http") != 0 && strcmp(u.scheme, "https") != 0) ||
+            (strcmp(u.scheme, "http") != 0 && strcmp(u.scheme, "https") != 0 &&
+             !offline_url_is_pages(&u)) ||
             url_to_string(&u, abs_url, sizeof(abs_url)) != 0) {
             add_placeholder(b, "[", alt_val[0] != '\0' ? alt_val : "image", "]", st);
             return;
@@ -1687,7 +1690,7 @@ struct document *html_parse_document(const char *html, size_t len, const char *u
             struct url base_url;
             char err[128];
             if (url_resolve(base_buf, href->value, &base_url, err, sizeof(err)) == 0 &&
-                url_is_http(&base_url)) {
+                (url_is_http(&base_url) || offline_url_is_pages(&base_url))) {
                 char abs[URL_MAX];
                 if (url_to_string(&base_url, abs, sizeof(abs)) == 0) {
                     snprintf(base_buf, sizeof(base_buf), "%s", abs);
