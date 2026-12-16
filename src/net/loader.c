@@ -244,11 +244,23 @@ static void load_external_scripts(struct document *doc, struct net_ctx *net)
     }
 }
 
-struct document *load_url_document(struct net_ctx *net, const char *url,
-                                   bool images_enabled, char *err, size_t errlen)
+struct document *load_request_document(struct net_ctx *net, const char *url,
+                                       const struct load_request *request,
+                                       bool images_enabled, char *err, size_t errlen)
 {
+    enum http_method method = HTTP_METHOD_GET;
+    const char *content_type = NULL;
+    const char *body = NULL;
+    size_t body_len = 0;
+    if (request != NULL) {
+        method = request->method;
+        content_type = request->content_type;
+        body = request->body;
+        body_len = request->body_len;
+    }
     struct http_response resp;
-    if (http_get(net, url, NULL, &resp, err, errlen) != 0) {
+    if (http_request(net, method, url, content_type, body, body_len, NULL, &resp,
+                     err, errlen) != 0) {
         return NULL;
     }
 
@@ -332,4 +344,10 @@ struct document *load_url_document(struct net_ctx *net, const char *url,
         return NULL;
     }
     return doc;
+}
+
+struct document *load_url_document(struct net_ctx *net, const char *url,
+                                   bool images_enabled, char *err, size_t errlen)
+{
+    return load_request_document(net, url, NULL, images_enabled, err, errlen);
 }

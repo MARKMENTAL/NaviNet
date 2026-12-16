@@ -206,13 +206,17 @@ static void render_browser(struct app *app, struct browser *b, struct canvas *c)
     }
 }
 
-static void load_url_into_browser(struct app *app, struct browser *b, struct canvas *c,
-                                  const char *input)
+static void load_request_into_browser(struct app *app, struct browser *b,
+                                      struct canvas *c, const char *input,
+                                      const struct browser_request *request)
 {
+    bool is_post = request != NULL && request->method == BROWSER_METHOD_POST;
     char err[256];
     err[0] = '\0';
     struct url u;
-    if (url_normalize_input(input, &u, err, sizeof(err)) != 0) {
+    int parse_rc = is_post ? url_parse_absolute(input, &u, err, sizeof(err))
+                           : url_normalize_input(input, &u, err, sizeof(err));
+    if (parse_rc != 0) {
         browser_commit_document(b, error_document(input, err));
         return;
     }
@@ -221,7 +225,7 @@ static void load_url_into_browser(struct app *app, struct browser *b, struct can
         browser_commit_document(b, error_document(input, "URL is too long"));
         return;
     }
-    if (strcmp(u.scheme, "navinet") == 0) {
+    if (!is_post && strcmp(u.scheme, "navinet") == 0) {
         if (strcmp(u.host, "start") == 0 || u.host[0] == '\0') {
             browser_commit_document(b, start_page_document());
         } else if (strcmp(u.host, "playground") == 0) {
@@ -246,18 +250,35 @@ static void load_url_into_browser(struct app *app, struct browser *b, struct can
         return;
     }
 
-    struct document *loading = message_document(absolute, "Loading", "Fetching page...");
+    const char *loading_message = is_post ? "Submitting form..." : "Fetching page...";
+    struct document *loading = message_document(absolute, "Loading", loading_message);
     if (loading != NULL) {
         browser_load_document(b, loading);
         render_browser(app, b, c);
     }
 
-    struct document *doc = load_url_document(app->net, absolute, browser_images_enabled(b), err,
-                                             sizeof(err));
+    struct load_request lr;
+    dmfm_memset(&lr, 0, sizeof(lr));
+    lr.method = HTTP_METHOD_GET;
+    if (is_post) {
+        lr.method = HTTP_METHOD_POST;
+        lr.content_type = "application/x-www-form-urlencoded";
+        lr.body = request->body;
+        lr.body_len = request->body_len;
+    }
+    struct document *doc =
+        load_request_document(app->net, absolute, &lr, browser_images_enabled(b), err,
+                              sizeof(err));
     if (doc == NULL) {
         doc = error_document(absolute, err[0] != '\0' ? err : "Network error");
     }
     browser_commit_document(b, doc);
+}
+
+static void load_url_into_browser(struct app *app, struct browser *b, struct canvas *c,
+                                  const char *input)
+{
+    load_request_into_browser(app, b, c, input, NULL);
 }
 
 static void run_browser(struct app *app)
@@ -308,9 +329,9 @@ static void run_browser(struct app *app)
             app->have_input = false;
         }
 
-        char pending[BROWSER_URL_MAX];
-        if (browser_take_pending(&browser, pending, sizeof(pending))) {
-            load_url_into_browser(app, &browser, &c, pending);
+        struct browser_request pending;
+        if (browser_take_request(&browser, &pending)) {
+            load_request_into_browser(app, &browser, &c, pending.url, &pending);
         }
 
         now = now_seconds();

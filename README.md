@@ -16,13 +16,13 @@ NaviNet fills the handheld gap for reading the *static* web on a Miyoo Mini Plus
 
 **Great for:**
 - Retro HTML 3.2 sites and personal homepages
-- Static HTML TTRPG character/stat sheets with tables and simple GET forms
+- Static HTML TTRPG character/stat sheets with tables and simple GET/POST forms
 - Readable text pages, documentation, wikis and LAN-hosted pages
 - Bookmarking a small set of go-to pages
 
 **Not for:**
 - JavaScript-heavy web apps (Google Sheets, D&D Beyond, Roll20, etc.)
-- PDFs, downloads, file uploads, login/cookie sessions or POST forms
+- PDFs, downloads, file uploads, login/cookie sessions or multipart forms
 - Modern CSS layouts, SVG-heavy pages or general emoji/CJK text
 
 ## Install on Miyoo Mini Plus
@@ -43,11 +43,11 @@ NaviNet writes its settings, bookmarks, screenshots and logs under `NaviNet/data
 - **Retro HTML rendering** — headings, paragraphs, lists, preformatted blocks, horizontal rules, centered blocks, colors, links, `<base>`, bold/small/code/underline inline styles and images.
 - **Real tables** — `colspan`/`rowspan`, captions, borders, cellpadding/cellspacing, alignment, table/cell backgrounds, width attributes and nested tables.
 - **Images** — PNG, GIF (first frame), JPEG and BMP with scaling, borders, left/right floats, `alt` fallback and an images on/off setting.
-- **Interactive forms** — text, password, hidden, checkbox, radio, select, textarea, submit, reset, button and image controls; on-screen keyboard editing; GET submission (`application/x-www-form-urlencoded`).
+- **Interactive forms** — text, password, hidden, checkbox, radio, select, textarea, submit, reset, button and image controls; on-screen keyboard editing; GET and POST submission (`application/x-www-form-urlencoded`).
 - **Bookmarks & start page** — `SELECT + A` toggles a bookmark for the current http/https page. The generated start page offers FrogFind search, saved bookmarks, quick links, settings and a theme picker.
 - **Fonts & UTF-8** — four selectable page families: **Terminus** (broad BMP Unicode), **ProggyClean CE Nerd Font**, **BigBlueTermPlus Nerd Font** and **DepartureMono Nerd Font** (BMP UTF-8 plus Powerline/PUA/Nerd icons, with Terminus fallback).
 - **Themes** — 39 terminal-style color themes plus Default, recoloring the page **and** the browser header, footer, scrollbars, form controls and on-screen keyboard.
-- **Direct networking** — HTTP/1.1 with redirects and chunked bodies, TLS 1.2/1.3 via trimmed mbedTLS, bundled Mozilla CA roots and hostname verification.
+- **Direct networking** — HTTP/1.1 GET/POST with standard redirect handling and chunked bodies, TLS 1.2/1.3 via trimmed mbedTLS, bundled Mozilla CA roots and hostname verification.
 - **Handheld UI** — gamepad pointer, US-style QWERTY on-screen keyboard (number row on top, shifted US symbols, symbols layer for extras), smooth scrolling with double-tap L1/R1 jump-to-top/bottom quick-scroll, dirty-rect redraws, low idle CPU and a single stripped ARM binary.
 - **Find on page** — X opens a bottom-right find box; START runs the search and cycles matches, B closes find. Matches are highlighted in high-contrast amber/orange with black text and the current match scrolls into view.
 - **Lightweight memory hardening** — checked allocations, canaries, pointer bounds and quarantined frees (DMFM) are enabled in the shipped ARM build with negligible overhead; an optional guard-page mode (`NAVINET_DMFM_GUARD=1`) tightens use-after-free/overflow detection for debugging.
@@ -116,14 +116,14 @@ theme=Default
 
 ## Known limits
 
-- No JavaScript, cookies/login sessions, POST forms, downloads, PDFs or file uploads.
+- No JavaScript, cookies/login sessions, downloads, PDFs, file uploads or multipart/form-data.
 - No local `file://` browser yet; pages should be hosted or served over HTTP/HTTPS (a LAN web server works well for offline sheets).
 - No modern CSS engine; table `border` is drawn as a 1 px grid, `nowrap` and row-level align attributes are not implemented, and table widths use an intrinsic estimator.
-- Forms are GET-only (POST shows an unsupported message); `<select>` cycles options rather than opening a popup; multi-select, file inputs and image-submit coordinates are not implemented.
+- Forms submit as `application/x-www-form-urlencoded` via GET or POST. POST bodies reuse the 4 KB form buffer; 301/302/303 redirects switch POST to GET and 307/308 preserve POST, and URL-only history means Back/Forward/Reload re-request pages as GET. `<select>` cycles options rather than opening a popup; multipart/form-data, file inputs, multi-select and image-submit coordinates are not implemented.
 - Images have no SVG or animated GIF support. Gzip responses are not decoded (NaviNet requests `Accept-Encoding: identity`).
 - Bundled fonts cover BMP glyphs only: no supplementary-plane Material Design icons (`U+F0001–F1AF0`), general emoji or CJK; missing codepoints show `?`, and complex text shaping is not implemented.
 - Page downloads are synchronous with a 2 MB page cap, 1.5 MB per-image cap, 20 images/page and an 8 MB decoded-image budget.
-- Modern sites may still render poorly or fail if they require JavaScript, cookies, POST, modern CSS or unsupported TLS/HTTP features.
+- Modern sites may still render poorly or fail if they require JavaScript, cookies, modern CSS or unsupported TLS/HTTP features.
 - CRustScript user-defined structs/enums, generics, traits, string/vector formatting and timers are deferred to later passes. Ambiguous collection/enum constructors (`None`, empty `vec![]`, `Map::new()`, `Ok`/`Err`) require a type annotation or expected context; type inference is intentionally lightweight, not Hindley–Milner. `Vec`/`Map` values use reference semantics, and the built-in `str(value)` helper converts primitive values to `String` for console output; collections and enums are inspected via indexing, fields and `match`. `document.get_element_by_id()` returns `Element` directly (runtime error if missing).
 - CRustScript external scripts are limited to 8 files and 64 KB each; `SRC` bodies ignore inline content, relative URLs resolve against the document/base URL, and fetch errors are reported without stopping remaining inline scripts. Event callbacks are synchronous `fn() -> ()` closures; event arguments, `preventDefault`, and handler removal are not implemented yet. Only block-level elements and form controls/forms with IDs expose DOM handles.
 
@@ -132,7 +132,7 @@ theme=Default
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross-compile build/arm/navinet
-make test-host         # 22 native test suites + 180-degree blit check
+make test-host         # 23 native test suites + 180-degree blit check
 make package           # copy stripped ARM binary into app/
 make dist              # build dist/NaviNet.zip
 ```

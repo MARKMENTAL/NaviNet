@@ -45,9 +45,9 @@ src/text/              UTF-8, font metrics/draw, Terminus/Nerd generated data, f
 src/doc/               recursive block_list document tree; owns text/urls/images/forms
 src/layout/            recursive layout, float context, line breaking, OP_TEXT/RECT/HLINE/IMAGE/CONTROL
 src/image/             image model, stb_image decode/probe, fallback/attrs; fetch in loader (4b)
-src/form/              form/form_control model, options, defaults/reset, GET query encoding
+src/form/              form/form_control model, options, defaults/reset, query encoding
 third_party/stb/       vendored stb_image.h v2.34 + LICENSE
-src/net/               url, charset, HTTP/1.1, mbedTLS TLS/config, fetch-to-document loader
+src/net/               url, charset, HTTP/1.1 (GET/POST), mbedTLS TLS/config, fetch-to-document loader
 src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names
 src/ui/                browser chrome/state, OSK, start page, playground, themes, bookmarks, settings, storage, pointer, test pattern
 src/script/            CRustScript: value model, lexer, AST/parser, type checker, bytecode compiler, VM/builtins, DOM host, runtime arenas
@@ -65,7 +65,7 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 22 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, input, 180° blit)
+make test-host         # native tests: 23 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, http, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1 (all BMP glyphs)
 make nerd-fonts        # regenerate src/text/nerd_fonts_data.c from nerd-fonts/ (Pillow)
@@ -192,10 +192,11 @@ dynamically; vendor everything else statically.
   OSK buffer (`edit_control`) and commit on START; password fields are masked
   in the field and top edit bar. Checkbox toggles, radio unchecks same-name
   radios in the form, select cycles, reset calls `form_reset` + relayout,
-  submit/image builds GET query and resolves action (missing action = current
-  page URL) via `url_resolve`, replaces existing query, requests navigation.
-  POST shows a status message and does not navigate; disabled controls ignore
-  activation. Layout sizes controls (text size chars, textarea rows/cols,
+  submit/image builds a form-urlencoded query and resolves action (missing
+  action = current page URL) via `url_resolve`. GET replaces any existing
+  query, while POST (PRF1) preserves the action query and sends the body
+  separately (see PRF1 below); disabled controls ignore activation. Layout
+  sizes controls (text size chars, textarea rows/cols,
   select widest option, buttons label); browser draw function renders fields,
   buttons, checks/radios, disabled dimming and editing borders.
 - 4e bookmarks/start page: `src/ui/bookmarks.*` persists
@@ -437,6 +438,27 @@ dynamically; vendor everything else statically.
   shared captures, playground samples and DMFM cleanup; passes under
   `NAVINET_DMFM_GUARD=1` and on device (cross-compiled suite + local HTTP CRS3
   fixture autoshot).
+- PRF1 POST forms: `http_request`/`http_post`/`http_get` in `src/net/http.c`
+  share one HTTP/1.1 implementation; POST writes `Content-Type` (default
+  `application/x-www-form-urlencoded`, CR/LF rejected) and exact
+  `Content-Length` plus the body after the headers. Redirects follow standard
+  browser rules: 303 and 301/302-from-POST switch to GET and drop the body,
+  while 307/308 preserve POST/body/content-type (existing 6-hop limit applies).
+  `src/net/loader.c` factors response-to-document handling and adds
+  `load_request_document` (GET wrapper `load_url_document` unchanged).
+  `browser` stores pending method plus a `BROWSER_FORM_BODY_MAX` (4096) body
+  buffer, exposes `struct browser_request` via `browser_take_request`, keeps
+  `browser_take_pending` as a GET-only compatibility wrapper, and `main.c`
+  dispatches pending GET/POST requests through a shared load path. History
+  stays URL-only, so Back/Forward/Reload remain GET requests. Tests:
+  `tests/test_http.c` (23rd suite) spins local loopback servers to verify POST
+  wire format/body/Content-Length, empty bodies, GET regression, 301/302/303→GET
+  and 307/308 POST-preserving redirects, loader POST HTML decoding, header/body
+  validation and max-body limits; `tests/test_form.c` verifies POST action query
+  preservation, encoded body/submit values, empty-action URLs, oversized POST
+  rejection and pending-request handoff. Passes host normal and
+  `NAVINET_DMFM_GUARD=1`; cross-compiled tests and a local HTTP POST echo fixture
+  with a UI submit harness verified POST on-device (see `docs/DEVICE.md`).
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body

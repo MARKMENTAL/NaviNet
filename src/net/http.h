@@ -25,11 +25,28 @@ struct http_opts {
 struct net_ctx *net_init(const char *ca_bundle_path, int timeout_ms, bool insecure);
 void net_free(struct net_ctx *ctx);
 
-/* Performs an HTTP/1.1 GET with redirects, chunked decoding and a size cap.
- * Returns 0 when an HTTP response was received (including 4xx/5xx); negative
- * on transport, TLS, URL or protocol errors, with a message in err. */
+enum http_method {
+    HTTP_METHOD_GET = 0,
+    HTTP_METHOD_POST,
+};
+
+/* Performs an HTTP/1.1 request (GET or POST) with redirects, chunked decoding
+ * and a size cap. For POST, content_type defaults to
+ * application/x-www-form-urlencoded when NULL/empty, and body/body_len are
+ * sent verbatim after the headers. Returns 0 when an HTTP response was
+ * received (including 4xx/5xx); negative on transport, TLS, URL or protocol
+ * errors, with a message in err. */
+int http_request(struct net_ctx *ctx, enum http_method method, const char *url,
+                 const char *content_type, const char *body, size_t body_len,
+                 const struct http_opts *opts, struct http_response *resp,
+                 char *err, size_t errlen);
+
 int http_get(struct net_ctx *ctx, const char *url, const struct http_opts *opts,
              struct http_response *resp, char *err, size_t errlen);
+
+int http_post(struct net_ctx *ctx, const char *url, const char *content_type,
+              const char *body, size_t body_len, const struct http_opts *opts,
+              struct http_response *resp, char *err, size_t errlen);
 
 void http_response_free(struct http_response *resp);
 

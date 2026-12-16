@@ -391,13 +391,17 @@ static void test_form_interaction(void)
     assert(q2 != NULL && submit_btn != NULL);
     browser_init(&b, doc, 640, 480);
     click_control(&b, submit_btn, 11.0);
-    assert(browser_take_pending(&b, pending, sizeof(pending)));
-    assert(strcmp(pending, "https://example.com/page?q=x") == 0);
+    struct browser_request get_req;
+    assert(browser_take_request(&b, &get_req));
+    assert(get_req.method == BROWSER_METHOD_GET);
+    assert(get_req.body_len == 0);
+    assert(strcmp(get_req.url, "https://example.com/page?q=x") == 0);
     browser_free(&b);
 
-    /* POST shows an unsupported message and does not navigate. */
+    /* POST submission preserves the action query and queues a body separately. */
     const char *post_html =
-        "<form action=\"/post\" method=\"post\"><input name=\"q\" value=\"x\">"
+        "<form action=\"/post?old=1#frag\" method=\"post\">"
+        "<input name=\"q\" value=\"x\">"
         "<input type=\"submit\" name=\"go\" value=\"Send\"></form>";
     doc = html_parse_document(post_html, strlen(post_html),
                               "https://example.com/page", "form");
@@ -408,7 +412,63 @@ static void test_form_interaction(void)
     browser_init(&b, doc, 640, 480);
     click_control(&b, go2, 12.0);
     assert(!browser_take_pending(&b, pending, sizeof(pending)));
-    assert(strstr(b.status, "POST") != NULL);
+    struct browser_request req;
+    assert(browser_take_request(&b, &req));
+    assert(req.method == BROWSER_METHOD_POST);
+    assert(strcmp(req.url, "https://example.com/post?old=1") == 0);
+    assert(strcmp(req.body, "q=x&go=Send") == 0);
+    assert(req.body_len == strlen(req.body));
+    assert(!browser_take_request(&b, &req));
+    assert(strstr(b.status, "Submitting") != NULL);
+    browser_free(&b);
+
+    /* POST with an empty action keeps the current page query in the URL. */
+    const char *post_default =
+        "<form method=\"post\"><input name=\"q\" value=\"x\">"
+        "<input type=\"submit\" value=\"Go\"></form>";
+    doc = html_parse_document(post_default, strlen(post_default),
+                              "https://example.com/page?old=1", "form");
+    assert(doc != NULL && doc->nforms == 1);
+    form = doc->forms[0];
+    struct form_control *post_submit = NULL;
+    for (int i = 0; i < form->ncontrols; i++) {
+        if (form->controls[i]->kind == FC_SUBMIT) {
+            post_submit = form->controls[i];
+        }
+    }
+    assert(post_submit != NULL);
+    browser_init(&b, doc, 640, 480);
+    click_control(&b, post_submit, 12.1);
+    assert(browser_take_request(&b, &req));
+    assert(req.method == BROWSER_METHOD_POST);
+    assert(strcmp(req.url, "https://example.com/page?old=1") == 0);
+    assert(strcmp(req.body, "q=x") == 0);
+    assert(req.body_len == 3);
+    browser_free(&b);
+
+    /* Oversized POST bodies are rejected before navigation. */
+    doc = html_parse_document(post_default, strlen(post_default),
+                              "https://example.com/page", "form");
+    assert(doc != NULL && doc->nforms == 1);
+    form = doc->forms[0];
+    struct form_control *big_q = find_named(form, "q");
+    post_submit = NULL;
+    for (int i = 0; i < form->ncontrols; i++) {
+        if (form->controls[i]->kind == FC_SUBMIT) {
+            post_submit = form->controls[i];
+        }
+    }
+    assert(big_q != NULL && post_submit != NULL);
+    char *huge = dmfm_malloc(5001);
+    assert(huge != NULL);
+    dmfm_memset(huge, 'a', 5000);
+    huge[5000] = '\0';
+    form_control_set_value(big_q, huge);
+    DMFM_FREE(huge);
+    browser_init(&b, doc, 640, 480);
+    click_control(&b, post_submit, 12.2);
+    assert(!browser_take_request(&b, &req));
+    assert(strstr(b.status, "too long") != NULL);
     browser_free(&b);
 
     /* Unsupported form action scheme is reported, not navigated. */

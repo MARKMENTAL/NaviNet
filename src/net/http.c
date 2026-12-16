@@ -693,9 +693,11 @@ static void format_host_header(const struct url *u, char *out, size_t cap)
     }
 }
 
-static int do_request(struct net_ctx *ctx, const struct url *u, const struct http_opts *opts,
-                      struct http_response *resp, char **redirect_out,
-                      char *err, size_t errlen)
+static int do_request(struct net_ctx *ctx, const struct url *u,
+                      enum http_method method, const char *req_content_type,
+                      const char *req_body, size_t req_body_len,
+                      const struct http_opts *opts, struct http_response *resp,
+                      char **redirect_out, char *err, size_t errlen)
 {
     dmfm_memset(resp, 0, sizeof(*resp));
     if (redirect_out != NULL) {
@@ -733,12 +735,33 @@ static int do_request(struct net_ctx *ctx, const struct url *u, const struct htt
     format_host_header(u, host_header, sizeof(host_header));
     const char *path = u->path[0] != '\0' ? u->path : "/";
 
-    char *request = dmfm_malloc(URL_MAX + 1024);
+    bool is_post = method == HTTP_METHOD_POST;
+    const char *ct = req_content_type;
+    if (ct == NULL || ct[0] == '\0') {
+        ct = "application/x-www-form-urlencoded";
+    }
+    size_t req_cap = strlen(path) + strlen(host_header) + strlen(ct) + 256;
+    char *request = dmfm_malloc(req_cap);
     if (request == NULL) {
         set_err(err, errlen, "out of memory");
         goto fail;
     }
-    int req_len = snprintf(request, URL_MAX + 1024,
+    int req_len;
+    if (is_post) {
+        req_len = snprintf(request, req_cap,
+                           "POST %s HTTP/1.1\r\n"
+                           "Host: %s\r\n"
+                           "User-Agent: NaviNet/" NAVINET_VERSION
+                           " (Miyoo Mini Plus; HTML 3.2)\r\n"
+                           "Accept: text/html, text/plain;q=0.9, */*;q=0.1\r\n"
+                           "Accept-Encoding: identity\r\n"
+                           "Content-Type: %s\r\n"
+                           "Content-Length: %zu\r\n"
+                           "Connection: close\r\n"
+                           "\r\n",
+                           path, host_header, ct, req_body_len);
+    } else {
+        req_len = snprintf(request, req_cap,
                            "GET %s HTTP/1.1\r\n"
                            "Host: %s\r\n"
                            "User-Agent: NaviNet/" NAVINET_VERSION
@@ -748,7 +771,8 @@ static int do_request(struct net_ctx *ctx, const struct url *u, const struct htt
                            "Connection: close\r\n"
                            "\r\n",
                            path, host_header);
-    if (req_len < 0 || req_len >= URL_MAX + 1024) {
+    }
+    if (req_len < 0 || (size_t)req_len >= req_cap) {
         set_err(err, errlen, "request is too long");
         DMFM_FREE(request);
         goto fail;
@@ -759,6 +783,16 @@ static int do_request(struct net_ctx *ctx, const struct url *u, const struct htt
         goto fail;
     }
     DMFM_FREE(request);
+    if (is_post && req_body_len > 0) {
+        if (req_body == NULL) {
+            set_err(err, errlen, "missing request body");
+            goto fail;
+        }
+        if (stream_write_all(&st, (const unsigned char *)req_body, req_body_len) != 0) {
+            set_err(err, errlen, "%s", st.error);
+            goto fail;
+        }
+    }
 
     if (read_headers(&st, &header, err, errlen) != 0) {
         goto fail;
@@ -994,14 +1028,39 @@ fail:
     return -1;
 }
 
-int http_get(struct net_ctx *ctx, const char *url, const struct http_opts *opts,
-             struct http_response *resp, char *err, size_t errlen)
+int http_request(struct net_ctx *ctx, enum http_method method, const char *url,
+                 const char *content_type, const char *body, size_t body_len,
+                 const struct http_opts *opts, struct http_response *resp,
+                 char *err, size_t errlen)
 {
     if (ctx == NULL || url == NULL || resp == NULL) {
         set_err(err, errlen, "invalid request");
         return -1;
     }
+    if (method != HTTP_METHOD_GET && method != HTTP_METHOD_POST) {
+        set_err(err, errlen, "unsupported HTTP method");
+        return -1;
+    }
     dmfm_memset(resp, 0, sizeof(*resp));
+
+    const char *req_body = NULL;
+    size_t req_body_len = 0;
+    const char *req_ct = NULL;
+    if (method == HTTP_METHOD_POST) {
+        if (body_len > 0 && body == NULL) {
+            set_err(err, errlen, "missing request body");
+            return -1;
+        }
+        req_ct = (content_type != NULL && content_type[0] != '\0')
+                     ? content_type
+                     : "application/x-www-form-urlencoded";
+        if (strchr(req_ct, '\r') != NULL || strchr(req_ct, '\n') != NULL) {
+            set_err(err, errlen, "invalid Content-Type");
+            return -1;
+        }
+        req_body = body;
+        req_body_len = body_len;
+    }
 
     struct http_opts defaults;
     dmfm_memset(&defaults, 0, sizeof(defaults));
@@ -1018,6 +1077,7 @@ int http_get(struct net_ctx *ctx, const char *url, const struct http_opts *opts,
         return -1;
     }
 
+    enum http_method req_method = method;
     for (int hop = 0; hop < MAX_REDIRECTS; hop++) {
         struct url u;
         if (url_parse_absolute(current, &u, err, errlen) != 0) {
@@ -1032,12 +1092,14 @@ int http_get(struct net_ctx *ctx, const char *url, const struct http_opts *opts,
 
         struct http_response hop_resp;
         char *location = NULL;
-        if (do_request(ctx, &u, opts, &hop_resp, &location, err, errlen) != 0) {
+        if (do_request(ctx, &u, req_method, req_ct, req_body, req_body_len, opts,
+                       &hop_resp, &location, err, errlen) != 0) {
             DMFM_FREE(current);
             http_response_free(&hop_resp);
             return -1;
         }
         if (location != NULL) {
+            int redirect_status = hop_resp.status;
             struct url next;
             if (url_resolve(current, location, &next, err, errlen) != 0) {
                 DMFM_FREE(location);
@@ -1061,18 +1123,47 @@ int http_get(struct net_ctx *ctx, const char *url, const struct http_opts *opts,
                 set_err(err, errlen, "out of memory");
                 return -1;
             }
+            if (redirect_status == 303 ||
+                ((redirect_status == 301 || redirect_status == 302) &&
+                 req_method == HTTP_METHOD_POST)) {
+                req_method = HTTP_METHOD_GET;
+                req_body = NULL;
+                req_body_len = 0;
+                req_ct = NULL;
+            }
             continue;
         }
 
         *resp = hop_resp;
         resp->final_url = current;
-        log_info("HTTP %s -> %d (%zu bytes)", resp->final_url, resp->status, resp->body_len);
+        if (req_method == HTTP_METHOD_POST) {
+            log_info("HTTP POST %s -> %d (%zu bytes)", resp->final_url, resp->status,
+                     resp->body_len);
+        } else {
+            log_info("HTTP %s -> %d (%zu bytes)", resp->final_url, resp->status,
+                     resp->body_len);
+        }
         return 0;
     }
 
     set_err(err, errlen, "too many redirects");
     DMFM_FREE(current);
     return -1;
+}
+
+int http_get(struct net_ctx *ctx, const char *url, const struct http_opts *opts,
+             struct http_response *resp, char *err, size_t errlen)
+{
+    return http_request(ctx, HTTP_METHOD_GET, url, NULL, NULL, 0, opts, resp, err,
+                        errlen);
+}
+
+int http_post(struct net_ctx *ctx, const char *url, const char *content_type,
+              const char *body, size_t body_len, const struct http_opts *opts,
+              struct http_response *resp, char *err, size_t errlen)
+{
+    return http_request(ctx, HTTP_METHOD_POST, url, content_type, body, body_len, opts,
+                        resp, err, errlen);
 }
 
 void http_response_free(struct http_response *resp)

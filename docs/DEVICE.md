@@ -214,6 +214,18 @@ statically linked; only libc/libm/libpthread should be dynamic.
   event callbacks capturing Vec/Map/Option state, shared captures across two
   handlers, and playground samples). Host `test_crs3` and all 22 suites pass
   (including `NAVINET_DMFM_GUARD=1`).
+- PRF1 device test: ARM package deployed (~4.05 MB stripped). Cross-compiled
+  `test_http` and `test_form` binaries passed on-device (loopback POST wire
+  format, 301/302/303→GET and 307/308 POST redirects, loader POST HTML, form
+  pending-request encoding/edge cases). A local HTTP fixture served a POST form;
+  the device harness clicked Submit and produced pending
+  `POST http://REDACTED_DEV_HOST:8765/echo?src=dev` with body
+  `q=hello+from+device&go=Send` (27 bytes). The server logged
+  `POST /echo?src=dev ctype=application/x-www-form-urlencoded len=27` and the
+  rendered response screenshot showed “POST OK” plus the echoed method, path,
+  content type and body. The deployed app also loaded the fixture form over
+  HTTP with `make shot`. Host `test_http`/`test_form` and all 23 suites pass
+  (including `NAVINET_DMFM_GUARD=1`).
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
   mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,

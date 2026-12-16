@@ -332,12 +332,50 @@ static void set_status(struct browser *b, double now, const char *fmt, ...)
     damage_status_bar(b);
 }
 
+static void clear_pending_request(struct browser *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    b->pending_url[0] = '\0';
+    b->has_pending = false;
+    b->pending_method = BROWSER_METHOD_GET;
+    b->pending_body[0] = '\0';
+    b->pending_body_len = 0;
+}
+
 static void request_navigation(struct browser *b, const char *url,
                                enum browser_nav_mode mode)
 {
     snprintf(b->pending_url, sizeof(b->pending_url), "%s", url != NULL ? url : "");
     b->has_pending = b->pending_url[0] != '\0';
+    b->pending_method = BROWSER_METHOD_GET;
+    b->pending_body[0] = '\0';
+    b->pending_body_len = 0;
     b->nav_mode = mode;
+}
+
+static bool request_post_navigation(struct browser *b, const char *url,
+                                    const char *body, enum browser_nav_mode mode)
+{
+    if (b == NULL || url == NULL || url[0] == '\0') {
+        return false;
+    }
+    const char *data = body != NULL ? body : "";
+    size_t len = strlen(data);
+    if (len >= sizeof(b->pending_body)) {
+        return false;
+    }
+    snprintf(b->pending_url, sizeof(b->pending_url), "%s", url);
+    b->has_pending = b->pending_url[0] != '\0';
+    b->pending_method = BROWSER_METHOD_POST;
+    if (len > 0) {
+        dmfm_memcpy(b->pending_body, data, len);
+    }
+    b->pending_body[len] = '\0';
+    b->pending_body_len = len;
+    b->nav_mode = mode;
+    return b->has_pending;
 }
 
 static void browser_relayout(struct browser *b);
@@ -457,18 +495,18 @@ static void submit_form(struct browser *b, struct form *form,
     const char *method = (form->method != NULL && form->method[0] != '\0')
                              ? form->method
                              : "get";
+    bool is_post;
     if (strcasecmp(method, "post") == 0) {
-        set_status(b, now, "POST forms are not supported");
-        b->status_until = now + 3.0;
-        return;
-    }
-    if (strcasecmp(method, "get") != 0) {
+        is_post = true;
+    } else if (strcasecmp(method, "get") == 0) {
+        is_post = false;
+    } else {
         set_status(b, now, "Unsupported form method: %s", method);
         b->status_until = now + 3.0;
         return;
     }
-    char query[4096];
-    if (form_build_query(form, submit, query, sizeof(query)) != 0) {
+    char data[BROWSER_FORM_BODY_MAX];
+    if (form_build_query(form, submit, data, sizeof(data)) != 0) {
         set_status(b, now, "Form data is too long");
         b->status_until = now + 3.0;
         return;
@@ -494,20 +532,22 @@ static void submit_form(struct browser *b, struct form *form,
         return;
     }
     u.fragment[0] = '\0';
-    char *existing = strchr(u.path, '?');
-    if (existing != NULL) {
-        *existing = '\0';
-    }
-    if (query[0] != '\0') {
-        size_t plen = strlen(u.path);
-        size_t qlen = strlen(query);
-        if (plen + 1 + qlen >= sizeof(u.path)) {
-            set_status(b, now, "Form URL is too long");
-            b->status_until = now + 3.0;
-            return;
+    if (!is_post) {
+        char *existing = strchr(u.path, '?');
+        if (existing != NULL) {
+            *existing = '\0';
         }
-        u.path[plen] = '?';
-        dmfm_memcpy(u.path + plen + 1, query, qlen + 1);
+        if (data[0] != '\0') {
+            size_t plen = strlen(u.path);
+            size_t qlen = strlen(data);
+            if (plen + 1 + qlen >= sizeof(u.path)) {
+                set_status(b, now, "Form URL is too long");
+                b->status_until = now + 3.0;
+                return;
+            }
+            u.path[plen] = '?';
+            dmfm_memcpy(u.path + plen + 1, data, qlen + 1);
+        }
     }
     char target[BROWSER_URL_MAX];
     if (url_to_string(&u, target, sizeof(target)) != 0) {
@@ -515,7 +555,15 @@ static void submit_form(struct browser *b, struct form *form,
         b->status_until = now + 3.0;
         return;
     }
-    request_navigation(b, target, NAV_NORMAL);
+    if (is_post) {
+        if (!request_post_navigation(b, target, data, NAV_NORMAL)) {
+            set_status(b, now, "Form data is too long");
+            b->status_until = now + 3.0;
+            return;
+        }
+    } else {
+        request_navigation(b, target, NAV_NORMAL);
+    }
     set_status(b, now, "Submitting...");
 }
 
@@ -1647,14 +1695,37 @@ void browser_commit_document(struct browser *b, struct document *doc)
     browser_load_document(b, doc);
 }
 
+bool browser_take_request(struct browser *b, struct browser_request *out)
+{
+    if (b == NULL || out == NULL || !b->has_pending) {
+        return false;
+    }
+    dmfm_memset(out, 0, sizeof(*out));
+    snprintf(out->url, sizeof(out->url), "%s", b->pending_url);
+    out->method = b->pending_method;
+    if (out->method == BROWSER_METHOD_POST) {
+        size_t len = b->pending_body_len;
+        if (len >= sizeof(out->body)) {
+            len = sizeof(out->body) - 1;
+        }
+        if (len > 0) {
+            dmfm_memcpy(out->body, b->pending_body, len);
+        }
+        out->body[len] = '\0';
+        out->body_len = len;
+    }
+    clear_pending_request(b);
+    return true;
+}
+
 bool browser_take_pending(struct browser *b, char *out, size_t outlen)
 {
-    if (b == NULL || out == NULL || outlen == 0 || !b->has_pending) {
+    if (b == NULL || out == NULL || outlen == 0 || !b->has_pending ||
+        b->pending_method != BROWSER_METHOD_GET) {
         return false;
     }
     snprintf(out, outlen, "%s", b->pending_url);
-    b->pending_url[0] = '\0';
-    b->has_pending = false;
+    clear_pending_request(b);
     return true;
 }
 

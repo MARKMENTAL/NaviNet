@@ -13,6 +13,7 @@ struct form_control;
 struct crs_runtime;
 
 #define BROWSER_URL_MAX 2048
+#define BROWSER_FORM_BODY_MAX 4096
 #define BROWSER_HISTORY_MAX 32
 #define BROWSER_DAMAGE_MAX 16
 #define BROWSER_FIND_MAX 128
@@ -46,6 +47,18 @@ enum browser_nav_mode {
     NAV_BACK,
     NAV_FORWARD,
     NAV_RELOAD,
+};
+
+enum browser_request_method {
+    BROWSER_METHOD_GET = 0,
+    BROWSER_METHOD_POST,
+};
+
+struct browser_request {
+    char url[BROWSER_URL_MAX];
+    enum browser_request_method method;
+    char body[BROWSER_FORM_BODY_MAX];
+    size_t body_len;
 };
 
 struct browser {
@@ -122,6 +135,9 @@ struct browser {
 
     char pending_url[BROWSER_URL_MAX];
     bool has_pending;
+    enum browser_request_method pending_method;
+    char pending_body[BROWSER_FORM_BODY_MAX];
+    size_t pending_body_len;
     enum browser_nav_mode nav_mode;
     bool images_enabled;
     enum text_size_mode text_size;
@@ -145,6 +161,7 @@ void browser_free(struct browser *b);
 void browser_set_scroll(struct browser *b, int y);
 void browser_load_document(struct browser *b, struct document *doc);
 void browser_commit_document(struct browser *b, struct document *doc);
+bool browser_take_request(struct browser *b, struct browser_request *out);
 bool browser_take_pending(struct browser *b, char *out, size_t outlen);
 void browser_open_editor(struct browser *b);
 bool browser_images_enabled(const struct browser *b);
