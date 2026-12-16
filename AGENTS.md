@@ -55,7 +55,8 @@ nerd-fonts/           source TTF/OTF for selectable Nerd Font families
 themes.toml           source terminal color themes (39)
 app/                   OnionOS app (config.json, launch.sh, icon.png, res/cacert.pem, licenses/)
 scripts/               toolchain, font/theme generators, mbedTLS, deploy, run, screenshot, icon
-docs/                  device notes and plan
+editors/               CRustScript Vim/Neovim syntax definitions (VSR1)
+docs/                  CRustScript syntax reference, device notes and plan
 ```
 
 ## Build / deploy
@@ -668,6 +669,20 @@ dynamically; vendor everything else statically.
   now loads its script externally from `tests/fixtures/gt_text_race.crs` and
   uses `rand::rng()` for pace rolls, 5% slipstream boosts and start flavor
   messages, producing a different race each load.
+- VSR1 Vim/Neovim CRustScript syntax: shared Vimscript runtime tree under
+  `editors/vim/` (`ftdetect/crustscript.vim` maps `*.crs` to
+  `filetype=crustscript`; `ftplugin/crustscript.vim` sets commentstring;
+  `syntax/crustscript.vim` highlights `//` and `/* */` comments, strings/chars
+  with escapes, decimal/float/exponent numbers, keywords, booleans/constructors,
+  built-in types (`Vec`/`Map`/`Option`/`Result`/`Iterator`/`Rng`/`Range`),
+  globals/builtins (`document`, `rand`, `str`, timers), function definitions/
+  calls via `fn` nextgroup, `.method` calls, `vec!`, `_` wildcard, `..`/`..=`
+  ranges and operators/delimiters, linked to standard highlight groups. Works
+  in Vim 8+ and Neovim without tree-sitter; `editors/README.md` documents
+  runtimepath/install steps and `docs/CRUSTSCRIPT.md` is the full language
+  syntax/builtin reference. Verified headlessly in Neovim: `gt_text_race.crs`
+  and a token-coverage fixture detected as `crustscript` with expected groups
+  and no syntax errors.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 180 s default per-hop deadline (NNTT1;
