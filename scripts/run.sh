@@ -3,9 +3,9 @@
 # MainUI is stopped while the app owns the framebuffer and resumed afterwards.
 set -eu
 
-HOST=${MIYOO_HOST:-root@REDACTED_DEVICE_HOST}
-PASS=${MIYOO_PASS:-REDACTED_PASSWORD}
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 REMOTE=${MIYOO_APP_DIR:-/mnt/SDCARD/App/NaviNet}
+. "$ROOT/scripts/device-env.sh"
 
 resume_mainui() {
     sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no "$HOST" \

@@ -180,9 +180,11 @@ mmap allocations/quarantine and `NAVINET_DMFM_STATS=1` to log allocation
 statistics at exit. `make DMFM_DISABLED=1 host` builds a raw-libc benchmark
 binary; the normal build keeps checked memory management enabled.
 
-Device helpers (`make deploy`, `make run`, `make shot`) and SSH details are in
-[`AGENTS.md`](AGENTS.md); architecture/roadmap in [`docs/PLAN.md`](docs/PLAN.md);
-device notes and soak results in [`docs/DEVICE.md`](docs/DEVICE.md).
+Device helpers (`make deploy`, `make run`, `make shot`) load SSH credentials
+from gitignored `env/miyoo-creds.md` (see `env/miyoo-creds.example.md`) or
+`MIYOO_HOST`/`MIYOO_PASS`; more details are in [`AGENTS.md`](AGENTS.md),
+architecture/roadmap in [`docs/PLAN.md`](docs/PLAN.md), and device notes and
+soak results in [`docs/DEVICE.md`](docs/DEVICE.md).
 
 ## Under the hood
 

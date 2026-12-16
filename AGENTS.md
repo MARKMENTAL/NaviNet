@@ -3,12 +3,10 @@ This file is a guide to the codebase/workspace for AI Agents and humans as well.
 
 # Connecting to the miyoo mini plus via ssh
 
-The Miyoo Mini Plus device can be accessed via this command below via sshpass.
-
-account: root
-pw: REDACTED_PASSWORD
-
-`sshpass -p 'REDACTED_PASSWORD' ssh root@REDACTED_DEVICE_HOST`
+Device SSH credentials are not stored in git. Put local host/user/password in
+the gitignored `env/miyoo-creds.md` (template: `env/miyoo-creds.example.md`).
+`make deploy`, `make run`, and `make shot` load that file via
+`scripts/device-env.sh`; you can also export `MIYOO_HOST` and `MIYOO_PASS`.
 
 # Directories of concern
 
@@ -502,7 +500,7 @@ dynamically; vendor everything else statically.
   replacement, `Max-Age=0` deletion, invalid/oversized values and jar/header
   bounds; loopback child now listens before announcing its port to avoid a
   device scheduling race. Live target verification against
-  `http://REDACTED_LAN_HOST:9000`: root form POST -> `loading.php` JDFC1 onload ->
+  `http://<lan-test-host>:9000`: root form POST -> `loading.php` JDFC1 onload ->
   POST `generate.php` -> 302 `result.php` carrying `PHPSESSID` -> `Stable
   Diffusion Result` HTML with generated image fetched/decoded (64x64) on both
   host and Miyoo Mini Plus; cross-compiled `test_http`/`test_form` and a live

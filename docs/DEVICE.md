@@ -5,13 +5,12 @@ Facts collected from the Miyoo Mini Plus running OnionOS 4.4.0 beta
 
 ## Access
 
-```sh
-sshpass -p 'REDACTED_PASSWORD' ssh root@REDACTED_DEVICE_HOST
-```
-
-SSH is provided by the OnionOS dropbear setup. The device gets its address over
-Wi-Fi (`wlan0`), has working DNS, and `ntpd` exists. The clock was correct at
-the time of testing (important for TLS certificate validation).
+SSH is provided by the OnionOS dropbear setup. Device host/user/password live
+outside git in `env/miyoo-creds.md` (see `env/miyoo-creds.example.md`); the
+deploy/run/shot scripts load it via `scripts/device-env.sh`, or set
+`MIYOO_HOST` and `MIYOO_PASS` in the environment. The device gets its address
+over Wi-Fi (`wlan0`), has working DNS, and `ntpd` exists. The clock was correct
+at the time of testing (important for TLS certificate validation).
 
 ## Hardware
 
@@ -219,7 +218,7 @@ statically linked; only libc/libm/libpthread should be dynamic.
   format, 301/302/303→GET and 307/308 POST redirects, loader POST HTML, form
   pending-request encoding/edge cases). A local HTTP fixture served a POST form;
   the device harness clicked Submit and produced pending
-  `POST http://REDACTED_DEV_HOST:8765/echo?src=dev` with body
+  `POST http://<dev-host>:8765/echo?src=dev` with body
   `q=hello+from+device&go=Send` (27 bytes). The server logged
   `POST /echo?src=dev ctype=application/x-www-form-urlencoded len=27` and the
   rendered response screenshot showed “POST OK” plus the echoed method, path,
@@ -231,7 +230,7 @@ statically linked; only libc/libm/libpthread should be dynamic.
   local `/app/loading.php` fixture matched the PHP loading page (hidden POST
   form, `body onload="document.forms[0].submit();"`, `<noscript>` fallback);
   the device harness loaded it, auto-queued
-  `POST http://REDACTED_DEV_HOST:8765/app/generate.php` with body
+  `POST http://<dev-host>:8765/app/generate.php` with body
   `prompt=a+%26+b&size=512` (23 bytes), received the POST echo response and
   rendered a screenshot showing “Image Generated”, `method=POST`,
   `type=application/x-www-form-urlencoded` and the echoed body. Server log
@@ -240,7 +239,7 @@ statically linked; only libc/libm/libpthread should be dynamic.
 - BCI1 device test: ARM package deployed (~4.06 MB stripped). Cross-compiled
   `test_http` and `test_form` passed on-device, including loopback cookie
   redirect/path/Secure/deletion/bounds tests. A live probe against
-  `http://REDACTED_LAN_HOST:9000` ran the complete PHP flow on-device:
+  `http://<lan-test-host>:9000` ran the complete PHP flow on-device:
   POST `loading.php` (1007 bytes) -> JDFC1 auto-request POST `generate.php`
   -> `302 result.php` with `Set-Cookie: PHPSESSID=...` retained by the cookie
   jar -> `result.php` returned “Stable Diffusion Result” HTML (1293 bytes) and

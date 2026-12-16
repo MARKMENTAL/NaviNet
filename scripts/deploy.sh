@@ -4,9 +4,8 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 APP="$ROOT/app"
-HOST=${MIYOO_HOST:-root@REDACTED_DEVICE_HOST}
-PASS=${MIYOO_PASS:-REDACTED_PASSWORD}
 REMOTE=${MIYOO_APP_DIR:-/mnt/SDCARD/App/NaviNet}
+. "$ROOT/scripts/device-env.sh"
 
 if [ ! -x "$APP/navinet" ]; then
     echo "app/navinet is missing; run 'make package' first" >&2

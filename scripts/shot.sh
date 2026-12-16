@@ -4,10 +4,9 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-HOST=${MIYOO_HOST:-root@REDACTED_DEVICE_HOST}
-PASS=${MIYOO_PASS:-REDACTED_PASSWORD}
 REMOTE=${MIYOO_APP_DIR:-/mnt/SDCARD/App/NaviNet}
 OUT="$ROOT/build/shot"
+. "$ROOT/scripts/device-env.sh"
 
 mkdir -p "$OUT"
 
