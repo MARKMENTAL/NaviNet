@@ -822,8 +822,8 @@ static void test_download_automatic(void)
     char dir[DOWNLOAD_PATH_MAX];
     setup_download_dir(dir, sizeof(dir), "auto");
     const char *responses[] = {
-        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\n"
-        "Connection: close\r\n\r\nPNG!",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 4\r\n"
+        "Connection: close\r\n\r\nZIP!",
         "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n"
         "Connection: close\r\n\r\nhello",
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
@@ -848,13 +848,13 @@ static void test_download_automatic(void)
     unsigned char buf[64];
     size_t len = 0;
 
-    snprintf(url, sizeof(url), "http://127.0.0.1:%d/pics/photo.png?x=1", port);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/pics/archive.zip?x=1", port);
     struct document *doc = load_request_document(net, url, NULL, false, err, sizeof(err));
     assert(doc != NULL && block_list_contains(&doc->body, "Download complete"));
     assert(doc->url != NULL && strcmp(doc->url, url) == 0);
-    snprintf(path, sizeof(path), "%s/photo.png", dir);
+    snprintf(path, sizeof(path), "%s/archive.zip", dir);
     assert(read_file_bytes(path, buf, sizeof(buf), &len));
-    assert(len == 4 && memcmp(buf, "PNG!", 4) == 0);
+    assert(len == 4 && memcmp(buf, "ZIP!", 4) == 0);
     doc_free(doc);
 
     snprintf(url, sizeof(url), "http://127.0.0.1:%d/note.txt", port);
@@ -910,12 +910,12 @@ static void test_download_chunked_collision_and_errors(void)
     char dir[DOWNLOAD_PATH_MAX];
     setup_download_dir(dir, sizeof(dir), "chunk");
     const char *responses[] = {
-        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
         "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
         "4\r\nABCD\r\n2\r\nEF\r\n0\r\n\r\n",
-        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 3\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 3\r\n"
         "Connection: close\r\n\r\nXYZ",
-        "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 10\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 10\r\n"
         "Connection: close\r\n\r\n1234",
     };
     struct local_server srv;
@@ -925,7 +925,7 @@ static void test_download_chunked_collision_and_errors(void)
     char url[160];
     char err[200];
     err[0] = '\0';
-    snprintf(url, sizeof(url), "http://127.0.0.1:%d/dup.png", port);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/dup.bin", port);
     struct document *doc = load_request_document(net, url, NULL, false, err, sizeof(err));
     assert(doc != NULL && block_list_contains(&doc->body, "Download complete"));
     doc_free(doc);
@@ -933,19 +933,19 @@ static void test_download_chunked_collision_and_errors(void)
     assert(doc != NULL && block_list_contains(&doc->body, "Download complete"));
     doc_free(doc);
     char path[DOWNLOAD_PATH_MAX + 64];
-    snprintf(path, sizeof(path), "%s/dup.png", dir);
+    snprintf(path, sizeof(path), "%s/dup.bin", dir);
     assert(file_contains(path, "ABCDEF"));
-    snprintf(path, sizeof(path), "%s/dup-1.png", dir);
+    snprintf(path, sizeof(path), "%s/dup-1.bin", dir);
     assert(file_contains(path, "XYZ"));
 
-    snprintf(url, sizeof(url), "http://127.0.0.1:%d/bad.jpg", port);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/bad.bin", port);
     err[0] = '\0';
     doc = load_request_document(net, url, NULL, false, err, sizeof(err));
     assert(doc == NULL);
     assert(strstr(err, "closed") != NULL);
-    snprintf(path, sizeof(path), "%s/bad.jpg", dir);
+    snprintf(path, sizeof(path), "%s/bad.bin", dir);
     assert(!file_exists(path));
-    snprintf(path, sizeof(path), "%s/bad.jpg.part", dir);
+    snprintf(path, sizeof(path), "%s/bad.bin.part", dir);
     assert(!file_exists(path));
     char log[CAPTURE_CAP];
     finish_local_server(&srv, log, sizeof(log));

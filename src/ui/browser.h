@@ -11,6 +11,7 @@
 
 struct form_control;
 struct crs_runtime;
+struct image;
 
 #define BROWSER_URL_MAX 2048
 #define BROWSER_FORM_BODY_MAX 4096
@@ -62,9 +63,21 @@ struct browser_request {
     size_t body_len;
 };
 
+struct image_viewer_state {
+    bool active;
+    bool overlay;
+    bool fit;
+    const struct image *image;
+    int zoom_percent;
+    int fit_percent;
+    int pan_x;
+    int pan_y;
+};
+
 struct browser {
     struct document *doc;
     struct layout layout;
+    struct image_viewer_state viewer;
 
     int screen_w;
     int screen_h;

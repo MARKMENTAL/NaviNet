@@ -149,6 +149,7 @@ struct document {
     const char *title;
     const char *url;
     const char *body_onload; /* raw <body onload="..."> expression, if any */
+    struct image *viewer_image; /* non-NULL for a direct image-viewer document */
     char **owned;
     int nowned;
     int owned_capacity;

@@ -204,8 +204,9 @@ static void damage_pointer_at(struct browser *b, int px, int py)
 
 static bool pointer_is_visible(const struct browser *b)
 {
-    return b != NULL && !b->editing && b->pointer_x >= 0 && b->pointer_y >= 0 &&
-           b->pointer_x < b->viewport_w && b->pointer_y < b->viewport_h;
+    return b != NULL && !b->editing && !b->viewer.active && b->pointer_x >= 0 &&
+           b->pointer_y >= 0 && b->pointer_x < b->viewport_w &&
+           b->pointer_y < b->viewport_h;
 }
 
 /* Marks the last drawn pointer position and the current pointer position so a
@@ -398,7 +399,7 @@ static bool request_manual_download(struct browser *b, const char *url)
     return true;
 }
 
-static const char *image_url_under_pointer(struct browser *b)
+static const struct image *image_under_pointer(struct browser *b)
 {
     if (b == NULL || b->layout.nops <= 0) {
         return NULL;
@@ -410,10 +411,18 @@ static const char *image_url_under_pointer(struct browser *b)
         if (op->type != OP_IMAGE || op->image == NULL) {
             continue;
         }
-        if (px >= op->x && px < op->x + op->w && py >= op->y && py < op->y + op->h &&
-            op->image->url != NULL && op->image->url[0] != '\0') {
-            return op->image->url;
+        if (px >= op->x && px < op->x + op->w && py >= op->y && py < op->y + op->h) {
+            return op->image;
         }
+    }
+    return NULL;
+}
+
+static const char *image_url_under_pointer(struct browser *b)
+{
+    const struct image *img = image_under_pointer(b);
+    if (img != NULL && img->url != NULL && img->url[0] != '\0') {
+        return img->url;
     }
     return NULL;
 }
@@ -765,6 +774,308 @@ static void browser_update_hover(struct browser *b)
     if (old_href != b->hover_href || old_op != b->hover_op ||
         old_control != b->hover_control_op) {
         damage_status_bar(b);
+    }
+}
+
+static void viewer_clear(struct browser *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    dmfm_memset(&b->viewer, 0, sizeof(b->viewer));
+}
+
+static int viewer_scaled_dim(int src, int percent)
+{
+    if (src <= 0) {
+        return 1;
+    }
+    long long v = ((long long)src * percent + 50) / 100;
+    if (v < 1) {
+        v = 1;
+    }
+    return (int)v;
+}
+
+static int viewer_fit_percent(const struct browser *b)
+{
+    if (b == NULL || b->viewer.image == NULL || b->viewport_w <= 0 ||
+        b->viewport_h <= 0) {
+        return 100;
+    }
+    const struct image *img = b->viewer.image;
+    if (img->src_width <= 0 || img->src_height <= 0) {
+        return 100;
+    }
+    long long pw = ((long long)b->viewport_w * 100) / img->src_width;
+    long long ph = ((long long)b->viewport_h * 100) / img->src_height;
+    int percent = (int)(pw < ph ? pw : ph);
+    if (percent > 100) {
+        percent = 100;
+    }
+    if (percent < 1) {
+        percent = 1;
+    }
+    return percent;
+}
+
+static int viewer_percent(const struct browser *b)
+{
+    if (b->viewer.fit) {
+        return viewer_fit_percent(b);
+    }
+    return b->viewer.zoom_percent;
+}
+
+static void viewer_dimensions(const struct browser *b, int *dw, int *dh)
+{
+    const struct image *img = b->viewer.image;
+    int percent = viewer_percent(b);
+    *dw = img != NULL ? viewer_scaled_dim(img->src_width, percent) : 1;
+    *dh = img != NULL ? viewer_scaled_dim(img->src_height, percent) : 1;
+}
+
+static void viewer_clamp_pan(struct browser *b)
+{
+    int dw = 1;
+    int dh = 1;
+    viewer_dimensions(b, &dw, &dh);
+    int vw = b->viewport_w;
+    int vh = b->viewport_h;
+    if (dw <= vw) {
+        b->viewer.pan_x = (vw - dw) / 2;
+    } else {
+        if (b->viewer.pan_x > 0) {
+            b->viewer.pan_x = 0;
+        }
+        if (b->viewer.pan_x < vw - dw) {
+            b->viewer.pan_x = vw - dw;
+        }
+    }
+    if (dh <= vh) {
+        b->viewer.pan_y = (vh - dh) / 2;
+    } else {
+        if (b->viewer.pan_y > 0) {
+            b->viewer.pan_y = 0;
+        }
+        if (b->viewer.pan_y < vh - dh) {
+            b->viewer.pan_y = vh - dh;
+        }
+    }
+}
+
+static void viewer_zoom_to(struct browser *b, bool fit, int percent)
+{
+    if (b == NULL || !b->viewer.active || b->viewer.image == NULL) {
+        return;
+    }
+    const struct image *img = b->viewer.image;
+    if (img->src_width <= 0 || img->src_height <= 0) {
+        return;
+    }
+    int old_w = 1;
+    int old_h = 1;
+    viewer_dimensions(b, &old_w, &old_h);
+    long long fx = ((long long)(b->viewport_w / 2 - b->viewer.pan_x) *
+                    img->src_width) / old_w;
+    long long fy = ((long long)(b->viewport_h / 2 - b->viewer.pan_y) *
+                    img->src_height) / old_h;
+    if (fx < 0) {
+        fx = 0;
+    } else if (fx >= img->src_width) {
+        fx = img->src_width - 1;
+    }
+    if (fy < 0) {
+        fy = 0;
+    } else if (fy >= img->src_height) {
+        fy = img->src_height - 1;
+    }
+    b->viewer.fit_percent = viewer_fit_percent(b);
+    if (fit) {
+        b->viewer.fit = true;
+        b->viewer.zoom_percent = b->viewer.fit_percent;
+    } else {
+        if (percent < 10) {
+            percent = 10;
+        }
+        if (percent > 800) {
+            percent = 800;
+        }
+        b->viewer.fit = false;
+        b->viewer.zoom_percent = percent;
+    }
+    int new_w = 1;
+    int new_h = 1;
+    viewer_dimensions(b, &new_w, &new_h);
+    b->viewer.pan_x = b->viewport_w / 2 -
+                      (int)((fx * new_w) / img->src_width);
+    b->viewer.pan_y = b->viewport_h / 2 -
+                      (int)((fy * new_h) / img->src_height);
+    viewer_clamp_pan(b);
+    damage_viewport(b);
+    damage_status_bar(b);
+}
+
+static void viewer_zoom_step(struct browser *b, int direction)
+{
+    if (b == NULL || !b->viewer.active) {
+        return;
+    }
+    static const int steps[] = { 10, 25, 50, 75, 100, 125, 150,
+                                 200, 300, 400, 600, 800 };
+    int current = viewer_percent(b);
+    int target = direction > 0 ? steps[0] : steps[(int)(sizeof(steps) / sizeof(steps[0])) - 1];
+    if (direction > 0) {
+        target = 800;
+        for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+            if (steps[i] > current) {
+                target = steps[i];
+                break;
+            }
+        }
+    } else {
+        target = 10;
+        for (int i = (int)(sizeof(steps) / sizeof(steps[0])) - 1; i >= 0; i--) {
+            if (steps[i] < current) {
+                target = steps[i];
+                break;
+            }
+        }
+    }
+    viewer_zoom_to(b, false, target);
+}
+
+static void viewer_toggle_fit(struct browser *b)
+{
+    if (b == NULL || !b->viewer.active) {
+        return;
+    }
+    if (b->viewer.fit) {
+        viewer_zoom_to(b, false, 100);
+    } else {
+        viewer_zoom_to(b, true, viewer_fit_percent(b));
+    }
+}
+
+static void viewer_open_image(struct browser *b, const struct image *img,
+                              bool overlay)
+{
+    if (b == NULL || img == NULL || img->pixels == NULL || img->src_width <= 0 ||
+        img->src_height <= 0) {
+        return;
+    }
+    dmfm_memset(&b->viewer, 0, sizeof(b->viewer));
+    b->viewer.active = true;
+    b->viewer.overlay = overlay;
+    b->viewer.image = img;
+    b->viewer.fit_percent = viewer_fit_percent(b);
+    if (img->src_width <= b->viewport_w && img->src_height <= b->viewport_h) {
+        b->viewer.fit = false;
+        b->viewer.zoom_percent = 100;
+    } else {
+        b->viewer.fit = true;
+        b->viewer.zoom_percent = b->viewer.fit_percent;
+    }
+    viewer_clamp_pan(b);
+    clear_held(b);
+    b->status[0] = '\0';
+    b->status_until = 0.0;
+    damage_all(b);
+}
+
+static void viewer_close_overlay(struct browser *b)
+{
+    if (b == NULL || !b->viewer.overlay) {
+        return;
+    }
+    viewer_clear(b);
+    clear_held(b);
+    b->status[0] = '\0';
+    b->status_until = 0.0;
+    browser_update_hover(b);
+    damage_all(b);
+}
+
+static void viewer_sync_document(struct browser *b)
+{
+    viewer_clear(b);
+    if (b == NULL || b->doc == NULL || b->doc->viewer_image == NULL) {
+        return;
+    }
+    struct image *img = b->doc->viewer_image;
+    if (img->loaded && img->pixels != NULL && img->src_width > 0 &&
+        img->src_height > 0) {
+        viewer_open_image(b, img, false);
+    }
+}
+
+static bool viewer_pan_by(struct browser *b, int dx, int dy)
+{
+    if (b == NULL || !b->viewer.active) {
+        return false;
+    }
+    int old_x = b->viewer.pan_x;
+    int old_y = b->viewer.pan_y;
+    b->viewer.pan_x += dx;
+    b->viewer.pan_y += dy;
+    viewer_clamp_pan(b);
+    return b->viewer.pan_x != old_x || b->viewer.pan_y != old_y;
+}
+
+static void viewer_tick(struct browser *b, double now, double dt)
+{
+    int dx = 0;
+    int dy = 0;
+    if (b->held_left) {
+        int speed = 70 + (int)((now - b->left_since) * 500.0);
+        if (speed > 460) {
+            speed = 460;
+        }
+        dx += (int)(speed * dt);
+        if (dx == 0) {
+            dx = 1;
+        }
+    }
+    if (b->held_right) {
+        int speed = 70 + (int)((now - b->right_since) * 500.0);
+        if (speed > 460) {
+            speed = 460;
+        }
+        dx -= (int)(speed * dt);
+        if (dx == 0) {
+            dx = -1;
+        }
+    }
+    if (b->held_up) {
+        int speed = 70 + (int)((now - b->up_since) * 500.0);
+        if (speed > 460) {
+            speed = 460;
+        }
+        dy += (int)(speed * dt);
+        if (dy == 0) {
+            dy = 1;
+        }
+    }
+    if (b->held_down) {
+        int speed = 70 + (int)((now - b->down_since) * 500.0);
+        if (speed > 460) {
+            speed = 460;
+        }
+        dy -= (int)(speed * dt);
+        if (dy == 0) {
+            dy = -1;
+        }
+    }
+    if (b->held_l1) {
+        int move = (int)(260.0 * dt);
+        dy += move > 0 ? move : 1;
+    }
+    if (b->held_r1) {
+        int move = (int)(260.0 * dt);
+        dy -= move > 0 ? move : 1;
+    }
+    if ((dx != 0 || dy != 0) && viewer_pan_by(b, dx, dy)) {
+        damage_viewport(b);
     }
 }
 
@@ -1650,6 +1961,7 @@ void browser_init(struct browser *b, struct document *doc, int screen_w, int scr
     b->hover_event_element = 0;
     run_document_scripts(b, doc);
     browser_relayout(b);
+    viewer_sync_document(b);
     if (doc != NULL && doc->url != NULL && doc->url[0] != '\0') {
         history_push(b, doc->url);
     }
@@ -1664,6 +1976,7 @@ void browser_free(struct browser *b)
         return;
     }
     find_reset(b);
+    viewer_clear(b);
     browser_free_script_runtime(b);
     history_clear(b);
     layout_free(&b->layout);
@@ -1690,6 +2003,7 @@ void browser_load_document(struct browser *b, struct document *doc)
     }
     b->hover_href = NULL;
     b->hover_op = -1;
+    viewer_clear(b);
     find_reset(b);
     browser_free_script_runtime(b);
     layout_free(&b->layout);
@@ -1707,6 +2021,7 @@ void browser_load_document(struct browser *b, struct document *doc)
     b->hover_event_element = 0;
     run_document_scripts(b, doc);
     browser_relayout(b);
+    viewer_sync_document(b);
     browser_update_hover(b);
     browser_dispatch_load_events(b);
     browser_run_onload_shim(b);
@@ -2151,6 +2466,135 @@ static void activate_form_control(struct browser *b, struct form_control *contro
     }
 }
 
+static bool handle_viewer_key(struct browser *b, const struct key_event *ev,
+                              double now)
+{
+    if (b == NULL || !b->viewer.active || ev == NULL || !ev->pressed) {
+        return false;
+    }
+    switch (ev->key) {
+    case NK_UP:
+        if (b->select_held) {
+            if (viewer_pan_by(b, 0, 32)) {
+                damage_viewport(b);
+            }
+        } else if (!b->held_up) {
+            b->held_up = true;
+            b->up_since = now;
+        }
+        return true;
+    case NK_DOWN:
+        if (b->select_held) {
+            if (viewer_pan_by(b, 0, -32)) {
+                damage_viewport(b);
+            }
+        } else if (!b->held_down) {
+            b->held_down = true;
+            b->down_since = now;
+        }
+        return true;
+    case NK_LEFT:
+        if (b->select_held) {
+            if (viewer_pan_by(b, 32, 0)) {
+                damage_viewport(b);
+            }
+        } else if (!b->held_left) {
+            b->held_left = true;
+            b->left_since = now;
+        }
+        return true;
+    case NK_RIGHT:
+        if (b->select_held) {
+            if (viewer_pan_by(b, -32, 0)) {
+                damage_viewport(b);
+            }
+        } else if (!b->held_right) {
+            b->held_right = true;
+            b->right_since = now;
+        }
+        return true;
+    case NK_L1:
+        if (b->select_held) {
+            if (viewer_pan_by(b, 0, b->viewport_h - 32)) {
+                damage_viewport(b);
+            }
+        } else {
+            b->held_l1 = true;
+        }
+        return true;
+    case NK_R1:
+        if (b->select_held) {
+            if (viewer_pan_by(b, 0, -(b->viewport_h - 32))) {
+                damage_viewport(b);
+            }
+        } else {
+            b->held_r1 = true;
+        }
+        return true;
+    case NK_L2:
+        viewer_zoom_step(b, -1);
+        return true;
+    case NK_R2:
+        viewer_zoom_step(b, 1);
+        return true;
+    case NK_A:
+        if (b->select_held) {
+            return false;
+        }
+        viewer_toggle_fit(b);
+        return true;
+    case NK_B:
+        if (b->viewer.overlay) {
+            viewer_close_overlay(b);
+        } else if (b->history_index <= 0) {
+            set_status(b, now, "No previous page");
+        } else {
+            request_navigation(b, b->history[b->history_index - 1], NAV_BACK);
+            set_status(b, now, "Back");
+        }
+        return true;
+    case NK_Y:
+        if (b->select_held) {
+            const char *url = (b->viewer.image != NULL &&
+                               b->viewer.image->url != NULL &&
+                               b->viewer.image->url[0] != '\0')
+                                  ? b->viewer.image->url
+                                  : ((b->doc != NULL && b->doc->url != NULL)
+                                         ? b->doc->url
+                                         : "");
+            if (strncmp(url, "http://", 7) != 0 &&
+                strncmp(url, "https://", 8) != 0) {
+                set_status(b, now, "Cannot download this page");
+            } else if (!request_manual_download(b, url)) {
+                set_status(b, now, "Download URL is too long");
+            } else {
+                set_status(b, now, "Downloading...");
+            }
+        } else {
+            open_editor(b);
+        }
+        return true;
+    case NK_X:
+        set_status(b, now, "Image viewer");
+        return true;
+    case NK_START:
+        if (!b->viewer.overlay && b->doc != NULL && b->doc->url != NULL &&
+            b->doc->url[0] != '\0') {
+            request_navigation(b, b->doc->url, NAV_RELOAD);
+            set_status(b, now, "Reloading...");
+        } else if (b->viewer.overlay) {
+            set_status(b, now, "Image viewer");
+        }
+        return true;
+    case NK_MENU:
+        request_navigation(b, "navinet://start", NAV_NORMAL);
+        set_status(b, now, "Home");
+        return true;
+    default:
+        return true;
+    }
+}
+
 void browser_handle_key(struct browser *b, const struct key_event *ev, double now)
 {
     if (b == NULL || ev == NULL) {
@@ -2179,6 +2623,10 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
 
     if (b->editing) {
         handle_editing_key(b, ev, now);
+        return;
+    }
+
+    if (b->viewer.active && handle_viewer_key(b, ev, now)) {
         return;
     }
 
@@ -2371,7 +2819,15 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
                 set_status(b, now, "No link under pointer");
             }
         } else {
-            set_status(b, now, "No link under pointer");
+            const struct image *img = image_under_pointer(b);
+            if (img != NULL && img->loaded && img->pixels != NULL &&
+                img->src_width > 0 && img->src_height > 0) {
+                viewer_open_image(b, img, true);
+            } else if (img != NULL) {
+                set_status(b, now, "Image not available");
+            } else {
+                set_status(b, now, "No link under pointer");
+            }
         }
         break;
     case NK_B:
@@ -2481,6 +2937,16 @@ void browser_tick(struct browser *b, double now)
         dt = 1.0 / 30.0;
     }
     b->last_now = now;
+
+    if (b->viewer.active) {
+        viewer_tick(b, now, dt);
+        if (b->status_until > 0.0 && now >= b->status_until) {
+            b->status[0] = '\0';
+            b->status_until = 0.0;
+            damage_status_bar(b);
+        }
+        return;
+    }
 
     int old_scroll = b->scroll_y;
 
@@ -2828,6 +3294,20 @@ static void draw_content(struct browser *b, struct canvas *c)
     int cx1 = cx0 + c->clip_w;
     int cy1 = cy0 + c->clip_h;
 
+    if (b->viewer.active && b->viewer.image != NULL) {
+        const struct image *img = b->viewer.image;
+        canvas_fill_rect(c, vx, vy, vw, vh, theme->page_bg);
+        if (img->pixels != NULL && img->src_width > 0 && img->src_height > 0) {
+            int dw = 1;
+            int dh = 1;
+            viewer_dimensions(b, &dw, &dh);
+            canvas_blit_image(c, img->pixels, img->src_width, img->src_height,
+                              vx + b->viewer.pan_x, vy + b->viewer.pan_y, dw, dh);
+        }
+        canvas_restore_clip(c, &saved);
+        return;
+    }
+
     uint32_t page_bg = theme->page_bg;
     if (!theme->override_page_colors && b->doc != NULL &&
         (b->doc->bg_color & DOC_COLOR_SET)) {
@@ -2985,6 +3465,10 @@ static void draw_status_bar(struct browser *b, struct canvas *c)
     if (b->editing) {
         snprintf(right, sizeof(right), "%s%s", b->osk_layer ? "SYM" : "abc",
                  b->osk_shift ? " SHIFT" : "");
+    } else if (b->viewer.active && b->viewer.image != NULL) {
+        snprintf(right, sizeof(right), "%dx%d %s%d%%", b->viewer.image->src_width,
+                 b->viewer.image->src_height, b->viewer.fit ? "Fit " : "",
+                 viewer_percent(b));
     } else {
         int pct = 0;
         if (b->max_scroll > 0) {
@@ -3010,6 +3494,9 @@ static void draw_status_bar(struct browser *b, struct canvas *c)
         left = b->edit_control != NULL
                    ? "A type  B del  Y space  START done  SELECT shift  L2/R2 sym  X cancel"
                    : "A type  B del  Y space  START go  SELECT shift  L2/R2 sym  X cancel";
+        color = theme->chrome_dim;
+    } else if (b->viewer.active) {
+        left = "D-pad pan  L2/R2 zoom  A fit  B back  SEL+Y save";
         color = theme->chrome_dim;
     } else if (b->find_active) {
         left = "START next match  B close find";
@@ -3207,7 +3694,9 @@ static void draw_browser_layers(struct browser *b, struct canvas *c)
 {
     draw_top_bar(b, c);
     draw_content(b, c);
-    draw_scrollbar(b, c);
+    if (!b->viewer.active) {
+        draw_scrollbar(b, c);
+    }
 
     if (pointer_is_visible(b) &&
         clip_intersects(c, b->viewport_x + b->pointer_x, b->viewport_y + b->pointer_y, 11,
@@ -3233,6 +3722,7 @@ int browser_render_damage(struct browser *b, struct canvas *c,
         b->scroll_shift_pending = false;
         int delta = b->scroll_y - b->rendered_scroll_y;
         bool can_shift = b->rendered_valid && !b->editing && !b->find_active &&
+                         !b->viewer.active &&
                          delta != 0 && delta > -b->viewport_h &&
                          delta < b->viewport_h && c->width == b->screen_w &&
                          c->height == b->screen_h &&

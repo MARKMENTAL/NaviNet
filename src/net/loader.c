@@ -267,6 +267,16 @@ static bool disposition_is_attachment(const char *cd)
            (cd[10] == '\0' || cd[10] == ';' || cd[10] == ' ' || cd[10] == '\t');
 }
 
+static bool supported_image_type(const char *ct)
+{
+    if (ct == NULL || ct[0] == '\0') {
+        return false;
+    }
+    return contains_ci(ct, "image/jpeg") || contains_ci(ct, "image/jpg") ||
+           contains_ci(ct, "image/png") || contains_ci(ct, "image/gif") ||
+           contains_ci(ct, "image/bmp");
+}
+
 static bool response_should_download(const struct http_response *head, bool force)
 {
     if (head->status < 200 || head->status >= 300) {
@@ -283,7 +293,47 @@ static bool response_should_download(const struct http_response *head, bool forc
         contains_ci(ct, "text/")) {
         return false;
     }
+    if (supported_image_type(ct)) {
+        return false;
+    }
     return true;
+}
+
+static struct document *image_viewer_document(const struct http_response *resp,
+                                              const char *content_type, char *err,
+                                              size_t errlen)
+{
+    struct document *doc = doc_create("", "");
+    if (doc == NULL) {
+        snprintf(err, errlen, "out of memory");
+        return NULL;
+    }
+    struct image *img = doc_add_image(doc);
+    if (img == NULL) {
+        doc_free(doc);
+        snprintf(err, errlen, "out of memory");
+        return NULL;
+    }
+    char ierr[160];
+    ierr[0] = '\0';
+    if (image_decode(img, resp->body, resp->body_len, ierr, sizeof(ierr)) != 0) {
+        char message[220];
+        snprintf(message, sizeof(message), "Cannot view image: %s",
+                 ierr[0] != '\0' ? ierr : "invalid image data");
+        doc_free(doc);
+        return error_document(resp->final_url, message);
+    }
+    image_set_url(img, resp->final_url);
+    doc->viewer_image = img;
+    doc->url = own(doc, resp->final_url);
+    char fname[160];
+    if (download_pick_filename(resp->final_url, content_type, NULL, fname,
+                               sizeof(fname)) == 0 && fname[0] != '\0') {
+        doc->title = own(doc, fname);
+    } else {
+        doc->title = own(doc, "Image");
+    }
+    return doc;
 }
 
 static int download_sink_headers(void *vctx, const char *final_url,
@@ -396,10 +446,22 @@ struct document *load_request_document(struct net_ctx *net, const char *url,
     }
 
     const char *ctype = resp.content_type;
+    if (supported_image_type(ctype)) {
+        struct document *doc = image_viewer_document(&resp, ctype, err, errlen);
+        http_response_free(&resp);
+        return doc;
+    }
     bool is_html = false;
     bool is_plain = false;
     if (ctype == NULL || ctype[0] == '\0') {
         is_html = starts_with_html(resp.body, resp.body_len);
+        int pw = 0;
+        int ph = 0;
+        if (!is_html && image_probe(resp.body, resp.body_len, &pw, &ph) == 0) {
+            struct document *doc = image_viewer_document(&resp, ctype, err, errlen);
+            http_response_free(&resp);
+            return doc;
+        }
         is_plain = !is_html;
     } else if (contains_ci(ctype, "text/html") || contains_ci(ctype, "application/xhtml")) {
         is_html = true;

@@ -268,6 +268,16 @@ statically linked; only libc/libm/libpthread should be dynamic.
   `/mnt/SDCARD/NaviNetDownloads/result.php` (streamed, 23 bytes); both files
   verified and cleaned up. Host all 23 suites pass normal and
   `NAVINET_DMFM_GUARD=1`.
+- JPBV1 device test: ARM package deployed (~4.07 MB stripped). A live target
+  harness generated a `512x512` image (`[ZhengILLUS:0.75] test`, 4 steps),
+  loaded its direct URL into the JPBV1 viewer (`viewer image: 512x512`), fit
+  initially at `83%`, zoomed to `100%` with R2, and produced a device
+  screenshot showing the centered fit image with `512x512 Fit 83%` status and
+  viewer controls. `SELECT + Y` from the viewer streamed/downloaded the image
+  to `/mnt/SDCARD/NaviNetDownloads/generated_*.jpg` (3292 bytes) and the file
+  was verified then cleaned up. Cross-compiled `test_http`, `test_browser`,
+  `test_form`, and `test_image_view` (with fixtures copied) passed on-device;
+  host all 24 suites pass normal and `NAVINET_DMFM_GUARD=1`.
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
   mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,

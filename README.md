@@ -49,7 +49,8 @@ NaviNet writes its settings, bookmarks, screenshots and logs under `NaviNet/data
 - **Fonts & UTF-8** — four selectable page families: **Terminus** (broad BMP Unicode), **ProggyClean CE Nerd Font**, **BigBlueTermPlus Nerd Font** and **DepartureMono Nerd Font** (BMP UTF-8 plus Powerline/PUA/Nerd icons, with Terminus fallback).
 - **Themes** — 39 terminal-style color themes plus Default, recoloring the page **and** the browser header, footer, scrollbars, form controls and on-screen keyboard.
 - **Direct networking** — HTTP/1.1 GET/POST with standard redirect handling, chunked bodies and a bounded in-memory session cookie jar (BCI1), TLS 1.2/1.3 via trimmed mbedTLS, bundled Mozilla CA roots and hostname verification.
-- **File downloads (DLI1)** — navigating to non-text/non-HTML responses streams files (images, PDF, video, archives, etc.) to `/mnt/SDCARD/NaviNetDownloads` with a 64 MiB cap, sanitized unique filenames and `Content-Disposition` support. `text/plain`/text pages still render inline; `Content-Disposition: attachment` forces download. `SELECT + Y` manually downloads the current page, or the inline image under the pointer, without leaving the page.
+- **File downloads (DLI1)** — navigating to non-text/non-HTML responses streams files (PDF, video, archives, etc.) to `/mnt/SDCARD/NaviNetDownloads` with a 64 MiB cap, sanitized unique filenames and `Content-Disposition` support. `text/plain`/text pages still render inline; `Content-Disposition: attachment` forces download. `SELECT + Y` manually downloads the current page or inline image without leaving the page.
+- **Image viewer (JPBV1)** — direct JPEG/PNG/GIF/BMP URLs open a full-viewport viewer with Fit/100% toggle, preset zoom (10%–800%), D-pad/shoulder panning, and centered 1.5 MP decoding. Inline images open as an overlay with `A`; `SELECT + Y` saves the viewed image.
 - **Handheld UI** — gamepad pointer, US-style QWERTY on-screen keyboard (number row on top, shifted US symbols, symbols layer for extras), smooth scrolling with double-tap L1/R1 jump-to-top/bottom quick-scroll, dirty-rect redraws, low idle CPU and a single stripped ARM binary.
 - **Find on page** — X opens a bottom-right find box; START runs the search and cycles matches, B closes find. Matches are highlighted in high-contrast amber/orange with black text and the current match scrolls into view.
 - **Lightweight memory hardening** — checked allocations, canaries, pointer bounds and quarantined frees (DMFM) are enabled in the shipped ARM build with negligible overhead; an optional guard-page mode (`NAVINET_DMFM_GUARD=1`) tightens use-after-free/overflow detection for debugging.
@@ -62,7 +63,7 @@ NaviNet writes its settings, bookmarks, screenshots and logs under `NaviNet/data
 | Button | Action |
 |---|---|
 | D-pad | Move pointer (accelerates while held); hovering a link shows its URL |
-| A | Open link / activate form control under pointer |
+| A | Open link / activate form control / open inline image viewer under pointer |
 | B | Back (or close find results when find is open) |
 | SELECT + B | Forward |
 | L1 / R1 | Scroll up / down (hold repeats) |
@@ -81,6 +82,21 @@ NaviNet writes its settings, bookmarks, screenshots and logs under `NaviNet/data
 | L2 / R2 | Decrease / increase page text size (Compact / Normal / Large) |
 
 Moving the pointer near the top/bottom of the viewport auto-scrolls.
+
+**Image viewer (JPBV1)**
+
+| Button | Action |
+|---|---|
+| D-pad | Pan image (hold accelerates) |
+| SELECT + D-pad | Pan 32 px |
+| L1 / R1 | Pan vertically |
+| L2 / R2 | Zoom out / zoom in |
+| A | Toggle Fit / 100% |
+| B | Close inline overlay or Back from direct image URL |
+| SELECT + Y | Download viewed image |
+| START | Reload direct image URL |
+| Y | Open address editor |
+| MENU | Start page |
 
 **Find on page** — X opens a small find box in the bottom-right corner and shows the on-screen keyboard. Type a query and press START to search the rendered text; matches are highlighted (amber for all matches, orange for the current match), and the view scrolls to bring the current match into view. START cycles through matches with wrap-around, B exits find, and X reopens the query for editing. Searching is ASCII case-insensitive and can match phrases across wrapped lines/blocks; find clears on navigation, reload, address editing, layout changes or when closing with B.
 
@@ -123,7 +139,7 @@ theme=Default
 - No local `file://` browser yet; pages should be hosted or served over HTTP/HTTPS (a LAN web server works well for offline sheets).
 - No modern CSS engine; table `border` is drawn as a 1 px grid, `nowrap` and row-level align attributes are not implemented, and table widths use an intrinsic estimator.
 - Forms submit as `application/x-www-form-urlencoded` via GET or POST. POST bodies reuse the 4 KB form buffer; 301/302/303 redirects switch POST to GET and 307/308 preserve POST, and URL-only history means Back/Forward/Reload re-request pages as GET. `<select>` cycles options rather than opening a popup; multipart/form-data, file inputs, multi-select and image-submit coordinates are not implemented.
-- Images have no SVG or animated GIF support. Gzip responses are not decoded (NaviNet requests `Accept-Encoding: identity`).
+- Images have no SVG, WebP or animated GIF support. JPBV1 uses nearest-neighbour scaling, keeps the 1.5 MP decode cap, and does not apply EXIF rotation. Gzip responses are not decoded (NaviNet requests `Accept-Encoding: identity`).
 - Bundled fonts cover BMP glyphs only: no supplementary-plane Material Design icons (`U+F0001–F1AF0`), general emoji or CJK; missing codepoints show `?`, and complex text shaping is not implemented.
 - Network requests are synchronous: pages have a 2 MB cap, images 1.5 MB each / 20 per page / 8 MB decoded budget, and file downloads stream with a 64 MiB per-file cap. Downloads have no progress bar, cancel or resume. `SELECT + Y` saves HTML/text page source too when used on a page.
 - Modern sites may still render poorly or fail if they require general JavaScript, persistent/third-party cookies, modern CSS or unsupported TLS/HTTP features.
@@ -135,7 +151,7 @@ theme=Default
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross-compile build/arm/navinet
-make test-host         # 23 native test suites + 180-degree blit check
+make test-host         # 24 native test suites + 180-degree blit check
 make package           # copy stripped ARM binary into app/
 make dist              # build dist/NaviNet.zip
 ```

@@ -49,7 +49,7 @@ src/form/              form/form_control model, options, defaults/reset, query e
 third_party/stb/       vendored stb_image.h v2.34 + LICENSE
 src/net/               url, charset, HTTP/1.1 (GET/POST, bounded cookie jar), downloads, mbedTLS TLS/config, loader
 src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names, JDFC1 onload forms shim
-src/ui/                browser chrome/state, OSK, start page, playground, themes, bookmarks, settings, storage, pointer, test pattern
+src/ui/                browser chrome/state, image viewer, OSK, start page, playground, themes, bookmarks, settings, storage, pointer, test pattern
 src/script/            CRustScript: value model, lexer, AST/parser, type checker, bytecode compiler, VM/builtins, DOM host, runtime arenas
 third_party/gumbo/     vendored Gumbo 0.10.1 (src/, COPYING)
 third_party/mbedtls/   vendored mbedTLS 3.6.2 (library/, include/, LICENSE)
@@ -65,7 +65,7 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 23 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, http, input, 180° blit)
+make test-host         # native tests: 24 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, image_view, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, http, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1 (all BMP glyphs)
 make nerd-fonts        # regenerate src/text/nerd_fonts_data.c from nerd-fonts/ (Pillow)
@@ -131,7 +131,8 @@ dynamically; vendor everything else statically.
   double-tap R1 = bottom via QSI1 tap state; SELECT+L1/R1 page),
   SELECT+D-pad 32 px, Y opens the OSK/address bar, X opens find (FI1),
   SELECT+X toggles images and reloads, SELECT+Y downloads the current page/inline
-  image under the pointer, START reloads (or cycles find matches),
+  image under the pointer (in viewer, downloads viewed image), START reloads
+  (or cycles find matches),
   MENU loads `navinet://start`, SELECT+MENU quits.
   While editing: D-pad selects keys on the QWERTY/symbol layers, A types,
   B backspace, Y space, START go (address bar), done (form field) or search
@@ -534,8 +535,9 @@ dynamically; vendor everything else statically.
   metadata result) and routes automatic downloads in `load_request_document`
   based on status/content type: HTML/XHTML and existing `text/*` (including
   `text/plain`) still render in memory; `Content-Disposition: attachment` and
-  other MIME types (images/PDF/video/octet-stream/etc.) stream to file; status
-  >=400 produces error pages with no file. Download cap is 64 MiB enforced in
+  other MIME types (PDF/video/octet-stream/etc.; supported image MIME types
+  moved to JPBV1 viewer) stream to file; status >=400 produces error pages with
+  no file. Download cap is 64 MiB enforced in
   the sink; failures/truncation remove temp files. `browser` adds manual
   download flag to `browser_request`, public `browser_show_status`,
   `SELECT + Y` handling before the address editor (pointer over inline
@@ -548,9 +550,33 @@ dynamically; vendor everything else statically.
   chunked/duplicate suffix, truncated cleanup, >2MB streamed payload, manual
   forced download and HTTP error; `tests/test_browser.c` covers SELECT+Y page,
   inline image target, plain Y still opening editor and internal-page rejection.
-  All 23 host suites pass normal/`NAVINET_DMFM_GUARD=1`; cross-compiled
+  All 24 host suites pass normal/`NAVINET_DMFM_GUARD=1`; cross-compiled
   `test_http`/`test_browser`/`test_form` and a live device harness verified
   default-dir downloads (see `docs/DEVICE.md`).
+- JPBV1 image viewer: `struct document` gains `viewer_image`; `loader.c`
+  recognizes decodable `image/jpeg`/`image/png`/`image/gif`/`image/bmp`
+  responses (plus missing-content-type image probe fallback) and decodes them
+  into an image-viewer document instead of DLI1 download/plain text, while
+  `Content-Disposition: attachment` and other non-text types still use DLI1
+  downloads and decode failures become error documents. `browser` gains
+  `struct image_viewer_state` (`active/overlay/fit/image/zoom_percent/
+  fit_percent/pan_x/pan_y`), viewer sync on document load/init, fit/100 toggle,
+  preset 10–800% zoom preserving focal point, clamped pan, 1.5 MP cap inherited
+  from `image_decode`, full-viewport nearest-neighbour render with clip/crop,
+  hidden pointer/scrollbar, and status/top-bar viewer info. Controls: D-pad pan
+  (hold accelerates), SELECT+D-pad 32 px, L1/R1 vertical pan, L2/R2 zoom
+  out/in, A Fit↔100%, B closes inline overlay or Back, SELECT+Y DLI1 saves
+  viewed image, START reloads direct image URL, Y editor, MENU home. `A` on an
+  inline image without a link opens an overlay and preserves page scroll;
+  direct image URLs remain normal history documents. Existing inline image
+  layout/rendering is unchanged. Tests: new `tests/test_image_view.c` (24th
+  suite) covers direct JPEG/PNG/GIF/BMP loader/viewer docs, malformed image
+  errors, attachment still downloading, fit/100/zoom/pan/render pixel checks,
+  held D-pad pan/clamping, inline overlay open/close/scroll restoration,
+  SELECT+Y download and direct viewer START/B history; DLI1 tests updated for
+  non-image download types. All 24 host suites pass normal/
+  `NAVINET_DMFM_GUARD=1`; cross-compiled tests and a live device harness
+  verified the target generated image in viewer (see `docs/DEVICE.md`).
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 180 s default per-hop deadline (NNTT1;
