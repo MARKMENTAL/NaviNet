@@ -1,0 +1,70 @@
+#ifndef NAVINET_SCRIPT_CRS_COMPILE_H
+#define NAVINET_SCRIPT_CRS_COMPILE_H
+
+#include "script/crs_ast.h"
+#include "script/crs_value.h"
+
+#include <stdint.h>
+
+enum crs_opcode {
+    CRS_OP_CONST = 0,
+    CRS_OP_UNIT,
+    CRS_OP_LOAD_LOCAL,
+    CRS_OP_STORE_LOCAL,
+    CRS_OP_POP,
+    CRS_OP_DUP,
+    CRS_OP_ADD,
+    CRS_OP_SUB,
+    CRS_OP_MUL,
+    CRS_OP_DIV,
+    CRS_OP_MOD,
+    CRS_OP_NEG,
+    CRS_OP_NOT,
+    CRS_OP_EQ,
+    CRS_OP_NE,
+    CRS_OP_LT,
+    CRS_OP_LE,
+    CRS_OP_GT,
+    CRS_OP_GE,
+    CRS_OP_TO_STRING,
+    CRS_OP_JUMP,
+    CRS_OP_JUMP_IF_FALSE,
+    CRS_OP_JUMP_IF_TRUE,
+    CRS_OP_CALL,
+    CRS_OP_HOST_CALL,
+    CRS_OP_RETURN,
+    CRS_OP_HALT,
+};
+
+struct crs_instr {
+    enum crs_opcode op;
+    int32_t a;
+    int32_t b;
+    int line;
+    int col;
+};
+
+struct crs_function {
+    char *name;
+    int nparams;
+    int nlocals;
+    enum crs_type_kind return_type;
+    struct crs_instr *code;
+    int code_len;
+    int code_cap;
+};
+
+struct crs_program {
+    struct crs_function *functions;
+    int nfunctions;
+    struct crs_function main_func;
+    struct crs_value *constants;
+    int nconstants;
+    int const_cap;
+};
+
+int crs_compile(const struct crs_ast *ast, struct crs_program **out,
+                struct crs_diag *diag);
+void crs_program_free(struct crs_program *program);
+
+#endif

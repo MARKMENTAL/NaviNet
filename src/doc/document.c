@@ -6,6 +6,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static int grow(void **items, int *capacity, int count, size_t item_size)
 {
@@ -35,6 +36,21 @@ struct document *doc_create(const char *title, const char *url)
 
 static void block_list_free(struct block_list *list);
 static void table_free(struct table *table);
+static void block_clear(struct block *block);
+static struct block *find_block_in_list(struct block_list *list, uint32_t id);
+static bool find_block_location(struct block_list *list, uint32_t id,
+                                struct block_list **out_list, int *out_index);
+
+static void block_clear(struct block *block)
+{
+    if (block == NULL) {
+        return;
+    }
+    DMFM_FREE(block->runs);
+    block_list_free(&block->children);
+    table_free(block->table);
+    dmfm_memset(block, 0, sizeof(*block));
+}
 
 static void block_list_free(struct block_list *list)
 {
@@ -42,9 +58,7 @@ static void block_list_free(struct block_list *list)
         return;
     }
     for (int i = 0; i < list->nblocks; i++) {
-        DMFM_FREE(list->blocks[i].runs);
-        block_list_free(&list->blocks[i].children);
-        table_free(list->blocks[i].table);
+        block_clear(&list->blocks[i]);
     }
     DMFM_FREE(list->blocks);
     list->blocks = NULL;
@@ -141,6 +155,23 @@ void doc_free(struct document *doc)
         form_free(doc->forms[i]);
     }
     DMFM_FREE(doc->forms);
+    for (int i = 0; i < doc->nelements; i++) {
+        struct dom_element *el = doc->elements[i];
+        if (el == NULL) {
+            continue;
+        }
+        DMFM_FREE(el->tag);
+        DMFM_FREE(el->dom_id);
+        for (int j = 0; j < el->nattrs; j++) {
+            DMFM_FREE(el->attrs[j].name);
+            DMFM_FREE(el->attrs[j].value);
+        }
+        DMFM_FREE(el->attrs);
+        block_clear(&el->detached);
+        DMFM_FREE(el);
+    }
+    DMFM_FREE(doc->elements);
+    DMFM_FREE(doc->scripts);
     DMFM_FREE(doc);
 }
 
@@ -161,6 +192,22 @@ const char *doc_strdup_len(struct document *doc, const char *text, size_t len)
     copy[len] = '\0';
     doc->owned[doc->nowned++] = copy;
     return copy;
+}
+
+void doc_add_script(struct document *doc, const char *source)
+{
+    if (doc == NULL || source == NULL) {
+        return;
+    }
+    if (grow((void **)&doc->scripts, &doc->scripts_capacity, doc->nscripts,
+             sizeof(*doc->scripts)) != 0) {
+        return;
+    }
+    const char *copy = doc_strdup_len(doc, source, strlen(source));
+    if (copy == NULL) {
+        return;
+    }
+    doc->scripts[doc->nscripts++] = copy;
 }
 
 struct block *block_list_add(struct block_list *list, enum block_kind kind)
@@ -291,4 +338,417 @@ struct form *doc_add_form(struct document *doc)
     }
     doc->forms[doc->nforms++] = form;
     return form;
+}
+
+static enum block_kind kind_for_tag(const char *tag)
+{
+    if (tag == NULL) {
+        return BLOCK_P;
+    }
+    if (strcasecmp(tag, "H1") == 0) {
+        return BLOCK_H1;
+    }
+    if (strcasecmp(tag, "H2") == 0) {
+        return BLOCK_H2;
+    }
+    if (strcasecmp(tag, "H3") == 0 || strcasecmp(tag, "H4") == 0 ||
+        strcasecmp(tag, "H5") == 0 || strcasecmp(tag, "H6") == 0) {
+        return BLOCK_H3;
+    }
+    if (strcasecmp(tag, "CENTER") == 0) {
+        return BLOCK_CENTER;
+    }
+    if (strcasecmp(tag, "PRE") == 0) {
+        return BLOCK_PRE;
+    }
+    if (strcasecmp(tag, "LI") == 0) {
+        return BLOCK_LIST;
+    }
+    if (strcasecmp(tag, "HR") == 0) {
+        return BLOCK_HR;
+    }
+    if (strcasecmp(tag, "DIV") == 0) {
+        return BLOCK_CONTAINER;
+    }
+    return BLOCK_P;
+}
+
+struct dom_element *doc_add_element(struct document *doc, const char *tag,
+                                    const char *dom_id, uint32_t parent_id)
+{
+    if (doc == NULL) {
+        return NULL;
+    }
+    if (grow((void **)&doc->elements, &doc->elements_capacity, doc->nelements,
+             sizeof(*doc->elements)) != 0) {
+        return NULL;
+    }
+    struct dom_element *el = dmfm_calloc(1, sizeof(*el));
+    if (el == NULL) {
+        return NULL;
+    }
+    el->tag = dmfm_strdup(tag != NULL && tag[0] != '\0' ? tag : "P");
+    if (el->tag == NULL) {
+        DMFM_FREE(el);
+        return NULL;
+    }
+    if (dom_id != NULL && dom_id[0] != '\0') {
+        el->dom_id = dmfm_strdup(dom_id);
+        if (el->dom_id == NULL) {
+            DMFM_FREE(el->tag);
+            DMFM_FREE(el);
+            return NULL;
+        }
+    }
+    el->element_id = doc->next_element_id + 1u;
+    doc->next_element_id = el->element_id;
+    el->parent = parent_id;
+    el->attached = false;
+    el->visible = true;
+    el->detached.kind = kind_for_tag(el->tag);
+    el->detached.element_id = el->element_id;
+    doc->elements[doc->nelements++] = el;
+    return el;
+}
+
+struct dom_element *doc_get_element(struct document *doc, uint32_t element_id)
+{
+    if (doc == NULL || element_id == 0 || element_id > (uint32_t)doc->nelements) {
+        return NULL;
+    }
+    struct dom_element *el = doc->elements[element_id - 1u];
+    if (el == NULL || el->element_id != element_id) {
+        return NULL;
+    }
+    return el;
+}
+
+struct dom_element *doc_get_element_by_dom_id(const struct document *doc,
+                                              const char *dom_id)
+{
+    if (doc == NULL || dom_id == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < doc->nelements; i++) {
+        struct dom_element *el = doc->elements[i];
+        if (el != NULL && el->dom_id != NULL && strcmp(el->dom_id, dom_id) == 0) {
+            return el;
+        }
+    }
+    return NULL;
+}
+
+void doc_block_assign_element(struct block *block, struct dom_element *element)
+{
+    if (block == NULL || element == NULL) {
+        return;
+    }
+    block->element_id = element->element_id;
+    block->hidden = !element->visible;
+    element->attached = true;
+    dmfm_memset(&element->detached, 0, sizeof(element->detached));
+}
+
+static struct block *find_block_in_table(struct table *table, uint32_t id)
+{
+    if (table == NULL) {
+        return NULL;
+    }
+    struct block *found = find_block_in_list(&table->caption, id);
+    if (found != NULL) {
+        return found;
+    }
+    for (int r = 0; r < table->nrows; r++) {
+        struct table_row *row = &table->rows[r];
+        for (int c = 0; c < row->ncells; c++) {
+            found = find_block_in_list(&row->cells[c].blocks, id);
+            if (found != NULL) {
+                return found;
+            }
+        }
+    }
+    return NULL;
+}
+
+static struct block *find_block_in_list(struct block_list *list, uint32_t id)
+{
+    if (list == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < list->nblocks; i++) {
+        struct block *b = &list->blocks[i];
+        if (b->element_id == id) {
+            return b;
+        }
+        struct block *found = find_block_in_list(&b->children, id);
+        if (found != NULL) {
+            return found;
+        }
+        if (b->kind == BLOCK_TABLE && b->table != NULL) {
+            found = find_block_in_table(b->table, id);
+            if (found != NULL) {
+                return found;
+            }
+        }
+    }
+    return NULL;
+}
+
+struct block *doc_element_block(struct document *doc, struct dom_element *element)
+{
+    if (element == NULL) {
+        return NULL;
+    }
+    if (!element->attached) {
+        return &element->detached;
+    }
+    if (doc == NULL) {
+        return NULL;
+    }
+    return find_block_in_list(&doc->body, element->element_id);
+}
+
+static bool find_block_location_in_table(struct table *table, uint32_t id,
+                                         struct block_list **out_list,
+                                         int *out_index)
+{
+    if (table == NULL) {
+        return false;
+    }
+    if (find_block_location(&table->caption, id, out_list, out_index)) {
+        return true;
+    }
+    for (int r = 0; r < table->nrows; r++) {
+        struct table_row *row = &table->rows[r];
+        for (int c = 0; c < row->ncells; c++) {
+            if (find_block_location(&row->cells[c].blocks, id, out_list, out_index)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool find_block_location(struct block_list *list, uint32_t id,
+                                struct block_list **out_list, int *out_index)
+{
+    if (list == NULL) {
+        return false;
+    }
+    for (int i = 0; i < list->nblocks; i++) {
+        struct block *b = &list->blocks[i];
+        if (b->element_id == id) {
+            *out_list = list;
+            *out_index = i;
+            return true;
+        }
+        if (find_block_location(&b->children, id, out_list, out_index)) {
+            return true;
+        }
+        if (b->kind == BLOCK_TABLE && b->table != NULL &&
+            find_block_location_in_table(b->table, id, out_list, out_index)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool block_list_insert_block(struct block_list *list, int index,
+                                    const struct block *src)
+{
+    if (list == NULL || src == NULL) {
+        return false;
+    }
+    if (index < 0) {
+        index = 0;
+    }
+    if (index > list->nblocks) {
+        index = list->nblocks;
+    }
+    if (grow((void **)&list->blocks, &list->capacity, list->nblocks,
+             sizeof(*list->blocks)) != 0) {
+        return false;
+    }
+    if (list->nblocks > index) {
+        dmfm_memmove(&list->blocks[index + 1], &list->blocks[index],
+                     (size_t)(list->nblocks - index) * sizeof(*list->blocks));
+    }
+    list->blocks[index] = *src;
+    list->nblocks++;
+    return true;
+}
+
+const char *doc_element_get_attribute(const struct dom_element *element,
+                                      const char *name)
+{
+    if (element == NULL || name == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < element->nattrs; i++) {
+        if (strcasecmp(element->attrs[i].name, name) == 0) {
+            return element->attrs[i].value != NULL ? element->attrs[i].value : "";
+        }
+    }
+    return NULL;
+}
+
+void doc_element_set_attribute(struct dom_element *element, const char *name,
+                               const char *value)
+{
+    if (element == NULL || name == NULL) {
+        return;
+    }
+    if (value == NULL) {
+        value = "";
+    }
+    if (strcasecmp(name, "id") == 0) {
+        char *new_id = dmfm_strdup(value);
+        if (new_id == NULL) {
+            return;
+        }
+        DMFM_FREE(element->dom_id);
+        element->dom_id = value[0] != '\0' ? new_id : NULL;
+        if (value[0] == '\0') {
+            DMFM_FREE(new_id);
+        }
+    }
+    for (int i = 0; i < element->nattrs; i++) {
+        if (strcasecmp(element->attrs[i].name, name) == 0) {
+            char *copy = dmfm_strdup(value);
+            if (copy == NULL) {
+                return;
+            }
+            DMFM_FREE(element->attrs[i].value);
+            element->attrs[i].value = copy;
+            return;
+        }
+    }
+    if (element->nattrs >= element->attr_capacity) {
+        int cap = element->attr_capacity == 0 ? 4 : element->attr_capacity * 2;
+        struct dom_attr *attrs =
+            dmfm_realloc(element->attrs, (size_t)cap * sizeof(*attrs));
+        if (attrs == NULL) {
+            return;
+        }
+        element->attrs = attrs;
+        element->attr_capacity = cap;
+    }
+    char *name_copy = dmfm_strdup(name);
+    char *value_copy = dmfm_strdup(value);
+    if (name_copy == NULL || value_copy == NULL) {
+        DMFM_FREE(name_copy);
+        DMFM_FREE(value_copy);
+        return;
+    }
+    struct dom_attr *attr = &element->attrs[element->nattrs++];
+    attr->name = name_copy;
+    attr->value = value_copy;
+}
+
+bool doc_element_remove_attribute(struct dom_element *element, const char *name)
+{
+    if (element == NULL || name == NULL) {
+        return false;
+    }
+    for (int i = 0; i < element->nattrs; i++) {
+        if (strcasecmp(element->attrs[i].name, name) == 0) {
+            if (strcasecmp(name, "id") == 0) {
+                DMFM_FREE(element->dom_id);
+            }
+            DMFM_FREE(element->attrs[i].name);
+            DMFM_FREE(element->attrs[i].value);
+            if (i + 1 < element->nattrs) {
+                dmfm_memmove(&element->attrs[i], &element->attrs[i + 1],
+                             (size_t)(element->nattrs - i - 1) * sizeof(*element->attrs));
+            }
+            element->nattrs--;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool doc_element_set_text(struct document *doc, struct dom_element *element,
+                          const char *text)
+{
+    if (doc == NULL || element == NULL) {
+        return false;
+    }
+    struct block *block = doc_element_block(doc, element);
+    if (block == NULL) {
+        return false;
+    }
+    DMFM_FREE(block->runs);
+    block->runs = NULL;
+    block->nruns = 0;
+    block->capacity = 0;
+    block_list_free(&block->children);
+    table_free(block->table);
+    block->table = NULL;
+    if (block->kind == BLOCK_CONTAINER) {
+        block->kind = BLOCK_P;
+    }
+    const char *src = text != NULL ? text : "";
+    const char *copy = doc_strdup_len(doc, src, strlen(src));
+    if (copy != NULL) {
+        block_add_run(block, copy, STYLE_BODY);
+    }
+    return true;
+}
+
+bool doc_element_attach_child(struct document *doc, struct dom_element *parent,
+                              struct dom_element *child)
+{
+    if (doc == NULL || parent == NULL || child == NULL || parent == child ||
+        child->attached) {
+        return false;
+    }
+    struct block *pblock = doc_element_block(doc, parent);
+    if (pblock == NULL) {
+        return false;
+    }
+    struct block *cblock = &child->detached;
+    cblock->element_id = child->element_id;
+    bool ok = false;
+    if (pblock->kind == BLOCK_CONTAINER) {
+        ok = block_list_insert_block(&pblock->children, pblock->children.nblocks, cblock);
+    } else if (parent->attached) {
+        struct block_list *loc = NULL;
+        int index = -1;
+        if (find_block_location(&doc->body, parent->element_id, &loc, &index)) {
+            ok = block_list_insert_block(loc, index + 1, cblock);
+        }
+    }
+    if (!ok) {
+        return false;
+    }
+    child->attached = true;
+    child->parent = parent->element_id;
+    dmfm_memset(&child->detached, 0, sizeof(child->detached));
+    return true;
+}
+
+bool doc_element_remove_child(struct document *doc, struct dom_element *parent,
+                              struct dom_element *child)
+{
+    if (doc == NULL || parent == NULL || child == NULL || !child->attached ||
+        child->parent != parent->element_id) {
+        return false;
+    }
+    struct block_list *loc = NULL;
+    int index = -1;
+    if (!find_block_location(&doc->body, child->element_id, &loc, &index) ||
+        loc == NULL || index < 0 || index >= loc->nblocks) {
+        return false;
+    }
+    struct block removed = loc->blocks[index];
+    if (index + 1 < loc->nblocks) {
+        dmfm_memmove(&loc->blocks[index], &loc->blocks[index + 1],
+                     (size_t)(loc->nblocks - index - 1) * sizeof(*loc->blocks));
+    }
+    loc->nblocks--;
+    child->detached = removed;
+    child->attached = false;
+    child->parent = 0;
+    return true;
 }

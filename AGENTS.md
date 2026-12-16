@@ -49,7 +49,8 @@ src/form/              form/form_control model, options, defaults/reset, GET que
 third_party/stb/       vendored stb_image.h v2.34 + LICENSE
 src/net/               url, charset, HTTP/1.1, mbedTLS TLS/config, fetch-to-document loader
 src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names
-src/ui/                browser chrome/state, OSK, start page, themes, bookmarks, settings, storage, pointer, test pattern
+src/ui/                browser chrome/state, OSK, start page, playground, themes, bookmarks, settings, storage, pointer, test pattern
+src/script/            CRustScript v0.1: value model, lexer, AST/parser, type checker, bytecode compiler, VM, DOM host, runtime arenas
 third_party/gumbo/     vendored Gumbo 0.10.1 (src/, COPYING)
 third_party/mbedtls/   vendored mbedTLS 3.6.2 (library/, include/, LICENSE)
 nerd-fonts/           source TTF/OTF for selectable Nerd Font families
@@ -64,7 +65,7 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 19 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, textsize, theme, font, find, dmfm, input, 180° blit)
+make test-host         # native tests: 20 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1 (all BMP glyphs)
 make nerd-fonts        # regenerate src/text/nerd_fonts_data.c from nerd-fonts/ (Pillow)
@@ -340,6 +341,38 @@ dynamically; vendor everything else statically.
   plus existing suite coverage under wrappers; `make DMFM_DISABLED=1 host` is
   the raw-libc fallback. Device checked and guard builds render byte-identical
   autoshots with negligible timing difference.
+- CRS1 CRustScript v0.1: `src/script/` implements the first vertical slice.
+  `crs_value` owns tagged runtime values (`unit/bool/i32/f64/String/char/
+  Element`), formatting/equality and checked i32 helpers. `crs_lexer` produces
+  source-span tokens; `crs_parser` builds arena AST (functions, let/mut,
+  if/else/while/return, expressions/methods, `str()` intrinsic); `crs_check`
+  does scopes, local inference, immutable-let/mutable-mut checks, function/
+  return/host-method signature validation and compile diagnostics with line/col;
+  `crs_compile` emits compact stack bytecode/constants (no closure metadata);
+  `crs_vm` executes with bounded stack (256), call depth (64), default 200k
+  steps, 512 KB scratch cap, short-circuit logic, checked i32 arithmetic/div/
+  overflow and runtime error positions; `crs_host` implements
+  document.write/get_element_by_id/create_element and Element
+  set/get_text, set/get/remove_attribute, set_visible, append/remove_child;
+  `crs_runtime` orchestrates compile/run with DMFM compile/scratch/page arenas
+  and stats. Types: bool/i32/f64/String/char/()/Element plus internal Document.
+  `html_parse` preserves lightweight `dom_element` metadata (tag, DOM id,
+  attrs, parent, stable element id, detached block) linked to `block.element_id`
+  and collects inline `<SCRIPT TYPE="text/crustscript">` sources in document
+  order (other script types ignored); `browser` executes those scripts before
+  final layout. DOM mutations update the real block tree; `block.hidden` is
+  skipped by layout; `set_attribute` stores/retrieves attrs (layout effects
+  beyond visibility are deferred). `ui/playground.c` generates
+  `navinet://playground` with sample links and an editable textarea form;
+  browser intercepts `navinet://playground` form submits into a URL query, and
+  main dispatches internal playground/start pages. Host output capture feeds
+  the PRE console with errors/status/step/scratch stats. `tests/test_crs.c`
+  (20th suite) covers parser/checker diagnostics, VM functions/recursion/
+  control flow/overflow/limits, DOM host operations, inline HTML scripts,
+  playground samples/errors/run-form path and DMFM cleanup; also passes under
+  `NAVINET_DMFM_GUARD=1`. Device verified playground console, DOM update
+  sample and a local inline-script page. External `.crs` SRC loading, closures,
+  collections, events, timers, generics and traits are deferred.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body

@@ -54,6 +54,7 @@ struct image;
 struct form;
 struct form_control;
 struct table;
+struct dom_element;
 
 struct text_run {
     const char *text;
@@ -81,6 +82,26 @@ struct block {
     int list_number; /* 0 = bullet */
     struct block_list children;
     struct table *table; /* non-NULL for BLOCK_TABLE */
+    uint32_t element_id;
+    bool hidden;
+};
+
+struct dom_attr {
+    char *name;
+    char *value;
+};
+
+struct dom_element {
+    uint32_t element_id;
+    char *tag;
+    char *dom_id;
+    struct dom_attr *attrs;
+    int nattrs;
+    int attr_capacity;
+    uint32_t parent;
+    bool attached;
+    bool visible;
+    struct block detached; /* owned detached block when not attached */
 };
 
 struct table_cell {
@@ -130,6 +151,13 @@ struct document {
     struct form **forms;
     int nforms;
     int forms_capacity;
+    struct dom_element **elements;
+    int nelements;
+    int elements_capacity;
+    uint32_t next_element_id;
+    const char **scripts;
+    int nscripts;
+    int scripts_capacity;
 };
 
 struct document *doc_create(const char *title, const char *url);
@@ -137,6 +165,9 @@ void doc_free(struct document *doc);
 
 /* Copies text into memory owned by the document. Returns NULL on OOM. */
 const char *doc_strdup_len(struct document *doc, const char *text, size_t len);
+
+/* Appends an inline CRustScript source unit to the document. */
+void doc_add_script(struct document *doc, const char *source);
 
 /* Block list construction (top-level body or nested container/cell content). */
 struct block *block_list_add(struct block_list *list, enum block_kind kind);
@@ -158,5 +189,25 @@ struct form *doc_add_form(struct document *doc);
 struct table *table_create(void);
 struct table_row *table_add_row(struct table *table);
 struct table_cell *table_row_add_cell(struct table_row *row);
+
+/* Lightweight DOM element metadata shared by the parser and CRustScript. */
+struct dom_element *doc_add_element(struct document *doc, const char *tag,
+                                    const char *dom_id, uint32_t parent_id);
+struct dom_element *doc_get_element(struct document *doc, uint32_t element_id);
+struct dom_element *doc_get_element_by_dom_id(const struct document *doc,
+                                              const char *dom_id);
+void doc_block_assign_element(struct block *block, struct dom_element *element);
+struct block *doc_element_block(struct document *doc, struct dom_element *element);
+void doc_element_set_attribute(struct dom_element *element, const char *name,
+                               const char *value);
+bool doc_element_remove_attribute(struct dom_element *element, const char *name);
+const char *doc_element_get_attribute(const struct dom_element *element,
+                                      const char *name);
+bool doc_element_set_text(struct document *doc, struct dom_element *element,
+                          const char *text);
+bool doc_element_attach_child(struct document *doc, struct dom_element *parent,
+                              struct dom_element *child);
+bool doc_element_remove_child(struct document *doc, struct dom_element *parent,
+                              struct dom_element *child);
 
 #endif

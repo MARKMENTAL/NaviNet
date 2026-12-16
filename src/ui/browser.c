@@ -4,6 +4,8 @@
 #include "form/form.h"
 #include "image/image.h"
 #include "net/url.h"
+#include "platform/log.h"
+#include "script/crs_runtime.h"
 #include "text/font.h"
 #include "ui/bookmarks.h"
 #include "ui/osk.h"
@@ -27,6 +29,7 @@
 
 #define QUICKSCROLL_TAP_MAX 0.30
 #define QUICKSCROLL_DOUBLE_GAP 0.35
+#define CRS_SOURCE_MAX 65536u
 
 static const char *text_size_name(enum text_size_mode mode)
 {
@@ -427,6 +430,22 @@ static void submit_form(struct browser *b, struct form *form,
             return;
         }
         apply_settings_query(b, query, now);
+        return;
+    }
+    if (form->action != NULL && strcmp(form->action, "navinet://playground") == 0) {
+        char query[900];
+        if (form_build_query(form, submit, query, sizeof(query)) != 0) {
+            set_status(b, now, "Script is too long for the playground URL");
+            return;
+        }
+        char target[BROWSER_URL_MAX];
+        int n = snprintf(target, sizeof(target), "navinet://playground?%s", query);
+        if (n < 0 || (size_t)n >= sizeof(target) || strlen(query) > 980u) {
+            set_status(b, now, "Script is too long for the playground URL");
+            return;
+        }
+        request_navigation(b, target, NAV_NORMAL);
+        set_status(b, now, "Running CRustScript...");
         return;
     }
     const char *method = (form->method != NULL && form->method[0] != '\0')
@@ -1228,6 +1247,38 @@ static void find_abort_for_editor(struct browser *b)
     find_reset(b);
 }
 
+static void run_document_scripts(struct document *doc)
+{
+    if (doc == NULL || doc->nscripts <= 0) {
+        return;
+    }
+    struct crs_runtime runtime;
+    crs_runtime_init(&runtime, doc);
+    for (int i = 0; i < doc->nscripts; i++) {
+        const char *source = doc->scripts[i];
+        if (source == NULL) {
+            continue;
+        }
+        if (strlen(source) > CRS_SOURCE_MAX) {
+            log_error("crustscript: script %d exceeds %u byte limit", i + 1,
+                      (unsigned)CRS_SOURCE_MAX);
+            continue;
+        }
+        struct crs_diag diag;
+        if (crs_runtime_compile(&runtime, source, &diag) != 0) {
+            log_error("crustscript:%d:%d: %s", diag.line, diag.col,
+                      diag.message[0] != '\0' ? diag.message : "compile error");
+            continue;
+        }
+        struct crs_vm_result result;
+        if (crs_runtime_run(&runtime, &result) != 0) {
+            log_error("crustscript runtime:%d:%d: %s", result.line, result.col,
+                      result.error[0] != '\0' ? result.error : "runtime error");
+        }
+    }
+    crs_runtime_free(&runtime);
+}
+
 static void browser_relayout(struct browser *b)
 {
     find_reset(b);
@@ -1277,6 +1328,7 @@ void browser_init(struct browser *b, struct document *doc, int screen_w, int scr
     b->font_family = initial_settings.font_family;
     b->theme_index = initial_settings.theme_index;
     clamp_pointer(b);
+    run_document_scripts(doc);
     browser_relayout(b);
     if (doc != NULL && doc->url != NULL && doc->url[0] != '\0') {
         history_push(b, doc->url);
@@ -1328,6 +1380,7 @@ void browser_load_document(struct browser *b, struct document *doc)
     b->status_until = 0.0;
     clear_held(b);
     b->scroll_y = 0;
+    run_document_scripts(doc);
     browser_relayout(b);
     browser_update_hover(b);
 }

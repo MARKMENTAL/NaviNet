@@ -29,7 +29,8 @@ HOST_CFLAGS   :=
 
 SRC           := $(sort $(wildcard src/*.c src/platform/*.c src/canvas/*.c \
                    src/text/*.c src/doc/*.c src/layout/*.c src/ui/*.c \
-                   src/net/*.c src/html/*.c src/image/*.c src/form/*.c))
+                   src/net/*.c src/html/*.c src/image/*.c src/form/*.c \
+                   src/script/*.c))
 ARM_OBJ       := $(patsubst src/%.c,build/arm/obj/%.o,$(SRC))
 HOST_OBJ      := $(patsubst src/%.c,build/host/obj/%.o,$(SRC))
 MBEDTLS_SRC   := $(sort $(wildcard $(MBEDTLS_DIR)/library/*.c))
@@ -95,7 +96,8 @@ HOST_TESTS   := build/host/test_text build/host/test_layout \
                 build/host/test_table build/host/test_form \
                 build/host/test_bookmarks build/host/test_render \
                 build/host/test_textsize build/host/test_theme \
-                build/host/test_font build/host/test_find build/host/test_dmfm
+                build/host/test_font build/host/test_find build/host/test_dmfm \
+                build/host/test_crs
 
 -include $(ARM_OBJ:.o=.d) $(HOST_OBJ:.o=.d) $(HOST_TESTS:=.d)
 

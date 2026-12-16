@@ -271,6 +271,7 @@ struct document *start_page_document(void)
     add_quick_link(doc, "FrogFind", "http://frogfind.com/");
     add_quick_link(doc, "Hacker News", "https://news.ycombinator.com/");
     add_quick_link(doc, "Example", "https://example.com/");
+    add_quick_link(doc, "CRustScript Playground", "navinet://playground");
     add_quick_link(doc, "info.cern.ch",
                    "http://info.cern.ch/hypertext/WWW/TheProject.html");
     doc_add_block(doc, BLOCK_HR);

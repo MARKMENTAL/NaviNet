@@ -1130,7 +1130,7 @@ static void measure_block_list_minmax(const struct block_list *list, int *min_w,
     }
     for (int i = 0; i < list->nblocks; i++) {
         const struct block *block = &list->blocks[i];
-        if (block->kind == BLOCK_HR) {
+        if (block->hidden || block->kind == BLOCK_HR) {
             continue;
         }
         struct block_style bs;
@@ -1730,6 +1730,9 @@ static int layout_block_list(struct layout_ctx *ctx, const struct block_list *li
     int line_top = y;
     for (int i = 0; i < list->nblocks; i++) {
         const struct block *block = &list->blocks[i];
+        if (block->hidden) {
+            continue;
+        }
         struct block_style bs;
         block_style_for(block->kind, ctx->fonts, ctx->theme, &bs);
         if (ctx->align_override == HALIGN_CENTER) {

@@ -36,12 +36,18 @@ struct builder {
     struct block_list *target;
     struct form *form;
     bool in_pre;
+    uint32_t current_parent_element;
+    struct dom_element *pending_element;
 };
 
 static struct block *ensure_block(struct builder *b)
 {
     if (b->cur == NULL) {
         b->cur = block_list_add(b->target, b->pending_kind);
+        if (b->cur != NULL && b->pending_element != NULL) {
+            doc_block_assign_element(b->cur, b->pending_element);
+            b->pending_element = NULL;
+        }
         b->pending_kind = BLOCK_P;
     }
     return b->cur;
@@ -620,6 +626,10 @@ static void parse_table(struct builder *b, GumboNode *node, const struct style_s
     if (tb == NULL) {
         return;
     }
+    if (b->pending_element != NULL) {
+        doc_block_assign_element(tb, b->pending_element);
+        b->pending_element = NULL;
+    }
     struct table *table = table_create();
     if (table == NULL) {
         return;
@@ -971,8 +981,93 @@ static void parse_button_control(struct builder *b, GumboNode *node)
     add_control_run(b, control);
 }
 
-static void walk_element(struct builder *b, GumboNode *node, const struct style_state *st,
-                         int depth)
+struct script_buf {
+    char *data;
+    size_t len;
+    size_t cap;
+    bool failed;
+};
+
+static bool script_buf_append(struct script_buf *sb, const char *text, size_t len)
+{
+    if (sb->failed || len == 0) {
+        return false;
+    }
+    if (sb->len + len + 1 > sb->cap) {
+        size_t cap = sb->cap == 0 ? 256 : sb->cap;
+        while (cap < sb->len + len + 1) {
+            cap *= 2;
+        }
+        char *buf = dmfm_realloc(sb->data, cap);
+        if (buf == NULL) {
+            sb->failed = true;
+            return false;
+        }
+        sb->data = buf;
+        sb->cap = cap;
+    }
+    dmfm_memcpy(sb->data + sb->len, text, len);
+    sb->len += len;
+    sb->data[sb->len] = '\0';
+    return true;
+}
+
+static void script_collect_text(GumboNode *node, struct script_buf *sb, int depth)
+{
+    if (node == NULL || depth > 64 || sb->failed) {
+        return;
+    }
+    if (node->type == GUMBO_NODE_TEXT || node->type == GUMBO_NODE_WHITESPACE ||
+        node->type == GUMBO_NODE_CDATA) {
+        const char *t = node->v.text.text;
+        if (t != NULL) {
+            const char *start = t;
+            while (*t != '\0') {
+                if (*t == '\r') {
+                    if (t > start) {
+                        script_buf_append(sb, start, (size_t)(t - start));
+                    }
+                    t++;
+                    start = t;
+                } else {
+                    t++;
+                }
+            }
+            if (t > start) {
+                script_buf_append(sb, start, (size_t)(t - start));
+            }
+        }
+        return;
+    }
+    if (node->type == GUMBO_NODE_ELEMENT) {
+        GumboElement *el = &node->v.element;
+        for (unsigned int i = 0; i < el->children.length; i++) {
+            script_collect_text((GumboNode *)el->children.data[i], sb, depth + 1);
+        }
+    }
+}
+
+static void parse_script_element(struct builder *b, GumboNode *node)
+{
+    GumboElement *el = &node->v.element;
+    GumboAttribute *type_attr = gumbo_get_attribute(&el->attributes, "type");
+    if (type_attr == NULL || type_attr->value == NULL ||
+        strcasecmp(type_attr->value, "text/crustscript") != 0) {
+        return;
+    }
+    struct script_buf sb;
+    dmfm_memset(&sb, 0, sizeof(sb));
+    for (unsigned int i = 0; i < el->children.length; i++) {
+        script_collect_text((GumboNode *)el->children.data[i], &sb, 1);
+    }
+    if (sb.data != NULL) {
+        doc_add_script(b->doc, sb.data);
+    }
+    DMFM_FREE(sb.data);
+}
+
+static void walk_element_inner(struct builder *b, GumboNode *node,
+                               const struct style_state *st, int depth)
 {
     if (depth > MAX_DEPTH) {
         return;
@@ -982,6 +1077,10 @@ static void walk_element(struct builder *b, GumboNode *node, const struct style_
         return;
     }
     GumboTag tag = el->tag;
+    if (tag == GUMBO_TAG_SCRIPT) {
+        parse_script_element(b, node);
+        return;
+    }
 
     switch (tag) {
     case GUMBO_TAG_HEAD:
@@ -990,7 +1089,6 @@ static void walk_element(struct builder *b, GumboNode *node, const struct style_
     case GUMBO_TAG_META:
     case GUMBO_TAG_LINK:
     case GUMBO_TAG_STYLE:
-    case GUMBO_TAG_SCRIPT:
     case GUMBO_TAG_NOSCRIPT:
     case GUMBO_TAG_TEMPLATE:
     case GUMBO_TAG_NOFRAMES:
@@ -1058,6 +1156,7 @@ static void walk_element(struct builder *b, GumboNode *node, const struct style_
             } else {
                 b->pending_kind = BLOCK_H3;
             }
+            ensure_block(b);
             walk_children(b, node, st, depth);
             finish_block(b);
             return;
@@ -1065,6 +1164,7 @@ static void walk_element(struct builder *b, GumboNode *node, const struct style_
         case GUMBO_TAG_CENTER:
             finish_block(b);
             b->pending_kind = BLOCK_CENTER;
+            ensure_block(b);
             walk_children(b, node, st, depth);
             finish_block(b);
             return;
@@ -1074,6 +1174,7 @@ static void walk_element(struct builder *b, GumboNode *node, const struct style_
         case GUMBO_TAG_PLAINTEXT: {
             finish_block(b);
             b->pending_kind = BLOCK_PRE;
+            ensure_block(b);
             bool old_pre = b->in_pre;
             b->in_pre = true;
             walk_children(b, node, st, depth);
@@ -1083,7 +1184,9 @@ static void walk_element(struct builder *b, GumboNode *node, const struct style_
         }
         case GUMBO_TAG_HR:
             finish_block(b);
-            block_list_add(b->target, BLOCK_HR);
+            b->pending_kind = BLOCK_HR;
+            ensure_block(b);
+            finish_block(b);
             return;
         case GUMBO_TAG_UL:
         case GUMBO_TAG_OL:
@@ -1096,6 +1199,7 @@ static void walk_element(struct builder *b, GumboNode *node, const struct style_
         case GUMBO_TAG_LI:
             finish_block(b);
             b->pending_kind = BLOCK_LIST;
+            ensure_block(b);
             walk_children(b, node, st, depth);
             finish_block(b);
             return;
@@ -1124,6 +1228,7 @@ static void walk_element(struct builder *b, GumboNode *node, const struct style_
         default:
             finish_block(b);
             b->pending_kind = BLOCK_P;
+            ensure_block(b);
             walk_children(b, node, st, depth);
             finish_block(b);
             return;
@@ -1248,6 +1353,100 @@ static void walk_element(struct builder *b, GumboNode *node, const struct style_
         break;
     }
     walk_children(b, node, &s2, depth);
+}
+
+static bool dom_block_tag(GumboTag tag)
+{
+    switch (tag) {
+    case GUMBO_TAG_H1:
+    case GUMBO_TAG_H2:
+    case GUMBO_TAG_H3:
+    case GUMBO_TAG_H4:
+    case GUMBO_TAG_H5:
+    case GUMBO_TAG_H6:
+    case GUMBO_TAG_CENTER:
+    case GUMBO_TAG_PRE:
+    case GUMBO_TAG_LISTING:
+    case GUMBO_TAG_XMP:
+    case GUMBO_TAG_PLAINTEXT:
+    case GUMBO_TAG_HR:
+    case GUMBO_TAG_LI:
+    case GUMBO_TAG_P:
+    case GUMBO_TAG_DIV:
+    case GUMBO_TAG_BLOCKQUOTE:
+    case GUMBO_TAG_ADDRESS:
+    case GUMBO_TAG_ARTICLE:
+    case GUMBO_TAG_SECTION:
+    case GUMBO_TAG_NAV:
+    case GUMBO_TAG_ASIDE:
+    case GUMBO_TAG_HEADER:
+    case GUMBO_TAG_FOOTER:
+    case GUMBO_TAG_MAIN:
+    case GUMBO_TAG_FIGURE:
+    case GUMBO_TAG_FIGCAPTION:
+    case GUMBO_TAG_DETAILS:
+    case GUMBO_TAG_SUMMARY:
+    case GUMBO_TAG_DL:
+    case GUMBO_TAG_DT:
+    case GUMBO_TAG_DD:
+    case GUMBO_TAG_HGROUP:
+    case GUMBO_TAG_TABLE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static struct dom_element *create_dom_element(struct builder *b, GumboElement *el)
+{
+    const char *tag_name = gumbo_normalized_tagname(el->tag);
+    if (tag_name == NULL) {
+        tag_name = "P";
+    }
+    GumboAttribute *id_attr = gumbo_get_attribute(&el->attributes, "id");
+    const char *dom_id = (id_attr != NULL) ? id_attr->value : NULL;
+    struct dom_element *dom =
+        doc_add_element(b->doc, tag_name, dom_id, b->current_parent_element);
+    if (dom == NULL) {
+        return NULL;
+    }
+    for (unsigned int i = 0; i < el->attributes.length; i++) {
+        GumboAttribute *attr = (GumboAttribute *)el->attributes.data[i];
+        if (attr == NULL || attr->name == NULL) {
+            continue;
+        }
+        doc_element_set_attribute(dom, attr->name, attr->value != NULL ? attr->value : "");
+    }
+    return dom;
+}
+
+static void walk_element(struct builder *b, GumboNode *node, const struct style_state *st,
+                         int depth)
+{
+    if (depth > MAX_DEPTH) {
+        return;
+    }
+    GumboElement *el = &node->v.element;
+    if (el->tag_namespace != GUMBO_NAMESPACE_HTML) {
+        return;
+    }
+    uint32_t prev_parent = b->current_parent_element;
+    struct dom_element *prev_pending = b->pending_element;
+    struct dom_element *dom = NULL;
+    if (dom_block_tag(el->tag)) {
+        dom = create_dom_element(b, el);
+        if (dom != NULL) {
+            b->current_parent_element = dom->element_id;
+            b->pending_element = dom;
+        }
+    }
+    walk_element_inner(b, node, st, depth);
+    if (dom != NULL) {
+        if (b->pending_element == dom) {
+            b->pending_element = prev_pending;
+        }
+        b->current_parent_element = prev_parent;
+    }
 }
 
 static void walk_node(struct builder *b, GumboNode *node, const struct style_state *st,

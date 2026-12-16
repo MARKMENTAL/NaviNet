@@ -189,6 +189,13 @@ statically linked; only libc/libm/libpthread should be dynamic.
   render/find/table/form, and `test_dmfm` exercises fatal double/foreign/
   interior free, overflow/underflow, UAF, canary corruption, quarantine
   eviction/poisoning, arena reset/stats, and guard-page SIGSEGV/SIGABRT paths.
+- CRS1 device test: ARM package deployed (~3.99 MB stripped). Device autoshots
+  verified the CRustScript playground console/default sample, the `sample=dom`
+  DOM update (console showed old/new text, target updated to “Updated by
+  CRustScript!”, 31 steps), and a local HTTP fixture with inline
+  `<SCRIPT TYPE="text/crustscript">` updating a heading/paragraph plus
+  `document.write` output. Host `test_crs` passes in normal and
+  `NAVINET_DMFM_GUARD=1` modes; all 20 suites pass.
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
   mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,

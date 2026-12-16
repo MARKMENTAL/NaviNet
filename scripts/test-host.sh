@@ -48,3 +48,4 @@ PY
 ./build/host/test_font
 ./build/host/test_find
 ./build/host/test_dmfm
+./build/host/test_crs
