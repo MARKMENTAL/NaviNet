@@ -70,6 +70,14 @@ struct crs_pattern {
     int nsub;
 };
 
+enum crs_intrinsic {
+    CRS_INTRINSIC_NONE = 0,
+    CRS_INTRINSIC_STR,
+    CRS_INTRINSIC_SET_TIMEOUT,
+    CRS_INTRINSIC_SET_INTERVAL,
+    CRS_INTRINSIC_CLEAR_TIMER,
+};
+
 enum crs_expr_kind {
     CRS_EXPR_INT = 0,
     CRS_EXPR_FLOAT,

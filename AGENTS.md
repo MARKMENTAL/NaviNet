@@ -65,7 +65,7 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 25 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, image_view, offline_pages, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, http, input, 180° blit)
+make test-host         # native tests: 26 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, image_view, offline_pages, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, crs4, http, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1 (all BMP glyphs)
 make nerd-fonts        # regenerate src/text/nerd_fonts_data.c from nerd-fonts/ (Pillow)
@@ -605,6 +605,32 @@ dynamically; vendor everything else statically.
   and offline bookmarking. All 25 host suites pass normal/
   `NAVINET_DMFM_GUARD=1`; cross-compiled `test_offline_pages` passed on-device
   and device autoshots verified index, listing and viewer pages (see
+  `docs/DEVICE.md`).
+- CRS4 CRustScript timers: free-function intrinsics `set_timeout(ms: i32,
+  callback: fn() -> ()) -> i32`, `set_interval(ms: i32, callback: fn() -> ())
+  -> i32` and `clear_timer(id: i32)` are checked alongside `str()` in
+  `crs_check.c`/`crs_compile.c`, and route through free-function host methods
+  (a `free_function` flag keeps them out of Document/Element method lookup).
+  `crs_host` owns a bounded per-page timer list (`CRS_HOST_TIMER_MAX` 32,
+  callbacks promoted into the page arena like `Element.on` handlers, timer
+  nodes freed with the host); `crs_runtime_tick` runs due timers earliest-first
+  (creation-order ties) using browser monotonic time, capped by
+  `CRS_TIMER_TICK_MAX` 16 callbacks per tick. Timeouts clamp negative delays to
+  0 and fire asynchronously on the next tick; intervals clamp to a 1 ms delay
+  and reschedule from current tick time with no catch-up storms. One-shot
+  timers are removed before invocation, `clear_timer` ignores unknown IDs and
+  works from callbacks, and a callback runtime error disables its timer.
+  `browser_set_clock` synchronizes script time from main/`browser_handle_key`/
+  `browser_tick`; `browser_dispatch_script_timers` runs on every `browser_tick`
+  (including while editing/viewing), relayouts on DOM mutation, and updates
+  playground console/status. Playground adds a Timers sample (timeout,
+  interval, `clear_timer`). `tests/test_crs4.c` (26th suite) covers compile
+  diagnostics/type checks/shadowing, deterministic timeout/interval scheduling,
+  cancellation/ordering/zero-delay/per-tick cap, timer limit and callback
+  errors, DOM mutation with shared event/timer captures, navigation cleanup,
+  timers while editing, and the playground sample; passes normal and
+  `NAVINET_DMFM_GUARD=1`. Cross-compiled `test_crs4` passed on-device and a
+  device screenshot harness showed timer-updated DOM text (see
   `docs/DEVICE.md`).
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.

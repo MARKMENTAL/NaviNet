@@ -9,29 +9,35 @@
 #include <string.h>
 
 static const struct crs_host_method_desc g_methods[] = {
-    { CRS_HOST_DOC_WRITE, "write", true, false, 1, { CRS_TYPE_STRING }, CRS_TYPE_UNIT, -1 },
+    { CRS_HOST_DOC_WRITE, "write", true, false, 1, { CRS_TYPE_STRING }, CRS_TYPE_UNIT, -1, false },
     { CRS_HOST_DOC_GET_ELEMENT_BY_ID, "get_element_by_id", true, false, 1,
-      { CRS_TYPE_STRING }, CRS_TYPE_ELEMENT, -1 },
+      { CRS_TYPE_STRING }, CRS_TYPE_ELEMENT, -1, false },
     { CRS_HOST_DOC_CREATE_ELEMENT, "create_element", true, false, 1,
-      { CRS_TYPE_STRING }, CRS_TYPE_ELEMENT, -1 },
+      { CRS_TYPE_STRING }, CRS_TYPE_ELEMENT, -1, false },
     { CRS_HOST_ELEM_SET_TEXT, "set_text", false, true, 1,
-      { CRS_TYPE_STRING }, CRS_TYPE_UNIT, -1 },
+      { CRS_TYPE_STRING }, CRS_TYPE_UNIT, -1, false },
     { CRS_HOST_ELEM_GET_TEXT, "get_text", false, true, 0, { CRS_TYPE_UNIT },
-      CRS_TYPE_STRING, -1 },
+      CRS_TYPE_STRING, -1, false },
     { CRS_HOST_ELEM_SET_ATTRIBUTE, "set_attribute", false, true, 2,
-      { CRS_TYPE_STRING, CRS_TYPE_STRING }, CRS_TYPE_UNIT, -1 },
+      { CRS_TYPE_STRING, CRS_TYPE_STRING }, CRS_TYPE_UNIT, -1, false },
     { CRS_HOST_ELEM_GET_ATTRIBUTE, "get_attribute", false, true, 1,
-      { CRS_TYPE_STRING }, CRS_TYPE_STRING, -1 },
+      { CRS_TYPE_STRING }, CRS_TYPE_STRING, -1, false },
     { CRS_HOST_ELEM_REMOVE_ATTRIBUTE, "remove_attribute", false, true, 1,
-      { CRS_TYPE_STRING }, CRS_TYPE_UNIT, -1 },
+      { CRS_TYPE_STRING }, CRS_TYPE_UNIT, -1, false },
     { CRS_HOST_ELEM_SET_VISIBLE, "set_visible", false, true, 1,
-      { CRS_TYPE_BOOL }, CRS_TYPE_UNIT, -1 },
+      { CRS_TYPE_BOOL }, CRS_TYPE_UNIT, -1, false },
     { CRS_HOST_ELEM_APPEND_CHILD, "append_child", false, true, 1,
-      { CRS_TYPE_ELEMENT }, CRS_TYPE_UNIT, -1 },
+      { CRS_TYPE_ELEMENT }, CRS_TYPE_UNIT, -1, false },
     { CRS_HOST_ELEM_REMOVE_CHILD, "remove_child", false, true, 1,
-      { CRS_TYPE_ELEMENT }, CRS_TYPE_UNIT, -1 },
+      { CRS_TYPE_ELEMENT }, CRS_TYPE_UNIT, -1, false },
     { CRS_HOST_ELEM_ON, "on", false, true, 2,
-      { CRS_TYPE_STRING, CRS_TYPE_UNIT }, CRS_TYPE_UNIT, 1 },
+      { CRS_TYPE_STRING, CRS_TYPE_UNIT }, CRS_TYPE_UNIT, 1, false },
+    { CRS_HOST_TIMER_SET_TIMEOUT, "set_timeout", false, false, 2,
+      { CRS_TYPE_I32, CRS_TYPE_UNIT }, CRS_TYPE_I32, 1, true },
+    { CRS_HOST_TIMER_SET_INTERVAL, "set_interval", false, false, 2,
+      { CRS_TYPE_I32, CRS_TYPE_UNIT }, CRS_TYPE_I32, 1, true },
+    { CRS_HOST_TIMER_CLEAR, "clear_timer", false, false, 1,
+      { CRS_TYPE_I32 }, CRS_TYPE_UNIT, -1, true },
 };
 
 const struct crs_host_method_desc *crs_host_method_find(const char *name,
@@ -41,7 +47,8 @@ const struct crs_host_method_desc *crs_host_method_find(const char *name,
         return NULL;
     }
     for (size_t i = 0; i < sizeof(g_methods) / sizeof(g_methods[0]); i++) {
-        if (g_methods[i].document_receiver == document_receiver &&
+        if (!g_methods[i].free_function &&
+            g_methods[i].document_receiver == document_receiver &&
             strcmp(g_methods[i].name, name) == 0) {
             return &g_methods[i];
         }
@@ -81,8 +88,64 @@ void crs_host_free(struct crs_host *host)
         DMFM_FREE(ev);
         ev = next;
     }
+    struct crs_timer *timer = host->timers;
+    while (timer != NULL) {
+        struct crs_timer *next = timer->next;
+        DMFM_FREE(timer);
+        timer = next;
+    }
     DMFM_FREE(host->output);
     dmfm_memset(host, 0, sizeof(*host));
+}
+
+void crs_host_set_now(struct crs_host *host, double now)
+{
+    if (host != NULL) {
+        host->now = now;
+    }
+}
+
+struct crs_timer *crs_host_find_timer(struct crs_host *host, int32_t id)
+{
+    if (host == NULL) {
+        return NULL;
+    }
+    for (struct crs_timer *timer = host->timers; timer != NULL;
+         timer = timer->next) {
+        if (timer->id == id) {
+            return timer;
+        }
+    }
+    return NULL;
+}
+
+int crs_host_clear_timer(struct crs_host *host, int32_t id)
+{
+    if (host == NULL) {
+        return 0;
+    }
+    struct crs_timer *prev = NULL;
+    struct crs_timer *timer = host->timers;
+    while (timer != NULL) {
+        if (timer->id == id) {
+            if (prev != NULL) {
+                prev->next = timer->next;
+            } else {
+                host->timers = timer->next;
+            }
+            if (host->timers_tail == timer) {
+                host->timers_tail = prev;
+            }
+            DMFM_FREE(timer);
+            if (host->timer_count > 0) {
+                host->timer_count--;
+            }
+            return 1;
+        }
+        prev = timer;
+        timer = timer->next;
+    }
+    return 0;
 }
 
 void crs_host_set_capture(struct crs_host *host, bool capture)
@@ -174,6 +237,75 @@ static int host_error(char *err, size_t errlen, const char *msg)
         snprintf(err, errlen, "%s", msg);
     }
     return 1;
+}
+
+static int32_t host_alloc_timer_id(struct crs_host *host)
+{
+    for (int attempt = 0; attempt < CRS_HOST_TIMER_MAX + 1; attempt++) {
+        if (host->next_timer_id < 1 || host->next_timer_id >= 0x7fffffff) {
+            host->next_timer_id = 1;
+        }
+        int32_t candidate = host->next_timer_id++;
+        if (crs_host_find_timer(host, candidate) == NULL) {
+            return candidate;
+        }
+    }
+    return 0;
+}
+
+static int host_register_timer(struct crs_host *host, const struct crs_value *args,
+                               bool interval, struct crs_value *out, char *err,
+                               size_t errlen)
+{
+    if (args[0].type != CRS_VAL_I32) {
+        return host_error(err, errlen, "timer delay must be an i32");
+    }
+    if (args[1].type != CRS_VAL_FUNCTION || args[1].as.closure == NULL) {
+        return host_error(err, errlen, "timer callback must be a function");
+    }
+    if (host->timer_count >= CRS_HOST_TIMER_MAX) {
+        char msg[80];
+        snprintf(msg, sizeof(msg), "too many timers (limit %d)", CRS_HOST_TIMER_MAX);
+        return host_error(err, errlen, msg);
+    }
+    if (host->page_arena == NULL) {
+        return host_error(err, errlen, "timer runtime is not available");
+    }
+    int32_t delay_ms = args[0].as.i32;
+    if (delay_ms < 0) {
+        delay_ms = 0;
+    }
+    if (interval && delay_ms < 1) {
+        delay_ms = 1;
+    }
+    struct crs_value promoted;
+    dmfm_memset(&promoted, 0, sizeof(promoted));
+    if (!crs_host_promote(host, &args[1], &promoted)) {
+        return host_error(err, errlen, "out of script page memory");
+    }
+    struct crs_timer *timer = dmfm_calloc(1, sizeof(*timer));
+    if (timer == NULL) {
+        return host_error(err, errlen, "out of timer memory");
+    }
+    int32_t id = host_alloc_timer_id(host);
+    if (id == 0) {
+        DMFM_FREE(timer);
+        return host_error(err, errlen, "cannot allocate timer id");
+    }
+    timer->id = id;
+    timer->interval = interval;
+    timer->interval_seconds = (double)delay_ms / 1000.0;
+    timer->due = host->now + timer->interval_seconds;
+    timer->callback = promoted;
+    if (host->timers_tail != NULL) {
+        host->timers_tail->next = timer;
+    } else {
+        host->timers = timer;
+    }
+    host->timers_tail = timer;
+    host->timer_count++;
+    *out = crs_value_i32(id);
+    return 0;
 }
 
 static int host_element_from_arg(struct crs_host *host, const struct crs_value *arg,
@@ -500,6 +632,18 @@ int crs_host_call(struct crs_host *host, struct dmfm_arena *scratch,
             host->events = handler;
         }
         host->events_tail = handler;
+        return 0;
+    }
+    case CRS_HOST_TIMER_SET_TIMEOUT:
+        return host_register_timer(host, args, false, out, err, errlen);
+    case CRS_HOST_TIMER_SET_INTERVAL:
+        return host_register_timer(host, args, true, out, err, errlen);
+    case CRS_HOST_TIMER_CLEAR: {
+        if (args[0].type != CRS_VAL_I32) {
+            return host_error(err, errlen, "clear_timer expects an i32 id");
+        }
+        (void)crs_host_clear_timer(host, args[0].as.i32);
+        *out = crs_value_unit();
         return 0;
     }
     case CRS_HOST_METHOD_COUNT:

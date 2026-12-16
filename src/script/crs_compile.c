@@ -1,6 +1,7 @@
 #include "script/crs_compile.h"
 
 #include "platform/dmfm.h"
+#include "script/crs_host.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -590,11 +591,26 @@ static void compile_expr(struct compiler *c, struct compile_fn_ctx *ctx,
     case CRS_EXPR_CALL: {
         struct crs_expr *callee = e->as.call.callee;
         if (callee != NULL && callee->kind == CRS_EXPR_IDENT &&
-            callee->as.ident.intrinsic == 1) {
-            if (e->as.call.args != NULL) {
-                compile_expr(c, ctx, e->as.call.args->expr);
+            callee->as.ident.intrinsic != CRS_INTRINSIC_NONE) {
+            int intrinsic = callee->as.ident.intrinsic;
+            if (intrinsic == CRS_INTRINSIC_STR) {
+                if (e->as.call.args != NULL) {
+                    compile_expr(c, ctx, e->as.call.args->expr);
+                }
+                emit(c, CRS_OP_TO_STRING, 0, 0, e->line, e->col);
+                break;
             }
-            emit(c, CRS_OP_TO_STRING, 0, 0, e->line, e->col);
+            for (const struct crs_expr_list *arg = e->as.call.args; arg != NULL;
+                 arg = arg->next) {
+                compile_expr(c, ctx, arg->expr);
+            }
+            int host_id = CRS_HOST_TIMER_CLEAR;
+            if (intrinsic == CRS_INTRINSIC_SET_TIMEOUT) {
+                host_id = CRS_HOST_TIMER_SET_TIMEOUT;
+            } else if (intrinsic == CRS_INTRINSIC_SET_INTERVAL) {
+                host_id = CRS_HOST_TIMER_SET_INTERVAL;
+            }
+            emit(c, CRS_OP_HOST_CALL, host_id, e->as.call.nargs, e->line, e->col);
             break;
         }
         bool direct = callee != NULL && callee->kind == CRS_EXPR_IDENT &&

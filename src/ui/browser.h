@@ -108,6 +108,7 @@ struct browser {
     char status[160];
     double status_until;
     double last_now;
+    double script_now;
 
     bool held_up;
     bool held_down;
@@ -173,6 +174,7 @@ struct browser {
 
 void browser_init(struct browser *b, struct document *doc, int screen_w, int screen_h);
 void browser_free(struct browser *b);
+void browser_set_clock(struct browser *b, double now);
 void browser_set_scroll(struct browser *b, int y);
 void browser_load_document(struct browser *b, struct document *doc);
 void browser_commit_document(struct browser *b, struct document *doc);

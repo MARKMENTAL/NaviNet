@@ -1399,10 +1399,66 @@ static const struct crs_type *check_expr(struct checker *c, struct crs_expr *e)
                              crs_type_describe(at, buf, sizeof(buf)));
                 return crs_type_of(CRS_TYPE_ERROR);
             }
-            callee->as.ident.intrinsic = 1;
+            callee->as.ident.intrinsic = CRS_INTRINSIC_STR;
             callee->type = crs_type_of(CRS_TYPE_FUNCTION);
             type = crs_type_of(CRS_TYPE_STRING);
             break;
+        }
+        if (callee != NULL && callee->kind == CRS_EXPR_IDENT &&
+            find_symbol(c, callee->as.ident.name) < 0 &&
+            find_function(c->ast, callee->as.ident.name) == NULL) {
+            const char *iname = callee->as.ident.name;
+            bool is_timeout = strcmp(iname, "set_timeout") == 0;
+            bool is_interval = strcmp(iname, "set_interval") == 0;
+            if (is_timeout || is_interval) {
+                if (e->as.call.nargs != 2 || e->as.call.args == NULL ||
+                    e->as.call.args->next == NULL) {
+                    checker_fail(c, e->line, e->col,
+                                 "%s() expects 2 arguments, got %d", iname,
+                                 e->as.call.nargs);
+                    return crs_type_of(CRS_TYPE_ERROR);
+                }
+                if (!check_arg(c, e->as.call.args->expr, crs_type_of(CRS_TYPE_I32),
+                               "timer delay")) {
+                    return crs_type_of(CRS_TYPE_ERROR);
+                }
+                const struct crs_type *expected_cb =
+                    crs_type_fn(c->arena, NULL, 0, crs_type_of(CRS_TYPE_UNIT));
+                if (!check_arg(c, e->as.call.args->next->expr, expected_cb,
+                               "timer callback")) {
+                    return crs_type_of(CRS_TYPE_ERROR);
+                }
+                callee->as.ident.slot = -1;
+                callee->as.ident.is_mutable = false;
+                callee->as.ident.is_function_ref = false;
+                callee->as.ident.function_index = -1;
+                callee->as.ident.intrinsic =
+                    is_timeout ? CRS_INTRINSIC_SET_TIMEOUT
+                               : CRS_INTRINSIC_SET_INTERVAL;
+                callee->type = crs_type_of(CRS_TYPE_FUNCTION);
+                type = crs_type_of(CRS_TYPE_I32);
+                break;
+            }
+            if (strcmp(iname, "clear_timer") == 0) {
+                if (e->as.call.nargs != 1 || e->as.call.args == NULL) {
+                    checker_fail(c, e->line, e->col,
+                                 "clear_timer() expects 1 argument, got %d",
+                                 e->as.call.nargs);
+                    return crs_type_of(CRS_TYPE_ERROR);
+                }
+                if (!check_arg(c, e->as.call.args->expr, crs_type_of(CRS_TYPE_I32),
+                               "timer id")) {
+                    return crs_type_of(CRS_TYPE_ERROR);
+                }
+                callee->as.ident.slot = -1;
+                callee->as.ident.is_mutable = false;
+                callee->as.ident.is_function_ref = false;
+                callee->as.ident.function_index = -1;
+                callee->as.ident.intrinsic = CRS_INTRINSIC_CLEAR_TIMER;
+                callee->type = crs_type_of(CRS_TYPE_FUNCTION);
+                type = crs_type_of(CRS_TYPE_UNIT);
+                break;
+            }
         }
         if (callee != NULL && callee->kind == CRS_EXPR_IDENT &&
             find_symbol(c, callee->as.ident.name) < 0 &&

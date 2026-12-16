@@ -308,6 +308,7 @@ static void run_browser(struct app *app)
     }
     struct browser browser;
     browser_init(&browser, doc, app->fb.width, app->fb.height);
+    browser_set_clock(&browser, now_seconds());
 
     struct canvas c;
     canvas_init(&c, app->fb.back, app->fb.width, app->fb.height);
@@ -333,6 +334,7 @@ static void run_browser(struct app *app)
     double next_frame = now_seconds();
     while (app->running && !g_stop) {
         double now = now_seconds();
+        browser_set_clock(&browser, now);
         struct key_event ev;
         int got;
         while ((got = input_read(&app->input, &ev)) == 1) {

@@ -1722,6 +1722,7 @@ static void run_document_scripts(struct browser *b, struct document *doc)
         return;
     }
     crs_runtime_init(runtime, doc);
+    crs_runtime_set_now(runtime, b->script_now);
     b->script_runtime = runtime;
     bool playground = document_is_playground(doc);
     if (playground) {
@@ -1833,6 +1834,7 @@ static bool browser_dispatch_event_id(struct browser *b, const char *event_name,
     if (!crs_runtime_has_event(runtime, event_name, element_id)) {
         return false;
     }
+    crs_runtime_set_now(runtime, b->script_now);
     struct crs_vm_result result;
     int rc = crs_runtime_dispatch_event(runtime, event_name, element_id, &result);
     bool playground = document_is_playground(b->doc);
@@ -1873,6 +1875,7 @@ static void browser_dispatch_load_events(struct browser *b)
         !crs_runtime_has_any_event(b->script_runtime, "load")) {
         return;
     }
+    crs_runtime_set_now(b->script_runtime, b->script_now);
     struct crs_vm_result result;
     int rc = crs_runtime_dispatch_load(b->script_runtime, &result);
     bool playground = document_is_playground(b->doc);
@@ -1893,6 +1896,41 @@ static void browser_dispatch_load_events(struct browser *b)
         playground_set_field(b, "status", status);
     }
     if (b->script_runtime->host.mutated || playground) {
+        browser_relayout(b);
+    }
+}
+
+static void browser_dispatch_script_timers(struct browser *b, double now)
+{
+    if (b == NULL || b->script_runtime == NULL) {
+        return;
+    }
+    struct crs_runtime *runtime = b->script_runtime;
+    struct crs_vm_result result;
+    int fired = 0;
+    int rc = crs_runtime_tick(runtime, now, &result, &fired);
+    if (rc == 0 && fired == 0) {
+        return;
+    }
+    bool playground = document_is_playground(b->doc);
+    if (rc != 0) {
+        log_error("crustscript timer:%d:%d: %s", result.line, result.col,
+                  result.error[0] != '\0' ? result.error : "timer error");
+        if (playground) {
+            playground_set_failure(b, "Runtime error", result.line, result.col,
+                                   result.error);
+            char status[120];
+            snprintf(status, sizeof(status), "Timer error after %d steps",
+                     result.steps);
+            playground_set_field(b, "status", status);
+        }
+    } else if (playground) {
+        playground_set_console_output(b);
+        char status[128];
+        snprintf(status, sizeof(status), "Timer - %d steps", result.steps);
+        playground_set_field(b, "status", status);
+    }
+    if (runtime->host.mutated || (playground && (fired > 0 || rc != 0))) {
         browser_relayout(b);
     }
 }
@@ -1975,6 +2013,17 @@ void browser_init(struct browser *b, struct document *doc, int screen_w, int scr
     browser_update_hover(b);
     browser_dispatch_load_events(b);
     browser_run_onload_shim(b);
+}
+
+void browser_set_clock(struct browser *b, double now)
+{
+    if (b == NULL) {
+        return;
+    }
+    b->script_now = now;
+    if (b->script_runtime != NULL) {
+        crs_runtime_set_now(b->script_runtime, now);
+    }
 }
 
 void browser_free(struct browser *b)
@@ -2607,6 +2656,7 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
     if (b == NULL || ev == NULL) {
         return;
     }
+    browser_set_clock(b, now);
 
     /* SELECT is a modifier, and a one-shot Shift while editing. */
     if (ev->key == NK_SELECT) {
@@ -2936,6 +2986,8 @@ void browser_tick(struct browser *b, double now)
     if (b == NULL) {
         return;
     }
+    browser_set_clock(b, now);
+    browser_dispatch_script_timers(b, now);
     if (b->editing) {
         b->last_now = now;
         if (b->status_until > 0.0 && now >= b->status_until) {

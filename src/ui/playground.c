@@ -122,6 +122,25 @@ static const struct crs_sample g_samples[] = {
         "document.write(match ok { Ok(v) => \"ok=\" + str(v), Err(e) => e });\n"
         "document.write(match bad { Ok(v) => str(v), Err(e) => \"err=\" + e });\n",
     },
+    {
+        "timers",
+        "Timers",
+        "let target = document.get_element_by_id(\"target\");\n"
+        "document.write(\"Timer scheduled. Waiting for ticks...\");\n"
+        "set_timeout(150, || {\n"
+        "    document.write(\"timeout fired\");\n"
+        "});\n"
+        "mut ticks: i32 = 0;\n"
+        "let timer = set_interval(300, || {\n"
+        "    ticks = ticks + 1;\n"
+        "    target.set_text(\"Timer ticks: \" + str(ticks));\n"
+        "    document.write(\"tick \" + str(ticks));\n"
+        "});\n"
+        "set_timeout(650, || {\n"
+        "    clear_timer(timer);\n"
+        "    document.write(\"interval cleared\");\n"
+        "});\n",
+    },
 };
 
 static const struct crs_sample *find_sample(const char *name)

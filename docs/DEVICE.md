@@ -287,6 +287,13 @@ statically linked; only libc/libm/libpthread should be dynamic.
   `b file.txt`, `hello.txt`), and direct `navinet://pages/img/pic.bmp` opening
   JPBV1 viewer with `2x2 100%` status. Host all 25 suites pass normal and
   `NAVINET_DMFM_GUARD=1`.
+- CRS4 device test: ARM package deployed (~4.09 MB stripped). Cross-compiled
+  `test_crs4` passed on-device (diagnostics, scheduler/caps/errors, DOM and
+  playground timer coverage). A device screenshot harness loaded a page with a
+  300 ms timeout, a 300 ms interval and a 950 ms clearing timeout, advanced the
+  browser clock through 1.0 s, and produced a device screenshot showing
+  “CRustScript Timers”, “Timeout fired on device!” and “ticks=3”. Host all 26
+  suites pass normal, and `test_crs4` passes with `NAVINET_DMFM_GUARD=1`.
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
   mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,

@@ -188,22 +188,23 @@ bool crs_runtime_has_any_event(const struct crs_runtime *runtime,
     return false;
 }
 
-static int dispatch_handler(struct crs_runtime *runtime,
-                            const struct crs_event_handler *handler,
-                            struct crs_vm_result *result)
+static int dispatch_callback(struct crs_runtime *runtime,
+                             const struct crs_value *callback,
+                             struct crs_vm_result *result,
+                             const char *invalid_message)
 {
     crs_host_clear_promotions(&runtime->host);
     update_peaks(runtime);
     dmfm_arena_reset(&runtime->scratch_arena);
     struct crs_vm_result res;
     dmfm_memset(&res, 0, sizeof(res));
-    if (handler->callback.type != CRS_VAL_FUNCTION ||
-        handler->callback.as.closure == NULL) {
-        snprintf(result->error, sizeof(result->error), "invalid event callback");
+    if (callback == NULL || callback->type != CRS_VAL_FUNCTION ||
+        callback->as.closure == NULL) {
+        snprintf(result->error, sizeof(result->error), "%s", invalid_message);
         result->ok = false;
         return -1;
     }
-    int rc = crs_vm_call_closure(handler->callback.as.closure, &runtime->host,
+    int rc = crs_vm_call_closure(callback->as.closure, &runtime->host,
                                  &runtime->scratch_arena, &runtime->page_arena,
                                  runtime->max_steps, &res);
     crs_host_clear_promotions(&runtime->host);
@@ -219,6 +220,14 @@ static int dispatch_handler(struct crs_runtime *runtime,
         return -1;
     }
     return 0;
+}
+
+static int dispatch_handler(struct crs_runtime *runtime,
+                            const struct crs_event_handler *handler,
+                            struct crs_vm_result *result)
+{
+    return dispatch_callback(runtime, &handler->callback, result,
+                             "invalid event callback");
 }
 
 int crs_runtime_dispatch_event(struct crs_runtime *runtime, const char *event_name,
@@ -268,6 +277,87 @@ int crs_runtime_dispatch_load(struct crs_runtime *runtime,
         if (dispatch_handler(runtime, ev, result) != 0) {
             return -1;
         }
+    }
+    return 0;
+}
+
+void crs_runtime_set_now(struct crs_runtime *runtime, double now)
+{
+    if (runtime != NULL) {
+        crs_host_set_now(&runtime->host, now);
+    }
+}
+
+static struct crs_timer *find_due_timer(struct crs_host *host, double now)
+{
+    struct crs_timer *best = NULL;
+    for (struct crs_timer *timer = host->timers; timer != NULL;
+         timer = timer->next) {
+        if (timer->firing || timer->due > now + 1e-9) {
+            continue;
+        }
+        if (best == NULL || timer->due < best->due) {
+            best = timer;
+        }
+    }
+    return best;
+}
+
+int crs_runtime_tick(struct crs_runtime *runtime, double now,
+                     struct crs_vm_result *result, int *fired)
+{
+    struct crs_vm_result local;
+    if (result == NULL) {
+        result = &local;
+    }
+    dmfm_memset(result, 0, sizeof(*result));
+    result->ok = true;
+    if (fired != NULL) {
+        *fired = 0;
+    }
+    if (runtime == NULL) {
+        snprintf(result->error, sizeof(result->error), "script runtime missing");
+        result->ok = false;
+        return -1;
+    }
+    crs_host_set_now(&runtime->host, now);
+    runtime->host.mutated = false;
+    int count = 0;
+    while (count < CRS_TIMER_TICK_MAX) {
+        struct crs_timer *timer = find_due_timer(&runtime->host, now);
+        if (timer == NULL) {
+            break;
+        }
+        int32_t id = timer->id;
+        bool interval = timer->interval;
+        struct crs_value callback = timer->callback;
+        if (interval) {
+            timer->firing = true;
+        } else {
+            (void)crs_host_clear_timer(&runtime->host, id);
+        }
+        int rc = dispatch_callback(runtime, &callback, result,
+                                   "invalid timer callback");
+        count++;
+        if (rc != 0) {
+            if (interval) {
+                (void)crs_host_clear_timer(&runtime->host, id);
+            }
+            if (fired != NULL) {
+                *fired = count;
+            }
+            return -1;
+        }
+        if (interval) {
+            struct crs_timer *still = crs_host_find_timer(&runtime->host, id);
+            if (still != NULL) {
+                still->firing = false;
+                still->due = now + still->interval_seconds;
+            }
+        }
+    }
+    if (fired != NULL) {
+        *fired = count;
     }
     return 0;
 }

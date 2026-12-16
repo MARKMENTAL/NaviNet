@@ -9,6 +9,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#define CRS_TIMER_TICK_MAX 16
+
 struct document;
 
 struct crs_runtime_stats {
@@ -48,6 +50,9 @@ bool crs_runtime_has_event(const struct crs_runtime *runtime, const char *event_
                            uint32_t element_id);
 bool crs_runtime_has_any_event(const struct crs_runtime *runtime,
                                const char *event_name);
+void crs_runtime_set_now(struct crs_runtime *runtime, double now);
+int crs_runtime_tick(struct crs_runtime *runtime, double now,
+                     struct crs_vm_result *result, int *fired);
 void crs_runtime_reset_scratch(struct crs_runtime *runtime);
 void crs_runtime_set_capture(struct crs_runtime *runtime, bool capture);
 void crs_runtime_clear_capture(struct crs_runtime *runtime);
