@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "canvas/canvas.h"
 #include "ui/browser.h"
 #include "ui/osk.h"
@@ -86,7 +87,7 @@ static void type_query(struct browser *b, const char *text)
 static void count_highlight_pixels(struct browser *b, int *current, int *other)
 {
     enum { W = 640, H = 480 };
-    uint32_t *pixels = calloc((size_t)W * H, sizeof(uint32_t));
+    uint32_t *pixels = dmfm_calloc((size_t)W * H, sizeof(uint32_t));
     assert(pixels != NULL);
     struct canvas c;
     canvas_init(&c, pixels, W, H);
@@ -101,7 +102,7 @@ static void count_highlight_pixels(struct browser *b, int *current, int *other)
             (*other)++;
         }
     }
-    free(pixels);
+    DMFM_FREE(pixels);
 }
 
 static void assert_match_visible(const struct browser *b, int index)

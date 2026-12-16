@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "net/url.h"
 
 #include <ctype.h>
@@ -21,7 +22,7 @@ static void copy_str(char *dst, size_t cap, const char *src, size_t len)
     if (len >= cap) {
         len = cap - 1;
     }
-    memcpy(dst, src, len);
+    dmfm_memcpy(dst, src, len);
     dst[len] = '\0';
 }
 
@@ -80,7 +81,7 @@ static int parse_authority(const char *auth, size_t auth_len, struct url *out,
         set_err(err, errlen, "host is too long");
         return -1;
     }
-    memcpy(tmp, auth, auth_len);
+    dmfm_memcpy(tmp, auth, auth_len);
     tmp[auth_len] = '\0';
 
     /* Strip userinfo. */
@@ -161,7 +162,7 @@ int url_parse_absolute(const char *input, struct url *out, char *err, size_t err
     if (out == NULL) {
         return -1;
     }
-    memset(out, 0, sizeof(*out));
+    dmfm_memset(out, 0, sizeof(*out));
     if (input == NULL) {
         set_err(err, errlen, "empty URL");
         return -1;
@@ -282,7 +283,7 @@ int url_to_string(const struct url *u, char *out, size_t outlen)
             return -1;
         }
         out[used++] = '#';
-        memcpy(out + used, u->fragment, flen + 1);
+        dmfm_memcpy(out + used, u->fragment, flen + 1);
         used += flen;
     }
     return 0;
@@ -352,7 +353,7 @@ static void remove_dot_segments(const char *path, char *out, size_t cap)
         if (used > 0 && out[used - 1] != '/') {
             out[used++] = '/';
         }
-        memcpy(out + used, segments[i], slen);
+        dmfm_memcpy(out + used, segments[i], slen);
         used += slen;
     }
     if (used == 0 && absolute && cap > 1) {
@@ -360,7 +361,7 @@ static void remove_dot_segments(const char *path, char *out, size_t cap)
     }
     size_t qlen = strlen(query_buf);
     if (qlen > 0 && used + qlen < cap) {
-        memcpy(out + used, query_buf, qlen);
+        dmfm_memcpy(out + used, query_buf, qlen);
         used += qlen;
     }
     out[used] = '\0';
@@ -445,8 +446,8 @@ int url_resolve(const char *base, const char *ref, struct url *out, char *err, s
             set_err(err, errlen, "link path is too long");
             return -1;
         }
-        memcpy(path, b.path, plen);
-        memcpy(path + plen, ref, main_len);
+        dmfm_memcpy(path, b.path, plen);
+        dmfm_memcpy(path + plen, ref, main_len);
         path[plen + main_len] = '\0';
     } else if (ref[0] == '/') {
         if (main_len >= sizeof(path)) {
@@ -473,8 +474,8 @@ int url_resolve(const char *base, const char *ref, struct url *out, char *err, s
             return -1;
         }
         size_t blen = strlen(base_dir);
-        memcpy(path, base_dir, blen);
-        memcpy(path + blen, ref, main_len);
+        dmfm_memcpy(path, base_dir, blen);
+        dmfm_memcpy(path + blen, ref, main_len);
         path[blen + main_len] = '\0';
     }
 

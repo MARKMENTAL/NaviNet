@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "image/image.h"
 
 #include <limits.h>
@@ -96,7 +97,7 @@ int image_decode(struct image *img, const unsigned char *data, size_t len,
         return -1;
     }
     size_t count = (size_t)w * (size_t)h;
-    uint32_t *pixels = malloc(count * sizeof(uint32_t));
+    uint32_t *pixels = dmfm_malloc(count * sizeof(uint32_t));
     if (pixels == NULL) {
         stbi_image_free(rgba);
         set_err(err, errlen, "out of memory");
@@ -111,7 +112,7 @@ int image_decode(struct image *img, const unsigned char *data, size_t len,
         pixels[i] = (a << 24) | (r << 16) | (g << 8) | b;
     }
     stbi_image_free(rgba);
-    free(img->pixels);
+    DMFM_FREE(img->pixels);
     img->pixels = pixels;
     img->src_width = w;
     img->src_height = h;

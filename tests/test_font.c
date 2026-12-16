@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "canvas/canvas.h"
 #include "doc/document.h"
 #include "layout/layout.h"
@@ -11,7 +12,7 @@
 
 static int draw_and_count(const struct font *font, const char *text, int width, int height)
 {
-    uint32_t *pixels = calloc((size_t)width * (size_t)height, sizeof(uint32_t));
+    uint32_t *pixels = dmfm_calloc((size_t)width * (size_t)height, sizeof(uint32_t));
     assert(pixels != NULL);
     struct canvas c;
     canvas_init(&c, pixels, width, height);
@@ -22,7 +23,7 @@ static int draw_and_count(const struct font *font, const char *text, int width, 
             count++;
         }
     }
-    free(pixels);
+    DMFM_FREE(pixels);
     return count;
 }
 

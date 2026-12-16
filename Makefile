@@ -15,11 +15,15 @@ GUMBO_DIR     ?= $(ROOT)/third_party/gumbo
 STB_DIR       ?= $(ROOT)/third_party/stb
 
 MBEDTLS_USER_CONFIG := -DMBEDTLS_USER_CONFIG_FILE=\"net/mbedtls_navinet_config.h\"
+DMFM_DISABLED ?= 0
+ifeq ($(DMFM_DISABLED),1)
+DMFM_CFLAGS := -DDMFM_DISABLED
+endif
 COMMON_CFLAGS := -std=c11 -O2 -g -MMD -MP \
                  -Wall -Wextra -Wshadow -Wpointer-arith -Wstrict-prototypes \
                  -Wmissing-prototypes -Wno-unused-parameter \
                  -Isrc -I$(MBEDTLS_DIR)/include -I$(GUMBO_DIR)/src -I$(STB_DIR) -D_GNU_SOURCE \
-                 $(MBEDTLS_USER_CONFIG) -DNAVINET_VERSION=\"$(VERSION)\"
+                 $(DMFM_CFLAGS) $(MBEDTLS_USER_CONFIG) -DNAVINET_VERSION=\"$(VERSION)\"
 ARM_CFLAGS    := -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard
 HOST_CFLAGS   :=
 
@@ -91,7 +95,7 @@ HOST_TESTS   := build/host/test_text build/host/test_layout \
                 build/host/test_table build/host/test_form \
                 build/host/test_bookmarks build/host/test_render \
                 build/host/test_textsize build/host/test_theme \
-                build/host/test_font build/host/test_find
+                build/host/test_font build/host/test_find build/host/test_dmfm
 
 -include $(ARM_OBJ:.o=.d) $(HOST_OBJ:.o=.d) $(HOST_TESTS:=.d)
 

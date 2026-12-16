@@ -178,6 +178,17 @@ statically linked; only libc/libm/libpthread should be dynamic.
   `test_find` covers OSK typing/search/cycle/wrap/no-match/B-close/clear and
   `test_render` covers incremental damage equivalence through find editing,
   results, cycling and closing.
+- DMFI1 device test: checked DMFM is enabled in the shipped ARM package
+  (`app/navinet` ~3.95 MB stripped, ~12 KB larger than FI1). On device, normal
+  and `NAVINET_DMFM_GUARD=1` autoshots produced byte-identical PPMs for both the
+  start page and `https://example.com/`; timings were ~0.17 s vs ~0.19 s
+  (start) and ~0.73 s vs ~0.76 s (example.com), with live=0 blocks at exit.
+  Tracked peak was ~315 blocks / 1.30 MB on the start page and ~1.68 MB on
+  example.com; quarantine peaked at 32 blocks under the default 128 KB cap.
+  Host `test-host` passes all 19 suites, including guard-mode runs of browser/
+  render/find/table/form, and `test_dmfm` exercises fatal double/foreign/
+  interior free, overflow/underflow, UAF, canary corruption, quarantine
+  eviction/poisoning, arena reset/stats, and guard-page SIGSEGV/SIGABRT paths.
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
   mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,

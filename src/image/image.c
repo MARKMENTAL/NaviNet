@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "image/image.h"
 
 #include <stdlib.h>
@@ -5,7 +6,7 @@
 
 struct image *image_create(void)
 {
-    return calloc(1, sizeof(struct image));
+    return dmfm_calloc(1, sizeof(struct image));
 }
 
 void image_free(struct image *img)
@@ -13,11 +14,11 @@ void image_free(struct image *img)
     if (img == NULL) {
         return;
     }
-    free(img->url);
-    free(img->alt);
-    free(img->fallback);
-    free(img->pixels);
-    free(img);
+    DMFM_FREE(img->url);
+    DMFM_FREE(img->alt);
+    DMFM_FREE(img->fallback);
+    DMFM_FREE(img->pixels);
+    DMFM_FREE(img);
 }
 
 void image_set_url(struct image *img, const char *url)
@@ -25,8 +26,8 @@ void image_set_url(struct image *img, const char *url)
     if (img == NULL) {
         return;
     }
-    char *copy = url != NULL ? strdup(url) : NULL;
-    free(img->url);
+    char *copy = url != NULL ? dmfm_strdup(url) : NULL;
+    DMFM_FREE(img->url);
     img->url = copy;
 }
 
@@ -35,8 +36,8 @@ void image_set_alt(struct image *img, const char *alt)
     if (img == NULL) {
         return;
     }
-    char *copy = alt != NULL ? strdup(alt) : NULL;
-    free(img->alt);
+    char *copy = alt != NULL ? dmfm_strdup(alt) : NULL;
+    DMFM_FREE(img->alt);
     img->alt = copy;
 }
 
@@ -45,7 +46,7 @@ void image_set_fallback(struct image *img, const char *fallback)
     if (img == NULL) {
         return;
     }
-    char *copy = fallback != NULL ? strdup(fallback) : NULL;
-    free(img->fallback);
+    char *copy = fallback != NULL ? dmfm_strdup(fallback) : NULL;
+    DMFM_FREE(img->fallback);
     img->fallback = copy;
 }

@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "net/loader.h"
 
 #include "doc/document.h"
@@ -111,7 +112,7 @@ static void load_document_images(struct document *doc, struct net_ctx *net, bool
         attempts++;
 
         struct http_opts opts;
-        memset(&opts, 0, sizeof(opts));
+        dmfm_memset(&opts, 0, sizeof(opts));
         opts.timeout_ms = 15000;
         opts.max_body = IMAGE_MAX_DOWNLOAD;
         struct http_response resp;
@@ -233,7 +234,7 @@ struct document *load_url_document(struct net_ctx *net, const char *url,
         doc = NULL;
     }
 
-    free(utf8);
+    DMFM_FREE(utf8);
     http_response_free(&resp);
 
     if (doc == NULL) {

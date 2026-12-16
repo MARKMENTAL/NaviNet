@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "net/charset.h"
 
 #include <assert.h>
@@ -38,20 +39,20 @@ int main(void)
     assert(utf8 != NULL);
     assert(out_len == 5);
     assert(strcmp(utf8, "caf\xc3\xa9") == 0);
-    free(utf8);
+    DMFM_FREE(utf8);
 
     /* No hint and invalid UTF-8: fall back to Latin-1. */
     utf8 = charset_to_utf8(latin1, sizeof(latin1), NULL, &out_len);
     assert(utf8 != NULL);
     assert(strcmp(utf8, "caf\xc3\xa9") == 0);
-    free(utf8);
+    DMFM_FREE(utf8);
 
     /* Valid UTF-8 passes through even without a hint. */
     utf8 = charset_to_utf8(good_utf8, sizeof(good_utf8), "", &out_len);
     assert(utf8 != NULL);
     assert(out_len == sizeof(good_utf8));
     assert(memcmp(utf8, good_utf8, sizeof(good_utf8)) == 0);
-    free(utf8);
+    DMFM_FREE(utf8);
 
     /* CP1252 curly quotes. */
     const unsigned char cp1252[] = {0x93, 'x', 0x94};
@@ -59,13 +60,13 @@ int main(void)
     assert(utf8 != NULL);
     assert(out_len == 7);
     assert(memcmp(utf8, "\xe2\x80\x9cx\xe2\x80\x9d", 7) == 0);
-    free(utf8);
+    DMFM_FREE(utf8);
 
     /* Empty input still yields an empty NUL-terminated string. */
     utf8 = charset_to_utf8(NULL, 0, "utf-8", &out_len);
     assert(utf8 != NULL);
     assert(out_len == 0 && utf8[0] == '\0');
-    free(utf8);
+    DMFM_FREE(utf8);
 
     printf("test_charset: ok\n");
     return 0;

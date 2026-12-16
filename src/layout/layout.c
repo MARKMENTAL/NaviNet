@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "layout/layout.h"
 
 #include "form/form.h"
@@ -163,7 +164,7 @@ struct line_region {
 static int layout_grow(struct layout *out)
 {
     int new_capacity = out->capacity == 0 ? 256 : out->capacity * 2;
-    struct draw_op *ops = realloc(out->ops, (size_t)new_capacity * sizeof(*ops));
+    struct draw_op *ops = dmfm_realloc(out->ops, (size_t)new_capacity * sizeof(*ops));
     if (ops == NULL) {
         return -1;
     }
@@ -181,7 +182,7 @@ static struct draw_op *layout_op(struct layout *out)
         return NULL;
     }
     struct draw_op *op = &out->ops[out->nops++];
-    memset(op, 0, sizeof(*op));
+    dmfm_memset(op, 0, sizeof(*op));
     return op;
 }
 
@@ -313,7 +314,7 @@ static void line_add_text(struct line *ln, const struct font *font, const char *
         return;
     }
     struct line_seg *s = &ln->segs[ln->nsegs++];
-    memset(s, 0, sizeof(*s));
+    dmfm_memset(s, 0, sizeof(*s));
     s->text = text;
     s->len = len;
     s->font = font;
@@ -338,7 +339,7 @@ static void line_add_box(struct line *ln, const struct image *image,
         return;
     }
     struct line_seg *s = &ln->segs[ln->nsegs++];
-    memset(s, 0, sizeof(*s));
+    dmfm_memset(s, 0, sizeof(*s));
     s->image = image;
     s->control = control;
     s->href = href;
@@ -410,7 +411,7 @@ static void flush_line(struct layout *out, struct line *ln, const struct font *b
 static void block_style_for(enum block_kind kind, const struct layout_fonts *fonts,
                             const struct ui_theme *theme, struct block_style *bs)
 {
-    memset(bs, 0, sizeof(*bs));
+    dmfm_memset(bs, 0, sizeof(*bs));
     bs->fonts = fonts;
     bs->font = fonts->body;
     bs->color = theme->text;
@@ -821,7 +822,7 @@ static void layout_inline(struct layout_ctx *ctx, const struct block *block,
                           int *line_top)
 {
     struct inline_state st;
-    memset(&st, 0, sizeof(st));
+    dmfm_memset(&st, 0, sizeof(st));
     st.ctx = ctx;
     st.bs = bs;
     st.x = x;
@@ -1336,7 +1337,7 @@ static int measure_block_list_height(const struct layout_ctx *ctx,
 {
     /* Measure-only pass: out == NULL disables op emission and allocation. */
     struct layout_ctx mctx;
-    memset(&mctx, 0, sizeof(mctx));
+    dmfm_memset(&mctx, 0, sizeof(mctx));
     mctx.doc = ctx->doc;
     mctx.fonts = ctx->fonts;
     mctx.theme = ctx->theme;
@@ -1374,11 +1375,14 @@ static void layout_table(struct layout_ctx *ctx, const struct table *table, int 
         pad = 64;
     }
 
-    struct table_ref **row_refs = calloc((size_t)nrows, sizeof(*row_refs));
-    unsigned char *occ = calloc((size_t)nrows * MAX_TABLE_COLS, 1);
+    struct dmfm_arena scratch;
+    dmfm_arena_init(&scratch);
+    struct table_ref **row_refs =
+        dmfm_arena_calloc(&scratch, (size_t)nrows, sizeof(*row_refs));
+    unsigned char *occ =
+        dmfm_arena_calloc(&scratch, (size_t)nrows * MAX_TABLE_COLS, 1);
     if (row_refs == NULL || occ == NULL) {
-        free(row_refs);
-        free(occ);
+        dmfm_arena_free(&scratch);
         ctx->table_depth = depth;
         return;
     }
@@ -1387,7 +1391,8 @@ static void layout_table(struct layout_ctx *ctx, const struct table *table, int 
         if (row->ncells <= 0) {
             continue;
         }
-        row_refs[r] = calloc((size_t)row->ncells, sizeof(struct table_ref));
+        row_refs[r] =
+            dmfm_arena_calloc(&scratch, (size_t)row->ncells, sizeof(struct table_ref));
         if (row_refs[r] == NULL) {
             continue;
         }
@@ -1428,34 +1433,20 @@ static void layout_table(struct layout_ctx *ctx, const struct table *table, int 
         }
     }
     if (ncols <= 0) {
-        for (int r = 0; r < nrows; r++) {
-            free(row_refs[r]);
-        }
-        free(row_refs);
-        free(occ);
+        dmfm_arena_free(&scratch);
         ctx->table_depth = depth;
         return;
     }
 
-    int *col_min = calloc((size_t)ncols, sizeof(int));
-    int *col_max = calloc((size_t)ncols, sizeof(int));
-    int *col_w = calloc((size_t)ncols, sizeof(int));
-    int *col_x = calloc((size_t)ncols, sizeof(int));
-    int *row_h = calloc((size_t)nrows, sizeof(int));
-    int *row_y = calloc((size_t)nrows, sizeof(int));
+    int *col_min = dmfm_arena_calloc(&scratch, (size_t)ncols, sizeof(int));
+    int *col_max = dmfm_arena_calloc(&scratch, (size_t)ncols, sizeof(int));
+    int *col_w = dmfm_arena_calloc(&scratch, (size_t)ncols, sizeof(int));
+    int *col_x = dmfm_arena_calloc(&scratch, (size_t)ncols, sizeof(int));
+    int *row_h = dmfm_arena_calloc(&scratch, (size_t)nrows, sizeof(int));
+    int *row_y = dmfm_arena_calloc(&scratch, (size_t)nrows, sizeof(int));
     if (col_min == NULL || col_max == NULL || col_w == NULL || col_x == NULL ||
         row_h == NULL || row_y == NULL) {
-        free(col_min);
-        free(col_max);
-        free(col_w);
-        free(col_x);
-        free(row_h);
-        free(row_y);
-        for (int r = 0; r < nrows; r++) {
-            free(row_refs[r]);
-        }
-        free(row_refs);
-        free(occ);
+        dmfm_arena_free(&scratch);
         ctx->table_depth = depth;
         return;
     }
@@ -1568,7 +1559,7 @@ static void layout_table(struct layout_ctx *ctx, const struct table *table, int 
     int table_top = *line_top;
     if (table->caption.nblocks > 0) {
         struct layout_ctx cap_ctx = *ctx;
-        memset(cap_ctx.floats, 0, sizeof(cap_ctx.floats));
+        dmfm_memset(cap_ctx.floats, 0, sizeof(cap_ctx.floats));
         int after = layout_block_list(&cap_ctx, &table->caption, table_x, table_top,
                                       table_total_w);
         table_top = after + 4;
@@ -1711,7 +1702,7 @@ static void layout_table(struct layout_ctx *ctx, const struct table *table, int 
                     voff = extra;
                 }
                 struct layout_ctx cell_ctx = *ctx;
-                memset(cell_ctx.floats, 0, sizeof(cell_ctx.floats));
+                dmfm_memset(cell_ctx.floats, 0, sizeof(cell_ctx.floats));
                 if (ref->cell->align == HALIGN_CENTER) {
                     cell_ctx.align_override = HALIGN_CENTER;
                 } else if (ref->cell->align == HALIGN_RIGHT) {
@@ -1727,17 +1718,7 @@ static void layout_table(struct layout_ctx *ctx, const struct table *table, int 
 
     *line_top = table_top + table_total_h;
 
-    free(col_min);
-    free(col_max);
-    free(col_w);
-    free(col_x);
-    free(row_h);
-    free(row_y);
-    for (int r = 0; r < nrows; r++) {
-        free(row_refs[r]);
-    }
-    free(row_refs);
-    free(occ);
+    dmfm_arena_free(&scratch);
     ctx->table_depth = depth;
 }
 
@@ -1818,7 +1799,7 @@ int layout_document_opts(const struct document *doc, int x, int y, int width,
     const struct ui_theme *theme = opts->theme != NULL ? opts->theme : ui_theme_default();
 
     struct layout_ctx ctx;
-    memset(&ctx, 0, sizeof(ctx));
+    dmfm_memset(&ctx, 0, sizeof(ctx));
     ctx.doc = doc;
     ctx.fonts = layout_fonts_for_family(opts->text_size, opts->font_family);
     ctx.theme = theme;
@@ -1852,7 +1833,7 @@ int layout_document(const struct document *doc, int x, int y, int width,
 
 void layout_init(struct layout *layout)
 {
-    memset(layout, 0, sizeof(*layout));
+    dmfm_memset(layout, 0, sizeof(*layout));
 }
 
 void layout_free(struct layout *layout)
@@ -1860,6 +1841,6 @@ void layout_free(struct layout *layout)
     if (layout == NULL) {
         return;
     }
-    free(layout->ops);
-    memset(layout, 0, sizeof(*layout));
+    DMFM_FREE(layout->ops);
+    dmfm_memset(layout, 0, sizeof(*layout));
 }

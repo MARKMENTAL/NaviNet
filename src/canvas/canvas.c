@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "canvas/canvas.h"
 
 #include "font8x16.h"
@@ -6,7 +7,7 @@
 
 void canvas_init(struct canvas *c, uint32_t *pixels, int width, int height)
 {
-    memset(c, 0, sizeof(*c));
+    dmfm_memset(c, 0, sizeof(*c));
     c->pixels = pixels;
     c->width = width;
     c->height = height;

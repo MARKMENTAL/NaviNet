@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "net/url.h"
 
 #include <assert.h>
@@ -79,7 +80,7 @@ int main(void)
     assert(url_parse_absolute("http://example.com:99999/", &u, err, sizeof(err)) != 0);
 
     char huge[3000];
-    memset(huge, 'a', sizeof(huge) - 1);
+    dmfm_memset(huge, 'a', sizeof(huge) - 1);
     huge[sizeof(huge) - 1] = '\0';
     assert(url_normalize_input(huge, &u, err, sizeof(err)) != 0);
 

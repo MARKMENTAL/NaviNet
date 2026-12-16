@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "html/html_parse.h"
 
 #include "gumbo.h"
@@ -76,7 +77,7 @@ static void add_text(struct builder *b, const char *text, size_t len,
         return;
     }
     size_t cap = b->in_pre ? len * 4 + 1 : len + 1;
-    char *buf = malloc(cap);
+    char *buf = dmfm_malloc(cap);
     if (buf == NULL) {
         return;
     }
@@ -107,7 +108,7 @@ static void add_text(struct builder *b, const char *text, size_t len,
     }
     buf[n] = '\0';
     if (n == 0 || (!b->in_pre && only_space && b->cur == NULL)) {
-        free(buf);
+        DMFM_FREE(buf);
         return;
     }
 
@@ -119,7 +120,7 @@ static void add_text(struct builder *b, const char *text, size_t len,
             block_add_styled_run(block, copy, style, st->color, st->underline, st->href);
         }
     }
-    free(buf);
+    DMFM_FREE(buf);
 }
 
 static void add_newline(struct builder *b)
@@ -136,18 +137,18 @@ static void add_placeholder(struct builder *b, const char *prefix, const char *v
     size_t plen = strlen(prefix);
     size_t vlen = value != NULL ? strlen(value) : 0;
     size_t slen = strlen(suffix);
-    char *buf = malloc(plen + vlen + slen + 1);
+    char *buf = dmfm_malloc(plen + vlen + slen + 1);
     if (buf == NULL) {
         return;
     }
-    memcpy(buf, prefix, plen);
+    dmfm_memcpy(buf, prefix, plen);
     if (vlen > 0) {
-        memcpy(buf + plen, value, vlen);
+        dmfm_memcpy(buf + plen, value, vlen);
     }
-    memcpy(buf + plen + vlen, suffix, slen);
+    dmfm_memcpy(buf + plen + vlen, suffix, slen);
     buf[plen + vlen + slen] = '\0';
     add_text(b, buf, plen + vlen + slen, st);
-    free(buf);
+    DMFM_FREE(buf);
 }
 
 static bool is_block_tag(GumboTag tag)
@@ -369,7 +370,7 @@ static struct image *find_or_create_image(struct document *doc, const char *url,
     image_set_url(img, url);
     image_set_alt(img, alt);
     size_t alen = alt != NULL ? strlen(alt) : 0;
-    char *fb = malloc(alen + 8);
+    char *fb = dmfm_malloc(alen + 8);
     if (fb != NULL) {
         if (alen > 0) {
             snprintf(fb, alen + 8, "[%s]", alt);
@@ -377,7 +378,7 @@ static struct image *find_or_create_image(struct document *doc, const char *url,
             snprintf(fb, alen + 8, "[image]");
         }
         image_set_fallback(img, fb);
-        free(fb);
+        DMFM_FREE(fb);
     }
     img->attr_width = aw;
     img->attr_height = ah;
@@ -1430,14 +1431,14 @@ struct document *html_parse_document(const char *html, size_t len, const char *u
     }
 
     struct builder builder;
-    memset(&builder, 0, sizeof(builder));
+    dmfm_memset(&builder, 0, sizeof(builder));
     builder.doc = doc;
     builder.base_url = base_buf;
     builder.pending_kind = BLOCK_P;
     builder.target = &doc->body;
 
     struct style_state initial;
-    memset(&initial, 0, sizeof(initial));
+    dmfm_memset(&initial, 0, sizeof(initial));
     walk_node(&builder, output->root, &initial, 0);
     finish_block(&builder);
 

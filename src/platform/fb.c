@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "platform/fb.h"
 
 #include "platform/log.h"
@@ -29,7 +30,7 @@ static int fb_check_format(const struct fb *fb, const struct fb_var_screeninfo *
 
 int fb_open(struct fb *fb, const char *path, bool rotate)
 {
-    memset(fb, 0, sizeof(*fb));
+    dmfm_memset(fb, 0, sizeof(*fb));
     fb->fd = -1;
     fb->rotate = rotate;
 
@@ -42,10 +43,10 @@ int fb_open(struct fb *fb, const char *path, bool rotate)
     struct fb_var_screeninfo vi;
     struct fb_fix_screeninfo fi;
     struct stat st;
-    memset(&vi, 0, sizeof(vi));
-    memset(&fi, 0, sizeof(fi));
+    dmfm_memset(&vi, 0, sizeof(vi));
+    dmfm_memset(&fi, 0, sizeof(fi));
     if (fstat(fd, &st) != 0) {
-        memset(&st, 0, sizeof(st));
+        dmfm_memset(&st, 0, sizeof(st));
     }
 
     size_t map_size = 0;
@@ -106,7 +107,7 @@ int fb_open(struct fb *fb, const char *path, bool rotate)
         return -1;
     }
 
-    fb->back = calloc((size_t)fb->width * (size_t)fb->height, sizeof(uint32_t));
+    fb->back = dmfm_calloc((size_t)fb->width * (size_t)fb->height, sizeof(uint32_t));
     if (fb->back == NULL) {
         log_error("cannot allocate %dx%d backbuffer", fb->width, fb->height);
         munmap(mem, map_size);
@@ -129,14 +130,14 @@ void fb_close(struct fb *fb)
     if (fb == NULL) {
         return;
     }
-    free(fb->back);
+    DMFM_FREE(fb->back);
     if (fb->mem != NULL && fb->map_size > 0) {
         munmap(fb->mem, fb->map_size);
     }
     if (fb->fd >= 0) {
         close(fb->fd);
     }
-    memset(fb, 0, sizeof(*fb));
+    dmfm_memset(fb, 0, sizeof(*fb));
     fb->fd = -1;
 }
 
@@ -173,7 +174,7 @@ void fb_present_rect(struct fb *fb, int x, int y, int w, int h)
                 *dst-- = src[i];
             }
         } else {
-            memcpy(row + fb->xoffset + x, src, (size_t)w * sizeof(uint32_t));
+            dmfm_memcpy(row + fb->xoffset + x, src, (size_t)w * sizeof(uint32_t));
         }
     }
 }

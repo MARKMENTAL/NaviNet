@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "doc/document.h"
 #include "form/form.h"
 #include "image/image.h"
@@ -154,7 +155,7 @@ static void test_fit_to_width(void)
 {
     struct document *doc = doc_create("Fit Test", "https://example.com/");
     struct image *img = doc_add_image(doc);
-    img->pixels = calloc(1, sizeof(uint32_t));
+    img->pixels = dmfm_calloc(1, sizeof(uint32_t));
     assert(img->pixels != NULL);
     img->src_width = 800;
     img->src_height = 400;

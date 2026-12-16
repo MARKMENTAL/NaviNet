@@ -39,7 +39,7 @@ Terminus/Nerd font families and broader BMP UTF-8/Nerd glyph support. See
 
 ```
 src/main.c             app modes, navigation glue, loading/error flow
-src/platform/          fbdev, evdev, logging
+src/platform/          fbdev, evdev, logging, DMFM checked memory runtime
 src/canvas/            clipping canvas, PPM screenshots, VGA canvas_text helper
 src/text/              UTF-8, font metrics/draw, Terminus/Nerd generated data, font-family/text-size enums
 src/doc/               recursive block_list document tree; owns text/urls/images/forms
@@ -64,7 +64,7 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 18 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, textsize, theme, font, find, input, 180° blit)
+make test-host         # native tests: 19 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, textsize, theme, font, find, dmfm, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1 (all BMP glyphs)
 make nerd-fonts        # regenerate src/text/nerd_fonts_data.c from nerd-fonts/ (Pillow)
@@ -84,7 +84,10 @@ Useful runtime flags/env: `--url URL` (`NAVINET_URL`), `--test-pattern`
 (`NAVINET_TEST_PATTERN=1`) for the M0 diagnostic screen, `--scroll N`
 (`NAVINET_SCROLL=N`), `--insecure` (`NAVINET_INSECURE=1`, debug only),
 `NAVINET_SHOT`, `NAVINET_AUTOSHOT=1`, `NAVINET_CA_BUNDLE`,
-`NAVINET_TIMEOUT_MS`, `NAVINET_SHOW_OSK`, `NAVINET_FB`, `NAVINET_INPUT`.
+`NAVINET_TIMEOUT_MS`, `NAVINET_SHOW_OSK`, `NAVINET_FB`, `NAVINET_INPUT`,
+`NAVINET_DMFM_GUARD=1` (guarded mmap/quarantine mode), `NAVINET_DMFM_STATS=1`
+(log DMFM stats at exit), `NAVINET_DMFM_QBLOCKS`/`NAVINET_DMFM_QBYTES`
+(quarantine limits); build with `DMFM_DISABLED=1` for raw-libc benchmarking.
 
 The binary must stay compatible with glibc 2.28. Only libc/libm may be linked
 dynamically; vendor everything else statically.
@@ -317,6 +320,26 @@ dynamically; vendor everything else statically.
   disabled); damage tracks box/OSK/status/highlight rects/viewport. Tests:
   `tests/test_find.c` (18th suite) and find incremental-equivalence coverage in
   `tests/test_render.c`.
+- DMFI1 memory layer: `src/platform/dmfm.{c,h}` mediates all first-party
+  allocations (`dmfm_malloc/calloc/realloc/free/strdup`), bulk `memcpy`/
+  `memmove`/`memset`, and `DMFM_FREE` nulling; vendored libraries and the
+  framebuffer `mmap` remain raw. Each block has an in-band header (`magic`,
+  size, state, provenance) + leading/trailing canaries (`0xC5`), plus a sorted
+  interval registry supporting exact and interior pointer checks. Bulk ops
+  strictly validate managed blocks (bounds/state/overlap) while unmanaged
+  stack/static/mmap pointers pass through; foreign/interior/double free,
+  UAF, canary damage, overflow and memcpy overlap abort with provenance.
+  Freed payloads are poisoned (`0xDD`) and held in a bounded FIFO quarantine
+  (default 32 blocks / 128 KB; oversized blocks bypass), then evicted. Guard
+  mode (`NAVINET_DMFM_GUARD=1` or `dmfm_set_guard_mode(true)`) uses mmap with
+  a trailing `PROT_NONE` page and mprotects quarantined payloads for immediate
+  SIGSEGV on stale accesses. `struct dmfm_arena` is a tracked scope arena
+  whose items are normal checked blocks (stats + reset/free); `layout_table()`
+  scratch arrays use it. `dmfm_get_stats()` and `NAVINET_DMFM_STATS=1` expose
+  live/peak/quarantine/guard counters. Tests: `tests/test_dmfm.c` (19th suite)
+  plus existing suite coverage under wrappers; `make DMFM_DISABLED=1 host` is
+  the raw-libc fallback. Device checked and guard builds render byte-identical
+  autoshots with negligible timing difference.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body

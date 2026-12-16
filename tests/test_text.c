@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "canvas/canvas.h"
 #include "text/font.h"
 #include "text/utf8.h"
@@ -33,7 +34,7 @@ int main(void)
     assert(font_text_width(&font_body, "abc", 2) == 2 * font_body.cell_width);
 
     /* Drawing a glyph must light some pixels, and clipping must suppress them. */
-    uint32_t *pixels = calloc(640 * 480, sizeof(uint32_t));
+    uint32_t *pixels = dmfm_calloc(640 * 480, sizeof(uint32_t));
     assert(pixels != NULL);
     struct canvas c;
     canvas_init(&c, pixels, 640, 480);
@@ -55,7 +56,7 @@ int main(void)
         assert(pixels[i] == 0);
     }
     canvas_reset_clip(&c);
-    free(pixels);
+    DMFM_FREE(pixels);
 
     /* All six faces must have valid metrics. */
     const struct font *fonts[] = {

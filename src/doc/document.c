@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "doc/document.h"
 
 #include "form/form.h"
@@ -12,7 +13,7 @@ static int grow(void **items, int *capacity, int count, size_t item_size)
         return 0;
     }
     int new_capacity = *capacity == 0 ? 8 : *capacity * 2;
-    void *p = realloc(*items, (size_t)new_capacity * item_size);
+    void *p = dmfm_realloc(*items, (size_t)new_capacity * item_size);
     if (p == NULL) {
         return -1;
     }
@@ -23,7 +24,7 @@ static int grow(void **items, int *capacity, int count, size_t item_size)
 
 struct document *doc_create(const char *title, const char *url)
 {
-    struct document *doc = calloc(1, sizeof(*doc));
+    struct document *doc = dmfm_calloc(1, sizeof(*doc));
     if (doc == NULL) {
         return NULL;
     }
@@ -41,11 +42,11 @@ static void block_list_free(struct block_list *list)
         return;
     }
     for (int i = 0; i < list->nblocks; i++) {
-        free(list->blocks[i].runs);
+        DMFM_FREE(list->blocks[i].runs);
         block_list_free(&list->blocks[i].children);
         table_free(list->blocks[i].table);
     }
-    free(list->blocks);
+    DMFM_FREE(list->blocks);
     list->blocks = NULL;
     list->nblocks = 0;
     list->capacity = 0;
@@ -61,16 +62,16 @@ static void table_free(struct table *table)
         for (int c = 0; c < row->ncells; c++) {
             block_list_free(&row->cells[c].blocks);
         }
-        free(row->cells);
+        DMFM_FREE(row->cells);
     }
-    free(table->rows);
+    DMFM_FREE(table->rows);
     block_list_free(&table->caption);
-    free(table);
+    DMFM_FREE(table);
 }
 
 struct table *table_create(void)
 {
-    struct table *table = calloc(1, sizeof(*table));
+    struct table *table = dmfm_calloc(1, sizeof(*table));
     if (table == NULL) {
         return NULL;
     }
@@ -87,7 +88,7 @@ struct table_row *table_add_row(struct table *table)
     }
     if (table->nrows >= table->capacity) {
         int cap = table->capacity == 0 ? 4 : table->capacity * 2;
-        struct table_row *p = realloc(table->rows, (size_t)cap * sizeof(*p));
+        struct table_row *p = dmfm_realloc(table->rows, (size_t)cap * sizeof(*p));
         if (p == NULL) {
             return NULL;
         }
@@ -95,7 +96,7 @@ struct table_row *table_add_row(struct table *table)
         table->capacity = cap;
     }
     struct table_row *row = &table->rows[table->nrows++];
-    memset(row, 0, sizeof(*row));
+    dmfm_memset(row, 0, sizeof(*row));
     return row;
 }
 
@@ -106,7 +107,7 @@ struct table_cell *table_row_add_cell(struct table_row *row)
     }
     if (row->ncells >= row->capacity) {
         int cap = row->capacity == 0 ? 4 : row->capacity * 2;
-        struct table_cell *p = realloc(row->cells, (size_t)cap * sizeof(*p));
+        struct table_cell *p = dmfm_realloc(row->cells, (size_t)cap * sizeof(*p));
         if (p == NULL) {
             return NULL;
         }
@@ -114,7 +115,7 @@ struct table_cell *table_row_add_cell(struct table_row *row)
         row->capacity = cap;
     }
     struct table_cell *cell = &row->cells[row->ncells++];
-    memset(cell, 0, sizeof(*cell));
+    dmfm_memset(cell, 0, sizeof(*cell));
     cell->colspan = 1;
     cell->rowspan = 1;
     cell->align = HALIGN_LEFT;
@@ -129,18 +130,18 @@ void doc_free(struct document *doc)
     }
     block_list_free(&doc->body);
     for (int i = 0; i < doc->nowned; i++) {
-        free(doc->owned[i]);
+        DMFM_FREE(doc->owned[i]);
     }
-    free(doc->owned);
+    DMFM_FREE(doc->owned);
     for (int i = 0; i < doc->nimages; i++) {
         image_free(doc->images[i]);
     }
-    free(doc->images);
+    DMFM_FREE(doc->images);
     for (int i = 0; i < doc->nforms; i++) {
         form_free(doc->forms[i]);
     }
-    free(doc->forms);
-    free(doc);
+    DMFM_FREE(doc->forms);
+    DMFM_FREE(doc);
 }
 
 const char *doc_strdup_len(struct document *doc, const char *text, size_t len)
@@ -152,11 +153,11 @@ const char *doc_strdup_len(struct document *doc, const char *text, size_t len)
              sizeof(char *)) != 0) {
         return NULL;
     }
-    char *copy = malloc(len + 1);
+    char *copy = dmfm_malloc(len + 1);
     if (copy == NULL) {
         return NULL;
     }
-    memcpy(copy, text, len);
+    dmfm_memcpy(copy, text, len);
     copy[len] = '\0';
     doc->owned[doc->nowned++] = copy;
     return copy;
@@ -172,7 +173,7 @@ struct block *block_list_add(struct block_list *list, enum block_kind kind)
         return NULL;
     }
     struct block *b = &list->blocks[list->nblocks++];
-    memset(b, 0, sizeof(*b));
+    dmfm_memset(b, 0, sizeof(*b));
     b->kind = kind;
     return b;
 }
@@ -195,7 +196,7 @@ static struct text_run *add_run_slot(struct block *block)
         return NULL;
     }
     struct text_run *run = &block->runs[block->nruns++];
-    memset(run, 0, sizeof(*run));
+    dmfm_memset(run, 0, sizeof(*run));
     return run;
 }
 

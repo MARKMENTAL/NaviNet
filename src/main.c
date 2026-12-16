@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "canvas/canvas.h"
 #include "canvas/ppm.h"
 #include "net/http.h"
@@ -329,7 +330,7 @@ static void run_browser(struct app *app)
 int main(int argc, char **argv)
 {
     struct app app;
-    memset(&app, 0, sizeof(app));
+    dmfm_memset(&app, 0, sizeof(app));
     app.running = true;
     app.shot_path = "data/shot.ppm";
     app.timeout_ms = 30000;
@@ -436,6 +437,19 @@ int main(int argc, char **argv)
     net_free(app.net);
     input_close(&app.input);
     fb_close(&app.fb);
+    const char *dmfm_stats_env = getenv("NAVINET_DMFM_STATS");
+    if (dmfm_stats_env != NULL && dmfm_stats_env[0] != '\0' &&
+        strcmp(dmfm_stats_env, "0") != 0) {
+        struct dmfm_stats stats;
+        dmfm_get_stats(&stats);
+        log_info("dmfm: live=%zu block/%zu bytes, peak=%zu/%zu, allocs=%zu frees=%zu, "
+                 "quarantine=%zu/%zu, guarded=%zu/%zu",
+                 stats.live_blocks, stats.live_bytes, stats.peak_blocks,
+                 stats.peak_bytes, stats.total_allocations, stats.total_frees,
+                 stats.quarantined_blocks, stats.quarantined_bytes,
+                 stats.guarded_blocks, stats.guarded_bytes);
+    }
+    dmfm_shutdown();
     log_info("NaviNet stopped");
     return 0;
 }

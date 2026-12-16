@@ -50,6 +50,7 @@ NaviNet writes its settings, bookmarks, screenshots and logs under `NaviNet/data
 - **Direct networking** — HTTP/1.1 with redirects and chunked bodies, TLS 1.2/1.3 via trimmed mbedTLS, bundled Mozilla CA roots and hostname verification.
 - **Handheld UI** — gamepad pointer, US-style QWERTY on-screen keyboard (number row on top, shifted US symbols, symbols layer for extras), smooth scrolling with double-tap L1/R1 jump-to-top/bottom quick-scroll, dirty-rect redraws, low idle CPU and a single stripped ARM binary.
 - **Find on page** — X opens a bottom-right find box; START runs the search and cycles matches, B closes find. Matches are highlighted in high-contrast amber/orange with black text and the current match scrolls into view.
+- **Lightweight memory hardening** — checked allocations, canaries, pointer bounds and quarantined frees (DMFM) are enabled in the shipped ARM build with negligible overhead; an optional guard-page mode (`NAVINET_DMFM_GUARD=1`) tightens use-after-free/overflow detection for debugging.
 
 ## Controls
 
@@ -128,7 +129,7 @@ theme=Default
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross-compile build/arm/navinet
-make test-host         # 18 native test suites + 180-degree blit check
+make test-host         # 19 native test suites + 180-degree blit check
 make package           # copy stripped ARM binary into app/
 make dist              # build dist/NaviNet.zip
 ```
@@ -146,6 +147,11 @@ Optional generated data targets: `make fonts` (Terminus), `make nerd-fonts`
 (Pillow/FreeType rasterization from `nerd-fonts/`) and `make themes`
 (`themes.toml` → `src/ui/themes_data.c`).
 
+For memory-hardening diagnostics, set `NAVINET_DMFM_GUARD=1` to use guarded
+mmap allocations/quarantine and `NAVINET_DMFM_STATS=1` to log allocation
+statistics at exit. `make DMFM_DISABLED=1 host` builds a raw-libc benchmark
+binary; the normal build keeps checked memory management enabled.
+
 Device helpers (`make deploy`, `make run`, `make shot`) and SSH details are in
 [`AGENTS.md`](AGENTS.md); architecture/roadmap in [`docs/PLAN.md`](docs/PLAN.md);
 device notes and soak results in [`docs/DEVICE.md`](docs/DEVICE.md).
@@ -156,6 +162,7 @@ device notes and soak results in [`docs/DEVICE.md`](docs/DEVICE.md).
 - Vendored C dependencies statically linked: **Gumbo 0.10.1** (HTML5-tolerant parser), **mbedTLS 3.6.2** (client-only TLS 1.2/1.3 config), **stb_image v2.34** (image decoding).
 - Single stripped ARM binary, ~3.9 MB; release zip ~1.6 MB; only libc/libm linked dynamically.
 - 640×480 32bpp framebuffer with 180° panel rotation, dirty-rect partial redraws, scroll-shifting backbuffer updates, raw evdev input without grabbing input.
+- First-party code uses the DMFM checked memory layer (headers/canaries, interval registry, bounded quarantined frees, tracked scope arenas); vendored libraries and the framebuffer mmap stay on raw libc.
 - Fonts and themes are generated into C data at build/dev time; runtime uses no external font parser or TOML parser.
 
 ## Credits & license

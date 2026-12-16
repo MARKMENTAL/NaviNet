@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "canvas/canvas.h"
 #include "doc/document.h"
 #include "form/form.h"
@@ -455,7 +456,7 @@ static void test_browser_theme_colors(void)
     doc_add_text(doc, BLOCK_P, STYLE_BODY, "Hello");
     struct browser b;
     browser_init(&b, doc, 640, 480);
-    uint32_t *pixels = calloc(640 * 480, sizeof(uint32_t));
+    uint32_t *pixels = dmfm_calloc(640 * 480, sizeof(uint32_t));
     assert(pixels != NULL);
     struct canvas canvas;
     canvas_init(&canvas, pixels, 640, 480);
@@ -464,7 +465,7 @@ static void test_browser_theme_colors(void)
     assert(pixels[empty_y * 640 + 300] == nord->page_bg);
     assert(pixels[0 * 640 + 0] == nord->chrome_bg);
     assert(pixels[(480 - 20 + 3) * 640 + 1] == nord->chrome_bg);
-    free(pixels);
+    DMFM_FREE(pixels);
     browser_free(&b);
 
     /* Default theme keeps site body background and default chrome. */
@@ -473,13 +474,13 @@ static void test_browser_theme_colors(void)
     doc->bg_color = DOC_COLOR_SET | 0xff0000u;
     doc_add_text(doc, BLOCK_P, STYLE_BODY, "Hello");
     browser_init(&b, doc, 640, 480);
-    pixels = calloc(640 * 480, sizeof(uint32_t));
+    pixels = dmfm_calloc(640 * 480, sizeof(uint32_t));
     assert(pixels != NULL);
     canvas_init(&canvas, pixels, 640, 480);
     browser_render(&b, &canvas);
     assert(pixels[empty_y * 640 + 300] == 0x00ff0000u);
     assert(pixels[0 * 640 + 0] == def->chrome_bg);
-    free(pixels);
+    DMFM_FREE(pixels);
     browser_free(&b);
     remove(DATA_DIR "/settings.txt");
 }

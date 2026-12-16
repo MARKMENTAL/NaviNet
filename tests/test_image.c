@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "doc/document.h"
 #include "html/html_parse.h"
 #include "image/image.h"
@@ -17,7 +18,7 @@ static unsigned char *read_file(const char *path, size_t *len)
     long n = ftell(f);
     assert(n > 0);
     rewind(f);
-    unsigned char *buf = malloc((size_t)n);
+    unsigned char *buf = dmfm_malloc((size_t)n);
     assert(buf != NULL);
     assert(fread(buf, 1, (size_t)n, f) == (size_t)n);
     fclose(f);
@@ -53,7 +54,7 @@ static void test_decode_file(const char *path, int exact_red)
         assert((img->pixels[0] & 0x00FFFFFFu) == 0x00FF0000u);
     }
     image_free(img);
-    free(data);
+    DMFM_FREE(data);
 }
 
 static void test_decode_errors(void)
@@ -144,7 +145,7 @@ static void test_parser_images(void)
     char err[128];
     assert(image_decode(img, png, png_len, err, sizeof(err)) == 0);
     assert(img->loaded && img->pixels != NULL && img->src_width == 2);
-    free(png);
+    DMFM_FREE(png);
 
     layout_init(&l);
     layout_document(doc, 0, 0, 300, &l);

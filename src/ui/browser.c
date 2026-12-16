@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "ui/browser.h"
 
 #include "form/form.h"
@@ -353,7 +354,7 @@ static bool query_value(const char *query, const char *key, char *out, size_t ou
             if (vlen >= outlen) {
                 vlen = outlen - 1;
             }
-            memcpy(out, p + klen + 1, vlen);
+            dmfm_memcpy(out, p + klen + 1, vlen);
             out[vlen] = '\0';
             return true;
         }
@@ -481,7 +482,7 @@ static void submit_form(struct browser *b, struct form *form,
             return;
         }
         u.path[plen] = '?';
-        memcpy(u.path + plen + 1, query, qlen + 1);
+        dmfm_memcpy(u.path + plen + 1, query, qlen + 1);
     }
     char target[BROWSER_URL_MAX];
     if (url_to_string(&u, target, sizeof(target)) != 0) {
@@ -498,11 +499,11 @@ static void history_replace(struct browser *b, int index, const char *url)
     if (index < 0 || index >= b->history_count || url == NULL) {
         return;
     }
-    char *copy = strdup(url);
+    char *copy = dmfm_strdup(url);
     if (copy == NULL) {
         return;
     }
-    free(b->history[index]);
+    DMFM_FREE(b->history[index]);
     b->history[index] = copy;
 }
 
@@ -512,15 +513,15 @@ static void history_push(struct browser *b, const char *url)
         return;
     }
     if (b->history_count >= BROWSER_HISTORY_MAX) {
-        free(b->history[0]);
-        memmove(&b->history[0], &b->history[1],
+        DMFM_FREE(b->history[0]);
+        dmfm_memmove(&b->history[0], &b->history[1],
                 sizeof(b->history[0]) * (BROWSER_HISTORY_MAX - 1));
         b->history_count--;
         if (b->history_index > 0) {
             b->history_index--;
         }
     }
-    char *copy = strdup(url);
+    char *copy = dmfm_strdup(url);
     if (copy == NULL) {
         return;
     }
@@ -531,7 +532,7 @@ static void history_push(struct browser *b, const char *url)
 static void history_truncate_after(struct browser *b, int index)
 {
     for (int i = index + 1; i < b->history_count; i++) {
-        free(b->history[i]);
+        DMFM_FREE(b->history[i]);
         b->history[i] = NULL;
     }
     if (b->history_count > index + 1) {
@@ -542,7 +543,7 @@ static void history_truncate_after(struct browser *b, int index)
 static void history_clear(struct browser *b)
 {
     for (int i = 0; i < b->history_count; i++) {
-        free(b->history[i]);
+        DMFM_FREE(b->history[i]);
         b->history[i] = NULL;
     }
     b->history_count = 0;
@@ -661,9 +662,9 @@ static void find_clear_results(struct browser *b)
     }
     if (b->find_matches != NULL) {
         for (int i = 0; i < b->nfind_matches; i++) {
-            free(b->find_matches[i].spans);
+            DMFM_FREE(b->find_matches[i].spans);
         }
-        free(b->find_matches);
+        DMFM_FREE(b->find_matches);
     }
     b->find_matches = NULL;
     b->nfind_matches = 0;
@@ -691,7 +692,7 @@ static struct find_match *find_new_match(struct browser *b)
             cap = BROWSER_FIND_LIMIT;
         }
         struct find_match *matches =
-            realloc(b->find_matches, (size_t)cap * sizeof(*matches));
+            dmfm_realloc(b->find_matches, (size_t)cap * sizeof(*matches));
         if (matches == NULL) {
             return NULL;
         }
@@ -699,7 +700,7 @@ static struct find_match *find_new_match(struct browser *b)
         b->find_capacity = cap;
     }
     struct find_match *m = &b->find_matches[b->nfind_matches++];
-    memset(m, 0, sizeof(*m));
+    dmfm_memset(m, 0, sizeof(*m));
     return m;
 }
 
@@ -708,7 +709,7 @@ static int find_add_span(struct find_match *m, const struct draw_op *op,
 {
     if (m->nspans >= m->capacity) {
         int cap = m->capacity == 0 ? 4 : m->capacity * 2;
-        struct find_span *spans = realloc(m->spans, (size_t)cap * sizeof(*spans));
+        struct find_span *spans = dmfm_realloc(m->spans, (size_t)cap * sizeof(*spans));
         if (spans == NULL) {
             return -1;
         }
@@ -716,7 +717,7 @@ static int find_add_span(struct find_match *m, const struct draw_op *op,
         m->capacity = cap;
     }
     struct find_span *sp = &m->spans[m->nspans++];
-    memset(sp, 0, sizeof(*sp));
+    dmfm_memset(sp, 0, sizeof(*sp));
     sp->op = op;
     sp->byte_start = byte_start;
     sp->byte_len = byte_len;
@@ -878,7 +879,7 @@ static int find_stream_reserve(struct find_stream *st, int add)
     while (cap < st->len + add + 1) {
         cap *= 2;
     }
-    char *text = realloc(st->text, (size_t)cap);
+    char *text = dmfm_realloc(st->text, (size_t)cap);
     if (text == NULL) {
         return -1;
     }
@@ -906,7 +907,7 @@ static int find_stream_append_op(struct find_stream *st, const struct draw_op *o
     if (st->nsegs >= st->seg_capacity) {
         int cap = st->seg_capacity == 0 ? 64 : st->seg_capacity * 2;
         struct find_segment *segs =
-            realloc(st->segs, (size_t)cap * sizeof(*segs));
+            dmfm_realloc(st->segs, (size_t)cap * sizeof(*segs));
         if (segs == NULL) {
             return -1;
         }
@@ -955,7 +956,7 @@ static void find_search(struct browser *b)
     int qlen = (int)qlen_size;
 
     struct find_stream st;
-    memset(&st, 0, sizeof(st));
+    dmfm_memset(&st, 0, sizeof(st));
     bool failed = false;
     bool have_prev = false;
     int prev_y = 0;
@@ -1042,8 +1043,8 @@ static void find_search(struct browser *b)
             pos = end;
         }
     }
-    free(st.text);
-    free(st.segs);
+    DMFM_FREE(st.text);
+    DMFM_FREE(st.segs);
     if (failed) {
         find_clear_results(b);
         return;
@@ -1129,7 +1130,7 @@ static void find_execute(struct browser *b, double now)
     if (qlen >= sizeof(b->find_query)) {
         qlen = sizeof(b->find_query) - 1;
     }
-    memcpy(b->find_query, b->edit_url, qlen);
+    dmfm_memcpy(b->find_query, b->edit_url, qlen);
     b->find_query[qlen] = '\0';
     b->find_editing = false;
     b->editing = false;
@@ -1256,7 +1257,7 @@ static void browser_relayout(struct browser *b)
 
 void browser_init(struct browser *b, struct document *doc, int screen_w, int screen_h)
 {
-    memset(b, 0, sizeof(*b));
+    dmfm_memset(b, 0, sizeof(*b));
     b->doc = doc;
     b->screen_w = screen_w;
     b->screen_h = screen_h;
@@ -1458,10 +1459,10 @@ static void edit_insert(struct browser *b, const char *text, size_t len)
     if ((size_t)b->edit_cursor + len >= cap) {
         return;
     }
-    memmove(b->edit_url + b->edit_cursor + (int)len,
+    dmfm_memmove(b->edit_url + b->edit_cursor + (int)len,
             b->edit_url + b->edit_cursor,
             cur_len - (size_t)b->edit_cursor + 1);
-    memcpy(b->edit_url + b->edit_cursor, text, len);
+    dmfm_memcpy(b->edit_url + b->edit_cursor, text, len);
     b->edit_cursor += (int)len;
 }
 
@@ -1479,7 +1480,7 @@ static void edit_backspace(struct browser *b)
         pos--;
     }
     int end = b->edit_cursor;
-    memmove(b->edit_url + pos, b->edit_url + end, (size_t)(len - end) + 1);
+    dmfm_memmove(b->edit_url + pos, b->edit_url + end, (size_t)(len - end) + 1);
     b->edit_cursor = pos;
 }
 
@@ -2190,7 +2191,7 @@ static void draw_top_bar(struct browser *b, struct canvas *c)
             if (shown_len >= (int)sizeof(masked)) {
                 shown_len = (int)sizeof(masked) - 1;
             }
-            memset(masked, '*', (size_t)shown_len);
+            dmfm_memset(masked, '*', (size_t)shown_len);
             masked[shown_len] = '\0';
             shown = masked;
         }
@@ -2339,7 +2340,7 @@ static void draw_form_control(struct browser *b, struct canvas *c,
             if (n >= sizeof(mask)) {
                 n = sizeof(mask) - 1;
             }
-            memset(mask, '*', n);
+            dmfm_memset(mask, '*', n);
             mask[n] = '\0';
             text = mask;
         }
@@ -2725,7 +2726,7 @@ static bool shift_viewport_pixels(struct browser *b, struct canvas *c, int delta
             uint32_t *dst = c->pixels + (size_t)(vy + i) * (size_t)c->width + (size_t)vx;
             const uint32_t *src =
                 c->pixels + (size_t)(vy + i + delta) * (size_t)c->width + (size_t)vx;
-            memmove(dst, src, (size_t)vw * sizeof(uint32_t));
+            dmfm_memmove(dst, src, (size_t)vw * sizeof(uint32_t));
         }
     } else if (delta < 0) {
         int d = -delta;
@@ -2737,7 +2738,7 @@ static bool shift_viewport_pixels(struct browser *b, struct canvas *c, int delta
             uint32_t *dst =
                 c->pixels + (size_t)(vy + d + i) * (size_t)c->width + (size_t)vx;
             const uint32_t *src = c->pixels + (size_t)(vy + i) * (size_t)c->width + (size_t)vx;
-            memmove(dst, src, (size_t)vw * sizeof(uint32_t));
+            dmfm_memmove(dst, src, (size_t)vw * sizeof(uint32_t));
         }
     } else {
         return false;

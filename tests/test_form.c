@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "canvas/canvas.h"
 #include "doc/document.h"
 #include "form/form.h"
@@ -288,7 +289,7 @@ static void test_form_interaction(void)
 
     struct browser b;
     browser_init(&b, doc, 640, 480);
-    uint32_t *pixels = calloc(640 * 480, sizeof(uint32_t));
+    uint32_t *pixels = dmfm_calloc(640 * 480, sizeof(uint32_t));
     assert(pixels != NULL);
     struct canvas canvas;
     canvas_init(&canvas, pixels, 640, 480);
@@ -368,7 +369,7 @@ static void test_form_interaction(void)
                   "?q=hello+world&pw=old&cb=yes&r=a&s=1&t=line&go=Go") == 0);
 
     browser_render(&b, &canvas);
-    free(pixels);
+    DMFM_FREE(pixels);
     browser_free(&b);
 
     /* Empty action submits to the current page URL. */

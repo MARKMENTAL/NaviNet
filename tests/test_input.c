@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "platform/input.h"
 
 #include <assert.h>
@@ -38,7 +39,7 @@ int main(void)
     const size_t n = sizeof(mappings) / sizeof(mappings[0]);
 
     struct input_event events[32];
-    memset(events, 0, sizeof(events));
+    dmfm_memset(events, 0, sizeof(events));
     for (size_t i = 0; i < n; i++) {
         events[i].type = EV_KEY;
         events[i].code = (uint16_t)mappings[i].code;

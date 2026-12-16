@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "net/charset.h"
 
 #include <ctype.h>
@@ -228,14 +229,14 @@ char *charset_to_utf8(const unsigned char *data, size_t len, const char *charset
         }
     }
 
-    unsigned char *out = malloc(len * 3 + 1);
+    unsigned char *out = dmfm_malloc(len * 3 + 1);
     if (out == NULL) {
         return NULL;
     }
     size_t used = 0;
 
     if (as_utf8 && utf8_valid(data, len)) {
-        memcpy(out, data, len);
+        dmfm_memcpy(out, data, len);
         used = len;
     } else {
         for (size_t i = 0; i < len; i++) {

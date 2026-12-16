@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "doc/document.h"
 #include "html/html_parse.h"
 #include "layout/layout.h"
@@ -205,7 +206,7 @@ static void append_html(char *buf, size_t cap, size_t *used, const char *fmt, ..
 static void test_large_nested_table(void)
 {
     size_t cap = 256 * 1024;
-    char *html = malloc(cap);
+    char *html = dmfm_malloc(cap);
     assert(html != NULL);
     size_t used = 0;
     append_html(html, cap, &used,
@@ -239,7 +240,7 @@ static void test_large_nested_table(void)
     assert(last != NULL);
     layout_free(&l);
     doc_free(doc);
-    free(html);
+    DMFM_FREE(html);
 }
 
 int main(void)

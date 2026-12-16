@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "platform/input.h"
 
 #include "platform/log.h"
@@ -58,7 +59,7 @@ const char *key_name(enum navinet_key key)
 
 int input_open(struct input *in, const char *path)
 {
-    memset(in, 0, sizeof(*in));
+    dmfm_memset(in, 0, sizeof(*in));
     in->fd = -1;
 
     int fd = open(path, O_RDONLY | O_NONBLOCK);

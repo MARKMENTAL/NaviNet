@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "ui/bookmarks.h"
 
 #include "platform/log.h"
@@ -10,7 +11,7 @@
 
 static char *dup_str(const char *s)
 {
-    return s != NULL ? strdup(s) : NULL;
+    return s != NULL ? dmfm_strdup(s) : NULL;
 }
 
 void bookmarks_init(struct bookmark_list *list)
@@ -18,7 +19,7 @@ void bookmarks_init(struct bookmark_list *list)
     if (list == NULL) {
         return;
     }
-    memset(list, 0, sizeof(*list));
+    dmfm_memset(list, 0, sizeof(*list));
 }
 
 void bookmarks_free(struct bookmark_list *list)
@@ -27,11 +28,11 @@ void bookmarks_free(struct bookmark_list *list)
         return;
     }
     for (int i = 0; i < list->count; i++) {
-        free(list->items[i].url);
-        free(list->items[i].title);
+        DMFM_FREE(list->items[i].url);
+        DMFM_FREE(list->items[i].title);
     }
-    free(list->items);
-    memset(list, 0, sizeof(*list));
+    DMFM_FREE(list->items);
+    dmfm_memset(list, 0, sizeof(*list));
 }
 
 static char *sanitize_title(const char *title, const char *url)
@@ -42,7 +43,7 @@ static char *sanitize_title(const char *title, const char *url)
         return dup_str("");
     }
     size_t len = strlen(src);
-    char *out = malloc(len + 1);
+    char *out = dmfm_malloc(len + 1);
     if (out == NULL) {
         return NULL;
     }
@@ -66,7 +67,7 @@ static char *sanitize_title(const char *title, const char *url)
         used--;
     }
     if (used == 0) {
-        free(out);
+        DMFM_FREE(out);
         return dup_str(url != NULL && url[0] != '\0' ? url : "");
     }
     out[used] = '\0';
@@ -86,7 +87,7 @@ static int list_append(struct bookmark_list *list, const char *url, const char *
         if (cap > BOOKMARKS_MAX) {
             cap = BOOKMARKS_MAX;
         }
-        struct bookmark *p = realloc(list->items, (size_t)cap * sizeof(*p));
+        struct bookmark *p = dmfm_realloc(list->items, (size_t)cap * sizeof(*p));
         if (p == NULL) {
             return -1;
         }
@@ -96,8 +97,8 @@ static int list_append(struct bookmark_list *list, const char *url, const char *
     char *url_copy = dup_str(url);
     char *title_copy = sanitize_title(title, url);
     if (url_copy == NULL || title_copy == NULL) {
-        free(url_copy);
-        free(title_copy);
+        DMFM_FREE(url_copy);
+        DMFM_FREE(title_copy);
         return -1;
     }
     list->items[list->count].url = url_copy;
@@ -189,10 +190,10 @@ int bookmarks_toggle(struct bookmark_list *list, const char *url, const char *ti
     }
     for (int i = 0; i < list->count; i++) {
         if (list->items[i].url != NULL && strcmp(list->items[i].url, url) == 0) {
-            free(list->items[i].url);
-            free(list->items[i].title);
+            DMFM_FREE(list->items[i].url);
+            DMFM_FREE(list->items[i].title);
             if (i + 1 < list->count) {
-                memmove(&list->items[i], &list->items[i + 1],
+                dmfm_memmove(&list->items[i], &list->items[i + 1],
                         (size_t)(list->count - i - 1) * sizeof(list->items[0]));
             }
             list->count--;

@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "net/http.h"
 
 #include "net/url.h"
@@ -139,7 +140,7 @@ static void clean_info(char *s)
 
 struct net_ctx *net_init(const char *ca_bundle_path, int timeout_ms, bool insecure)
 {
-    struct net_ctx *ctx = calloc(1, sizeof(*ctx));
+    struct net_ctx *ctx = dmfm_calloc(1, sizeof(*ctx));
     if (ctx == NULL) {
         return NULL;
     }
@@ -183,7 +184,7 @@ struct net_ctx *net_init(const char *ca_bundle_path, int timeout_ms, bool insecu
         }
         size_t cap = 64 * 1024;
         size_t len = 0;
-        unsigned char *buf = malloc(cap + 1);
+        unsigned char *buf = dmfm_malloc(cap + 1);
         if (buf == NULL) {
             fclose(f);
             snprintf(ctx->tls_error, sizeof(ctx->tls_error), "cannot allocate CA buffer");
@@ -193,7 +194,7 @@ struct net_ctx *net_init(const char *ca_bundle_path, int timeout_ms, bool insecu
         for (;;) {
             if (len == cap) {
                 if (cap >= 2 * 1024 * 1024) {
-                    free(buf);
+                    DMFM_FREE(buf);
                     fclose(f);
                     snprintf(ctx->tls_error, sizeof(ctx->tls_error),
                              "CA bundle %s is too large", ca_bundle_path);
@@ -201,9 +202,9 @@ struct net_ctx *net_init(const char *ca_bundle_path, int timeout_ms, bool insecu
                     return ctx;
                 }
                 cap *= 2;
-                unsigned char *nbuf = realloc(buf, cap + 1);
+                unsigned char *nbuf = dmfm_realloc(buf, cap + 1);
                 if (nbuf == NULL) {
-                    free(buf);
+                    DMFM_FREE(buf);
                     fclose(f);
                     snprintf(ctx->tls_error, sizeof(ctx->tls_error),
                              "cannot allocate CA buffer");
@@ -216,7 +217,7 @@ struct net_ctx *net_init(const char *ca_bundle_path, int timeout_ms, bool insecu
             len += n;
             if (n == 0) {
                 if (ferror(f)) {
-                    free(buf);
+                    DMFM_FREE(buf);
                     fclose(f);
                     snprintf(ctx->tls_error, sizeof(ctx->tls_error),
                              "cannot read CA bundle %s", ca_bundle_path);
@@ -229,7 +230,7 @@ struct net_ctx *net_init(const char *ca_bundle_path, int timeout_ms, bool insecu
         fclose(f);
         buf[len] = '\0';
         ret = mbedtls_x509_crt_parse(&ctx->ca, buf, len + 1);
-        free(buf);
+        DMFM_FREE(buf);
     }
     if (ret < 0) {
         char mbuf[128];
@@ -255,7 +256,7 @@ void net_free(struct net_ctx *ctx)
     mbedtls_x509_crt_free(&ctx->ca);
     mbedtls_ctr_drbg_free(&ctx->ctr_drbg);
     mbedtls_entropy_free(&ctx->entropy);
-    free(ctx);
+    DMFM_FREE(ctx);
 }
 
 static int connect_host(const struct url *u, int timeout_ms, char *err, size_t errlen)
@@ -264,7 +265,7 @@ static int connect_host(const struct url *u, int timeout_ms, char *err, size_t e
     snprintf(port, sizeof(port), "%d", u->port);
 
     struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
+    dmfm_memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     struct addrinfo *res = NULL;
@@ -377,7 +378,7 @@ static void tls_stop(struct tls_conn *conn)
 static int tls_start(struct net_ctx *ctx, int fd, const char *host, int64_t deadline_ms,
                      struct tls_conn *conn, char *err, size_t errlen)
 {
-    memset(conn, 0, sizeof(*conn));
+    dmfm_memset(conn, 0, sizeof(*conn));
     if (!ctx->tls_ready) {
         set_err(err, errlen, "TLS unavailable: %s",
                 ctx->tls_error[0] ? ctx->tls_error : "no CA bundle");
@@ -599,7 +600,7 @@ static int read_exact(struct stream *st, unsigned char *buf, size_t len, char *e
 
 static int read_headers(struct stream *st, char **out, char *err, size_t errlen)
 {
-    char *buf = malloc(MAX_HEADER_BYTES + 1);
+    char *buf = dmfm_malloc(MAX_HEADER_BYTES + 1);
     if (buf == NULL) {
         set_err(err, errlen, "out of memory");
         return -1;
@@ -614,7 +615,7 @@ static int read_headers(struct stream *st, char **out, char *err, size_t errlen)
             } else {
                 set_err(err, errlen, "%s", st->error);
             }
-            free(buf);
+            DMFM_FREE(buf);
             return -1;
         }
         buf[len++] = (char)ch;
@@ -630,7 +631,7 @@ static int read_headers(struct stream *st, char **out, char *err, size_t errlen)
         }
     }
     set_err(err, errlen, "response headers too large");
-    free(buf);
+    DMFM_FREE(buf);
     return -1;
 }
 
@@ -663,7 +664,7 @@ static int append_bytes(unsigned char **body, size_t *len, size_t *cap,
         if (new_cap > max_body + 1) {
             new_cap = max_body + 1;
         }
-        unsigned char *p = realloc(*body, new_cap);
+        unsigned char *p = dmfm_realloc(*body, new_cap);
         if (p == NULL) {
             set_err(err, errlen, "out of memory");
             return -1;
@@ -671,7 +672,7 @@ static int append_bytes(unsigned char **body, size_t *len, size_t *cap,
         *body = p;
         *cap = new_cap;
     }
-    memcpy(*body + *len, data, n);
+    dmfm_memcpy(*body + *len, data, n);
     *len += n;
     return 0;
 }
@@ -696,7 +697,7 @@ static int do_request(struct net_ctx *ctx, const struct url *u, const struct htt
                       struct http_response *resp, char **redirect_out,
                       char *err, size_t errlen)
 {
-    memset(resp, 0, sizeof(*resp));
+    dmfm_memset(resp, 0, sizeof(*resp));
     if (redirect_out != NULL) {
         *redirect_out = NULL;
     }
@@ -711,7 +712,7 @@ static int do_request(struct net_ctx *ctx, const struct url *u, const struct htt
 
     int64_t deadline = now_ms() + timeout_ms;
     struct tls_conn tls;
-    memset(&tls, 0, sizeof(tls));
+    dmfm_memset(&tls, 0, sizeof(tls));
     bool use_tls = strcmp(u->scheme, "https") == 0;
     if (use_tls) {
         if (tls_start(ctx, fd, u->host, deadline, &tls, err, errlen) != 0) {
@@ -722,7 +723,7 @@ static int do_request(struct net_ctx *ctx, const struct url *u, const struct htt
 
     char *header = NULL;
     struct stream st;
-    memset(&st, 0, sizeof(st));
+    dmfm_memset(&st, 0, sizeof(st));
     st.fd = fd;
     st.tls = use_tls;
     st.ssl = use_tls ? &tls.ssl : NULL;
@@ -732,7 +733,7 @@ static int do_request(struct net_ctx *ctx, const struct url *u, const struct htt
     format_host_header(u, host_header, sizeof(host_header));
     const char *path = u->path[0] != '\0' ? u->path : "/";
 
-    char *request = malloc(URL_MAX + 1024);
+    char *request = dmfm_malloc(URL_MAX + 1024);
     if (request == NULL) {
         set_err(err, errlen, "out of memory");
         goto fail;
@@ -749,15 +750,15 @@ static int do_request(struct net_ctx *ctx, const struct url *u, const struct htt
                            path, host_header);
     if (req_len < 0 || req_len >= URL_MAX + 1024) {
         set_err(err, errlen, "request is too long");
-        free(request);
+        DMFM_FREE(request);
         goto fail;
     }
     if (stream_write_all(&st, (const unsigned char *)request, (size_t)req_len) != 0) {
         set_err(err, errlen, "%s", st.error);
-        free(request);
+        DMFM_FREE(request);
         goto fail;
     }
-    free(request);
+    DMFM_FREE(request);
 
     if (read_headers(&st, &header, err, errlen) != 0) {
         goto fail;
@@ -817,8 +818,8 @@ static int do_request(struct net_ctx *ctx, const struct url *u, const struct htt
             char *name = trim(p);
             char *value = trim(colon + 1);
             if (strcasecmp(name, "content-type") == 0) {
-                free(resp->content_type);
-                resp->content_type = strdup(value);
+                DMFM_FREE(resp->content_type);
+                resp->content_type = dmfm_strdup(value);
             } else if (strcasecmp(name, "location") == 0) {
                 snprintf(location, sizeof(location), "%s", value);
             } else if (strcasecmp(name, "content-length") == 0) {
@@ -837,14 +838,14 @@ static int do_request(struct net_ctx *ctx, const struct url *u, const struct htt
         }
         p = next + 1;
     }
-    free(header);
+    DMFM_FREE(header);
     header = NULL;
 
     bool is_redirect = (status == 301 || status == 302 || status == 303 ||
                         status == 307 || status == 308);
     if (is_redirect && location[0] != '\0') {
         if (redirect_out != NULL) {
-            *redirect_out = strdup(location);
+            *redirect_out = dmfm_strdup(location);
             if (*redirect_out == NULL) {
                 set_err(err, errlen, "out of memory");
                 goto fail;
@@ -871,7 +872,7 @@ static int do_request(struct net_ctx *ctx, const struct url *u, const struct htt
                 int r = stream_read(&st, &ch, 1);
                 if (r <= 0) {
                     set_err(err, errlen, "%s", r == 0 ? "connection closed in chunked body" : st.error);
-                    free(body);
+                    DMFM_FREE(body);
                     goto fail;
                 }
                 if (ch == '\n') {
@@ -890,7 +891,7 @@ static int do_request(struct net_ctx *ctx, const struct url *u, const struct htt
             unsigned long chunk = strtoul(line, &endp, 16);
             if (endp == line) {
                 set_err(err, errlen, "invalid chunk size");
-                free(body);
+                DMFM_FREE(body);
                 goto fail;
             }
             if (chunk == 0) {
@@ -898,7 +899,7 @@ static int do_request(struct net_ctx *ctx, const struct url *u, const struct htt
             }
             if (chunk > max_body - body_len) {
                 set_err(err, errlen, "page too large");
-                free(body);
+                DMFM_FREE(body);
                 goto fail;
             }
             if (body_len + chunk + 2 > body_cap) {
@@ -909,28 +910,28 @@ static int do_request(struct net_ctx *ctx, const struct url *u, const struct htt
                 if (new_cap > max_body + 2) {
                     new_cap = max_body + 2;
                 }
-                unsigned char *nb = realloc(body, new_cap);
+                unsigned char *nb = dmfm_realloc(body, new_cap);
                 if (nb == NULL) {
                     set_err(err, errlen, "out of memory");
-                    free(body);
+                    DMFM_FREE(body);
                     goto fail;
                 }
                 body = nb;
                 body_cap = new_cap;
             }
             if (read_exact(&st, body + body_len, chunk, err, errlen) != 0) {
-                free(body);
+                DMFM_FREE(body);
                 goto fail;
             }
             body_len += chunk;
             unsigned char crlf[2];
             if (read_exact(&st, crlf, 2, err, errlen) != 0) {
-                free(body);
+                DMFM_FREE(body);
                 goto fail;
             }
         }
         if (body == NULL) {
-            body = calloc(1, 1);
+            body = dmfm_calloc(1, 1);
         } else {
             body[body_len] = '\0';
         }
@@ -939,14 +940,14 @@ static int do_request(struct net_ctx *ctx, const struct url *u, const struct htt
             set_err(err, errlen, "page too large (%lld bytes)", content_length);
             goto fail;
         }
-        body = malloc((size_t)content_length + 1);
+        body = dmfm_malloc((size_t)content_length + 1);
         if (body == NULL) {
             set_err(err, errlen, "out of memory");
             goto fail;
         }
         if (content_length > 0 &&
             read_exact(&st, body, (size_t)content_length, err, errlen) != 0) {
-            free(body);
+            DMFM_FREE(body);
             goto fail;
         }
         body_len = (size_t)content_length;
@@ -958,19 +959,19 @@ static int do_request(struct net_ctx *ctx, const struct url *u, const struct htt
             if (r > 0) {
                 if (append_bytes(&body, &body_len, &body_cap, tmp, (size_t)r, max_body,
                                  err, errlen) != 0) {
-                    free(body);
+                    DMFM_FREE(body);
                     goto fail;
                 }
             } else if (r == 0) {
                 break;
             } else {
                 set_err(err, errlen, "%s", st.error);
-                free(body);
+                DMFM_FREE(body);
                 goto fail;
             }
         }
         if (body == NULL) {
-            body = calloc(1, 1);
+            body = dmfm_calloc(1, 1);
         } else {
             body[body_len] = '\0';
         }
@@ -986,7 +987,7 @@ done:
 
 fail:
     if (header != NULL) {
-        free(header);
+        DMFM_FREE(header);
     }
     tls_stop(&tls);
     close(fd);
@@ -1000,10 +1001,10 @@ int http_get(struct net_ctx *ctx, const char *url, const struct http_opts *opts,
         set_err(err, errlen, "invalid request");
         return -1;
     }
-    memset(resp, 0, sizeof(*resp));
+    dmfm_memset(resp, 0, sizeof(*resp));
 
     struct http_opts defaults;
-    memset(&defaults, 0, sizeof(defaults));
+    dmfm_memset(&defaults, 0, sizeof(defaults));
     defaults.timeout_ms = ctx->timeout_ms;
     defaults.max_body = DEFAULT_MAX_BODY;
     defaults.insecure = ctx->insecure;
@@ -1011,7 +1012,7 @@ int http_get(struct net_ctx *ctx, const char *url, const struct http_opts *opts,
         opts = &defaults;
     }
 
-    char *current = strdup(url);
+    char *current = dmfm_strdup(url);
     if (current == NULL) {
         set_err(err, errlen, "out of memory");
         return -1;
@@ -1020,42 +1021,42 @@ int http_get(struct net_ctx *ctx, const char *url, const struct http_opts *opts,
     for (int hop = 0; hop < MAX_REDIRECTS; hop++) {
         struct url u;
         if (url_parse_absolute(current, &u, err, errlen) != 0) {
-            free(current);
+            DMFM_FREE(current);
             return -1;
         }
         if (!url_is_http(&u)) {
             set_err(err, errlen, "unsupported scheme: %s", u.scheme);
-            free(current);
+            DMFM_FREE(current);
             return -1;
         }
 
         struct http_response hop_resp;
         char *location = NULL;
         if (do_request(ctx, &u, opts, &hop_resp, &location, err, errlen) != 0) {
-            free(current);
+            DMFM_FREE(current);
             http_response_free(&hop_resp);
             return -1;
         }
         if (location != NULL) {
             struct url next;
             if (url_resolve(current, location, &next, err, errlen) != 0) {
-                free(location);
+                DMFM_FREE(location);
                 http_response_free(&hop_resp);
-                free(current);
+                DMFM_FREE(current);
                 return -1;
             }
             char next_str[URL_MAX];
             if (url_to_string(&next, next_str, sizeof(next_str)) != 0) {
                 set_err(err, errlen, "redirect URL is too long");
-                free(location);
+                DMFM_FREE(location);
                 http_response_free(&hop_resp);
-                free(current);
+                DMFM_FREE(current);
                 return -1;
             }
-            free(location);
+            DMFM_FREE(location);
             http_response_free(&hop_resp);
-            free(current);
-            current = strdup(next_str);
+            DMFM_FREE(current);
+            current = dmfm_strdup(next_str);
             if (current == NULL) {
                 set_err(err, errlen, "out of memory");
                 return -1;
@@ -1070,7 +1071,7 @@ int http_get(struct net_ctx *ctx, const char *url, const struct http_opts *opts,
     }
 
     set_err(err, errlen, "too many redirects");
-    free(current);
+    DMFM_FREE(current);
     return -1;
 }
 
@@ -1079,8 +1080,8 @@ void http_response_free(struct http_response *resp)
     if (resp == NULL) {
         return;
     }
-    free(resp->final_url);
-    free(resp->content_type);
-    free(resp->body);
-    memset(resp, 0, sizeof(*resp));
+    DMFM_FREE(resp->final_url);
+    DMFM_FREE(resp->content_type);
+    DMFM_FREE(resp->body);
+    dmfm_memset(resp, 0, sizeof(*resp));
 }

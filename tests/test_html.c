@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "doc/document.h"
 #include "html/html_parse.h"
 #include "layout/layout.h"
@@ -53,10 +54,10 @@ static void collect_append(char **all, size_t *len, size_t *cap, const char *tex
     size_t rl = strlen(text);
     if (*len + rl + 2 >= *cap) {
         *cap *= 2;
-        *all = realloc(*all, *cap);
+        *all = dmfm_realloc(*all, *cap);
         assert(*all != NULL);
     }
-    memcpy(*all + *len, text, rl);
+    dmfm_memcpy(*all + *len, text, rl);
     *len += rl;
     (*all)[(*len)++] = '\n';
     (*all)[*len] = '\0';
@@ -90,7 +91,7 @@ static char *collect_text(const struct document *doc)
 {
     size_t cap = 4096;
     size_t len = 0;
-    char *all = malloc(cap);
+    char *all = dmfm_malloc(cap);
     assert(all != NULL);
     all[0] = '\0';
     collect_block_list(&doc->body, &all, &len, &cap, 0);
@@ -157,7 +158,7 @@ int main(void)
     assert(strstr(all, "first item") != NULL);
     assert(strstr(all, "second item") != NULL);
     assert(strstr(all, "H1") != NULL && strstr(all, "H2") != NULL);
-    free(all);
+    DMFM_FREE(all);
 
     /* The parsed document lays out cleanly. */
     struct layout l;

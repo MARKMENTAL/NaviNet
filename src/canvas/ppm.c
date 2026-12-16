@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "canvas/ppm.h"
 
 #include "platform/log.h"
@@ -23,7 +24,7 @@ int ppm_write(const char *path, const uint32_t *pixels, int width, int height)
         return -1;
     }
 
-    unsigned char *row = malloc((size_t)width * 3u);
+    unsigned char *row = dmfm_malloc((size_t)width * 3u);
     if (row == NULL) {
         fclose(f);
         return -1;
@@ -37,12 +38,12 @@ int ppm_write(const char *path, const uint32_t *pixels, int width, int height)
             row[x * 3 + 2] = (unsigned char)(p & 0xffu);
         }
         if (fwrite(row, 3u, (size_t)width, f) != (size_t)width) {
-            free(row);
+            DMFM_FREE(row);
             fclose(f);
             return -1;
         }
     }
-    free(row);
+    DMFM_FREE(row);
     if (fclose(f) != 0) {
         return -1;
     }

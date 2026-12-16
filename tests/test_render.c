@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "canvas/canvas.h"
 #include "doc/document.h"
 #include "form/form.h"
@@ -81,7 +82,7 @@ static struct document *make_render_doc(void)
     assert(img != NULL);
     img->src_width = 32;
     img->src_height = 16;
-    img->pixels = calloc(32 * 16, sizeof(uint32_t));
+    img->pixels = dmfm_calloc(32 * 16, sizeof(uint32_t));
     assert(img->pixels != NULL);
     for (int y = 0; y < 16; y++) {
         for (int x = 0; x < 32; x++) {
@@ -163,8 +164,8 @@ static void point_at_control(struct browser *b, const struct form_control *contr
 
 static void test_render_equivalence(void)
 {
-    uint32_t *inc_pix = calloc((size_t)SCREEN_W * SCREEN_H, sizeof(uint32_t));
-    uint32_t *full_pix = calloc((size_t)SCREEN_W * SCREEN_H, sizeof(uint32_t));
+    uint32_t *inc_pix = dmfm_calloc((size_t)SCREEN_W * SCREEN_H, sizeof(uint32_t));
+    uint32_t *full_pix = dmfm_calloc((size_t)SCREEN_W * SCREEN_H, sizeof(uint32_t));
     assert(inc_pix != NULL && full_pix != NULL);
     struct canvas inc;
     struct canvas full;
@@ -404,22 +405,22 @@ static void test_render_equivalence(void)
     check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
 
     browser_free(&b);
-    free(inc_pix);
-    free(full_pix);
+    DMFM_FREE(inc_pix);
+    DMFM_FREE(full_pix);
 }
 
 static void test_fb_partial_present(void)
 {
     enum { W = 32, H = 16 };
-    uint32_t *back = malloc((size_t)W * H * sizeof(uint32_t));
-    uint32_t *mem = malloc((size_t)W * H * sizeof(uint32_t));
+    uint32_t *back = dmfm_malloc((size_t)W * H * sizeof(uint32_t));
+    uint32_t *mem = dmfm_malloc((size_t)W * H * sizeof(uint32_t));
     assert(back != NULL && mem != NULL);
     for (int i = 0; i < W * H; i++) {
         back[i] = 0x00100000u + (uint32_t)i;
         mem[i] = 0x00a5a5a5u;
     }
     struct fb fb;
-    memset(&fb, 0, sizeof(fb));
+    dmfm_memset(&fb, 0, sizeof(fb));
     fb.width = W;
     fb.height = H;
     fb.bpp = 32;
@@ -456,8 +457,8 @@ static void test_fb_partial_present(void)
         }
     }
     assert(non_sentinel == 6 * 5);
-    free(back);
-    free(mem);
+    DMFM_FREE(back);
+    DMFM_FREE(mem);
 }
 
 int main(void)

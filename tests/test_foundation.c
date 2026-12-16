@@ -1,3 +1,4 @@
+#include "platform/dmfm.h"
 #include "canvas/canvas.h"
 #include "doc/document.h"
 #include "form/form.h"
@@ -19,7 +20,7 @@ static int op_is_text(const struct draw_op *op, const char *text)
 
 static void mark_loaded(struct image *img, int w, int h)
 {
-    img->pixels = calloc((size_t)w * (size_t)h, sizeof(uint32_t));
+    img->pixels = dmfm_calloc((size_t)w * (size_t)h, sizeof(uint32_t));
     assert(img->pixels != NULL);
     img->src_width = w;
     img->src_height = h;
