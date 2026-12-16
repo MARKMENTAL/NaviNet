@@ -7,6 +7,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct crs_program;
+struct crs_closure;
+struct crs_cell;
+
 enum crs_value_type {
     CRS_VAL_UNIT = 0,
     CRS_VAL_BOOL,
@@ -15,6 +19,7 @@ enum crs_value_type {
     CRS_VAL_STRING,
     CRS_VAL_CHAR,
     CRS_VAL_ELEMENT,
+    CRS_VAL_FUNCTION,
 };
 
 struct crs_value {
@@ -26,7 +31,21 @@ struct crs_value {
         char *string;
         uint32_t character;
         uint32_t element_id;
+        struct crs_closure *closure;
     } as;
+};
+
+struct crs_cell {
+    struct crs_value value;
+    bool persistent;
+};
+
+struct crs_closure {
+    const struct crs_program *program;
+    int function_index;
+    int nupvalues;
+    struct crs_cell **upvalues;
+    bool persistent;
 };
 
 static inline struct crs_value crs_value_unit(void)
@@ -82,6 +101,14 @@ static inline struct crs_value crs_value_element(uint32_t id)
     struct crs_value v;
     v.type = CRS_VAL_ELEMENT;
     v.as.element_id = id;
+    return v;
+}
+
+static inline struct crs_value crs_value_function(struct crs_closure *closure)
+{
+    struct crs_value v;
+    v.type = CRS_VAL_FUNCTION;
+    v.as.closure = closure;
     return v;
 }
 

@@ -11,6 +11,9 @@ enum crs_opcode {
     CRS_OP_UNIT,
     CRS_OP_LOAD_LOCAL,
     CRS_OP_STORE_LOCAL,
+    CRS_OP_LOAD_UPVALUE,
+    CRS_OP_STORE_UPVALUE,
+    CRS_OP_CLOSURE,
     CRS_OP_POP,
     CRS_OP_DUP,
     CRS_OP_ADD,
@@ -31,6 +34,7 @@ enum crs_opcode {
     CRS_OP_JUMP_IF_FALSE,
     CRS_OP_JUMP_IF_TRUE,
     CRS_OP_CALL,
+    CRS_OP_CALL_VALUE,
     CRS_OP_HOST_CALL,
     CRS_OP_RETURN,
     CRS_OP_HALT,
@@ -44,11 +48,19 @@ struct crs_instr {
     int col;
 };
 
+struct crs_upvalue_desc {
+    bool is_local;
+    int index;
+};
+
 struct crs_function {
     char *name;
     int nparams;
     int nlocals;
     enum crs_type_kind return_type;
+    bool is_closure;
+    int nupvalues;
+    struct crs_upvalue_desc *upvalues;
     struct crs_instr *code;
     int code_len;
     int code_cap;
@@ -57,6 +69,7 @@ struct crs_function {
 struct crs_program {
     struct crs_function *functions;
     int nfunctions;
+    int functions_cap;
     struct crs_function main_func;
     struct crs_value *constants;
     int nconstants;

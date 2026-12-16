@@ -155,6 +155,95 @@ static void load_document_images(struct document *doc, struct net_ctx *net, bool
     }
 }
 
+#define SCRIPT_MAX_BYTES (64u * 1024u)
+#define SCRIPT_MAX_EXTERNAL 8
+
+static void script_set_error(struct document *doc, struct doc_script *script,
+                             const char *message)
+{
+    script->source = NULL;
+    script->error = doc_strdup_len(doc, message, strlen(message));
+}
+
+static void load_external_scripts(struct document *doc, struct net_ctx *net)
+{
+    if (doc == NULL || net == NULL) {
+        return;
+    }
+    int fetched = 0;
+    for (int i = 0; i < doc->nscripts; i++) {
+        struct doc_script *script = &doc->scripts[i];
+        if (!script->external) {
+            continue;
+        }
+        fetched++;
+        if (fetched > SCRIPT_MAX_EXTERNAL) {
+            script_set_error(doc, script, "too many external scripts (max 8)");
+            continue;
+        }
+        if (script->src_url == NULL) {
+            script_set_error(doc, script, "missing external script URL");
+            continue;
+        }
+        struct url parsed;
+        char uerr[128];
+        uerr[0] = '\0';
+        if (url_parse_absolute(script->src_url, &parsed, uerr, sizeof(uerr)) != 0 ||
+            !url_is_http(&parsed)) {
+            char msg[160];
+            snprintf(msg, sizeof(msg), "invalid external script URL: %s",
+                     uerr[0] != '\0' ? uerr : script->src_url);
+            script_set_error(doc, script, msg);
+            continue;
+        }
+        struct http_opts opts;
+        dmfm_memset(&opts, 0, sizeof(opts));
+        opts.timeout_ms = 15000;
+        opts.max_body = SCRIPT_MAX_BYTES;
+        struct http_response resp;
+        char herr[160];
+        herr[0] = '\0';
+        if (http_get(net, script->src_url, &opts, &resp, herr, sizeof(herr)) != 0) {
+            char msg[200];
+            snprintf(msg, sizeof(msg), "%s",
+                     herr[0] != '\0' ? herr : "external script fetch failed");
+            script_set_error(doc, script, msg);
+            continue;
+        }
+        if (resp.status < 200 || resp.status >= 300) {
+            char msg[80];
+            snprintf(msg, sizeof(msg), "HTTP %d fetching external script", resp.status);
+            script_set_error(doc, script, msg);
+            http_response_free(&resp);
+            continue;
+        }
+        if (resp.body_len > SCRIPT_MAX_BYTES) {
+            script_set_error(doc, script, "external script exceeds 64 KB limit");
+            http_response_free(&resp);
+            continue;
+        }
+        if (resp.content_type != NULL && resp.content_type[0] != '\0' &&
+            !contains_ci(resp.content_type, "text/crustscript") &&
+            !contains_ci(resp.content_type, "text/plain") &&
+            !contains_ci(resp.content_type, "application/octet-stream")) {
+            char msg[160];
+            snprintf(msg, sizeof(msg), "unsupported script content type: %s",
+                     resp.content_type);
+            script_set_error(doc, script, msg);
+            http_response_free(&resp);
+            continue;
+        }
+        const char *copy = doc_strdup_len(doc, (const char *)resp.body, resp.body_len);
+        if (copy == NULL) {
+            script_set_error(doc, script, "out of memory loading external script");
+        } else {
+            script->source = copy;
+            script->error = NULL;
+        }
+        http_response_free(&resp);
+    }
+}
+
 struct document *load_url_document(struct net_ctx *net, const char *url,
                                    bool images_enabled, char *err, size_t errlen)
 {
@@ -219,6 +308,7 @@ struct document *load_url_document(struct net_ctx *net, const char *url,
         doc = html_parse_document(utf8, utf8_len, resp.final_url, fallback_title);
         if (doc != NULL) {
             load_document_images(doc, net, images_enabled);
+            load_external_scripts(doc, net);
         }
     } else if (is_plain) {
         doc = doc_create("", "");

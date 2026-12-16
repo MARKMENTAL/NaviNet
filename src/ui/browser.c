@@ -341,6 +341,8 @@ static void request_navigation(struct browser *b, const char *url,
 }
 
 static void browser_relayout(struct browser *b);
+static bool browser_dispatch_event_id(struct browser *b, const char *event_name,
+                                      uint32_t element_id);
 
 static bool query_value(const char *query, const char *key, char *out, size_t outlen)
 {
@@ -447,6 +449,10 @@ static void submit_form(struct browser *b, struct form *form,
         request_navigation(b, target, NAV_NORMAL);
         set_status(b, now, "Running CRustScript...");
         return;
+    }
+    if (form->element_id != 0 && b->script_runtime != NULL &&
+        crs_runtime_has_event(b->script_runtime, "submit", form->element_id)) {
+        browser_dispatch_event_id(b, "submit", form->element_id);
     }
     const char *method = (form->method != NULL && form->method[0] != '\0')
                              ? form->method
@@ -1247,36 +1253,242 @@ static void find_abort_for_editor(struct browser *b)
     find_reset(b);
 }
 
-static void run_document_scripts(struct document *doc)
+static bool document_is_playground(const struct document *doc)
 {
-    if (doc == NULL || doc->nscripts <= 0) {
+    return doc != NULL && doc->url != NULL &&
+           strcmp(doc->url, "navinet://playground") == 0;
+}
+
+static void playground_set_field(struct browser *b, const char *id, const char *text)
+{
+    if (b == NULL || b->doc == NULL || id == NULL || text == NULL) {
         return;
     }
-    struct crs_runtime runtime;
-    crs_runtime_init(&runtime, doc);
+    struct dom_element *el = doc_get_element_by_dom_id(b->doc, id);
+    if (el != NULL) {
+        doc_element_set_text(b->doc, el, text);
+    }
+}
+
+static void playground_set_console_output(struct browser *b)
+{
+    const char *out = crs_runtime_output(b->script_runtime);
+    playground_set_field(b, "console", out[0] != '\0' ? out : "(no output)");
+}
+
+static void playground_set_failure(struct browser *b, const char *prefix, int line,
+                                   int col, const char *message)
+{
+    const char *out = crs_runtime_output(b->script_runtime);
+    size_t cap = strlen(out) + strlen(prefix) + strlen(message) + 96;
+    char *buf = dmfm_malloc(cap);
+    if (buf == NULL) {
+        playground_set_field(b, "console", message);
+        return;
+    }
+    if (out[0] != '\0') {
+        snprintf(buf, cap, "%s%s at %d:%d: %s", out, prefix, line, col, message);
+    } else {
+        snprintf(buf, cap, "%s at %d:%d: %s", prefix, line, col, message);
+    }
+    playground_set_field(b, "console", buf);
+    DMFM_FREE(buf);
+}
+
+static void browser_free_script_runtime(struct browser *b)
+{
+    if (b != NULL && b->script_runtime != NULL) {
+        crs_runtime_free(b->script_runtime);
+        DMFM_FREE(b->script_runtime);
+        b->script_runtime = NULL;
+    }
+}
+
+static void run_document_scripts(struct browser *b, struct document *doc)
+{
+    if (b == NULL || doc == NULL || doc->nscripts <= 0) {
+        return;
+    }
+    browser_free_script_runtime(b);
+    struct crs_runtime *runtime = dmfm_calloc(1, sizeof(*runtime));
+    if (runtime == NULL) {
+        log_error("crustscript: out of runtime memory");
+        return;
+    }
+    crs_runtime_init(runtime, doc);
+    b->script_runtime = runtime;
+    bool playground = document_is_playground(doc);
+    if (playground) {
+        crs_runtime_set_capture(runtime, true);
+        crs_runtime_clear_capture(runtime);
+    }
     for (int i = 0; i < doc->nscripts; i++) {
-        const char *source = doc->scripts[i];
+        const char *source = doc->scripts[i].source;
+        if (doc->scripts[i].error != NULL) {
+            log_error("crustscript: script %d: %s", i + 1, doc->scripts[i].error);
+            if (playground) {
+                playground_set_failure(b, "Script load error", 0, 0,
+                                       doc->scripts[i].error);
+                playground_set_field(b, "status", doc->scripts[i].error);
+            }
+            continue;
+        }
         if (source == NULL) {
             continue;
         }
         if (strlen(source) > CRS_SOURCE_MAX) {
             log_error("crustscript: script %d exceeds %u byte limit", i + 1,
                       (unsigned)CRS_SOURCE_MAX);
+            if (playground) {
+                playground_set_failure(b, "Compile error", 0, 0,
+                                       "script exceeds 64 KB limit");
+                playground_set_field(b, "status", "Script rejected: exceeds 64 KB limit");
+            }
             continue;
         }
         struct crs_diag diag;
-        if (crs_runtime_compile(&runtime, source, &diag) != 0) {
+        int program_index = -1;
+        if (crs_runtime_compile_program(runtime, source, &diag, &program_index) != 0) {
             log_error("crustscript:%d:%d: %s", diag.line, diag.col,
                       diag.message[0] != '\0' ? diag.message : "compile error");
+            if (playground) {
+                playground_set_failure(b, "Compile error", diag.line, diag.col,
+                                       diag.message);
+                char status[120];
+                snprintf(status, sizeof(status), "Compile failed at line %d, column %d",
+                         diag.line, diag.col);
+                playground_set_field(b, "status", status);
+            }
             continue;
         }
         struct crs_vm_result result;
-        if (crs_runtime_run(&runtime, &result) != 0) {
+        if (crs_runtime_run_program(runtime, program_index, &result) != 0) {
             log_error("crustscript runtime:%d:%d: %s", result.line, result.col,
                       result.error[0] != '\0' ? result.error : "runtime error");
+            if (playground) {
+                playground_set_failure(b, "Runtime error", result.line, result.col,
+                                       result.error);
+                char status[120];
+                snprintf(status, sizeof(status), "Runtime error after %d steps",
+                         result.steps);
+                playground_set_field(b, "status", status);
+            }
+            continue;
+        }
+        if (playground) {
+            playground_set_console_output(b);
+            struct crs_runtime_stats stats;
+            crs_runtime_get_stats(runtime, &stats);
+            char status[160];
+            snprintf(status, sizeof(status),
+                     "Ran OK - %d steps - script scratch peak %zu B", result.steps,
+                     stats.scratch_peak_bytes);
+            playground_set_field(b, "status", status);
         }
     }
-    crs_runtime_free(&runtime);
+}
+
+static uint32_t hovered_element_id(const struct browser *b)
+{
+    if (b == NULL || b->doc == NULL) {
+        return 0;
+    }
+    int px = b->viewport_x + b->pointer_x;
+    int py = b->pointer_y + b->scroll_y;
+    for (int i = b->layout.nops - 1; i >= 0; i--) {
+        const struct draw_op *op = &b->layout.ops[i];
+        if (op->element_id == 0) {
+            continue;
+        }
+        if (op->type == OP_CONTROL || op->type == OP_IMAGE) {
+            if (px >= op->x && px < op->x + op->w && py >= op->y &&
+                py < op->y + op->h) {
+                return op->element_id;
+            }
+        } else if (op->type == OP_TEXT && op->font != NULL) {
+            int top = op->y - op->font->ascent;
+            int bottom = top + op->font->line_height;
+            if (px >= op->x && px < op->x + op->w && py >= top && py < bottom) {
+                return op->element_id;
+            }
+        }
+    }
+    return 0;
+}
+
+static bool browser_dispatch_event_id(struct browser *b, const char *event_name,
+                                      uint32_t element_id)
+{
+    if (b == NULL || b->script_runtime == NULL || event_name == NULL ||
+        element_id == 0) {
+        return false;
+    }
+    struct crs_runtime *runtime = b->script_runtime;
+    if (!crs_runtime_has_event(runtime, event_name, element_id)) {
+        return false;
+    }
+    struct crs_vm_result result;
+    int rc = crs_runtime_dispatch_event(runtime, event_name, element_id, &result);
+    bool playground = document_is_playground(b->doc);
+    if (rc != 0) {
+        log_error("crustscript %s:%d:%d: %s", event_name, result.line, result.col,
+                  result.error[0] != '\0' ? result.error : "event error");
+        if (playground) {
+            playground_set_failure(b, "Runtime error", result.line, result.col,
+                                   result.error);
+            char status[120];
+            snprintf(status, sizeof(status), "Event error after %d steps", result.steps);
+            playground_set_field(b, "status", status);
+        }
+    } else if (playground) {
+        playground_set_console_output(b);
+        char status[128];
+        snprintf(status, sizeof(status), "Event %s - %d steps", event_name,
+                 result.steps);
+        playground_set_field(b, "status", status);
+    }
+    if (runtime->host.mutated || playground) {
+        browser_relayout(b);
+    }
+    return true;
+}
+
+static void browser_dispatch_control_event(struct browser *b, const char *event_name,
+                                           const struct form_control *control)
+{
+    if (control != NULL && control->element_id != 0) {
+        browser_dispatch_event_id(b, event_name, control->element_id);
+    }
+}
+
+static void browser_dispatch_load_events(struct browser *b)
+{
+    if (b == NULL || b->script_runtime == NULL ||
+        !crs_runtime_has_any_event(b->script_runtime, "load")) {
+        return;
+    }
+    struct crs_vm_result result;
+    int rc = crs_runtime_dispatch_load(b->script_runtime, &result);
+    bool playground = document_is_playground(b->doc);
+    if (rc != 0) {
+        log_error("crustscript load:%d:%d: %s", result.line, result.col,
+                  result.error[0] != '\0' ? result.error : "event error");
+        if (playground) {
+            playground_set_failure(b, "Runtime error", result.line, result.col,
+                                   result.error);
+            char status[120];
+            snprintf(status, sizeof(status), "Load event error");
+            playground_set_field(b, "status", status);
+        }
+    } else if (playground) {
+        playground_set_console_output(b);
+        char status[128];
+        snprintf(status, sizeof(status), "Load event - %d steps", result.steps);
+        playground_set_field(b, "status", status);
+    }
+    if (b->script_runtime->host.mutated || playground) {
+        browser_relayout(b);
+    }
 }
 
 static void browser_relayout(struct browser *b)
@@ -1328,12 +1540,14 @@ void browser_init(struct browser *b, struct document *doc, int screen_w, int scr
     b->font_family = initial_settings.font_family;
     b->theme_index = initial_settings.theme_index;
     clamp_pointer(b);
-    run_document_scripts(doc);
+    b->hover_event_element = 0;
+    run_document_scripts(b, doc);
     browser_relayout(b);
     if (doc != NULL && doc->url != NULL && doc->url[0] != '\0') {
         history_push(b, doc->url);
     }
     browser_update_hover(b);
+    browser_dispatch_load_events(b);
 }
 
 void browser_free(struct browser *b)
@@ -1342,6 +1556,7 @@ void browser_free(struct browser *b)
         return;
     }
     find_reset(b);
+    browser_free_script_runtime(b);
     history_clear(b);
     layout_free(&b->layout);
     doc_free(b->doc);
@@ -1368,6 +1583,7 @@ void browser_load_document(struct browser *b, struct document *doc)
     b->hover_href = NULL;
     b->hover_op = -1;
     find_reset(b);
+    browser_free_script_runtime(b);
     layout_free(&b->layout);
     doc_free(b->doc);
     b->doc = doc;
@@ -1380,9 +1596,11 @@ void browser_load_document(struct browser *b, struct document *doc)
     b->status_until = 0.0;
     clear_held(b);
     b->scroll_y = 0;
-    run_document_scripts(doc);
+    b->hover_event_element = 0;
+    run_document_scripts(b, doc);
     browser_relayout(b);
     browser_update_hover(b);
+    browser_dispatch_load_events(b);
 }
 
 void browser_commit_document(struct browser *b, struct document *doc)
@@ -1485,6 +1703,7 @@ static void open_control_edit(struct browser *b, struct form_control *control)
     damage_top_bar(b);
     damage_status_bar(b);
     damage_osk_panel(b);
+    browser_dispatch_control_event(b, "focus", control);
 }
 
 void browser_open_editor(struct browser *b)
@@ -1638,6 +1857,7 @@ static void handle_editing_key(struct browser *b, const struct key_event *ev, do
             b->edit_cursor = 0;
             b->osk_shift = false;
             set_status(b, now, "Field updated");
+            browser_dispatch_control_event(b, "change", control);
         } else if (b->edit_url[0] != '\0') {
             request_navigation(b, b->edit_url, NAV_NORMAL);
             b->editing = false;
@@ -1671,6 +1891,10 @@ static void handle_editing_key(struct browser *b, const struct key_event *ev, do
         break;
     default:
         break;
+    }
+
+    if (edit_ctrl_before != NULL && !b->editing && b->edit_control == NULL) {
+        browser_dispatch_control_event(b, "blur", edit_ctrl_before);
     }
 
     if (b->find_editing) {
@@ -1724,6 +1948,7 @@ static void activate_form_control(struct browser *b, struct form_control *contro
     case FC_CHECKBOX:
         control->checked = !control->checked;
         damage_control_op(b, control);
+        browser_dispatch_control_event(b, "change", control);
         set_status(b, now, control->checked ? "Checked" : "Unchecked");
         break;
     case FC_RADIO:
@@ -1743,6 +1968,7 @@ static void activate_form_control(struct browser *b, struct form_control *contro
         }
         control->checked = true;
         damage_control_op(b, control);
+        browser_dispatch_control_event(b, "change", control);
         break;
     case FC_SELECT:
         if (control->noptions > 0) {
@@ -1757,6 +1983,7 @@ static void activate_form_control(struct browser *b, struct form_control *contro
             form_control_select_option(control, next);
             form_control_set_value(control, form_control_selected_value(control));
             damage_control_op(b, control);
+            browser_dispatch_control_event(b, "change", control);
             const char *txt = form_control_selected_text(control);
             set_status(b, now, "%s", txt[0] != '\0' ? txt : "Option selected");
         }
@@ -1980,6 +2207,12 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
             bookmarks_free(&list);
             break;
         }
+        uint32_t click_element = hovered_element_id(b);
+        if (click_element != 0 && b->script_runtime != NULL &&
+            crs_runtime_has_event(b->script_runtime, "click", click_element)) {
+            browser_dispatch_event_id(b, "click", click_element);
+            break;
+        }
         browser_update_hover(b);
         if (b->hover_href != NULL &&
             strncmp(b->hover_href, "navinet://settings", 18) == 0) {
@@ -2162,6 +2395,20 @@ void browser_tick(struct browser *b, double now)
 
     clamp_scroll(b);
     browser_update_hover(b);
+
+    if (b->script_runtime != NULL) {
+        uint32_t next_element = hovered_element_id(b);
+        if (next_element != b->hover_event_element) {
+            uint32_t old_element = b->hover_event_element;
+            b->hover_event_element = next_element;
+            if (old_element != 0) {
+                browser_dispatch_event_id(b, "mouseout", old_element);
+            }
+            if (next_element != 0) {
+                browser_dispatch_event_id(b, "mouseover", next_element);
+            }
+        }
+    }
 
     if (b->status_until > 0.0 && now >= b->status_until) {
         b->status[0] = '\0';

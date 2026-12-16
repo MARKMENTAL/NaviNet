@@ -105,6 +105,7 @@ struct line_seg {
     const struct form_control *control;
     int width;
     int height;
+    uint32_t element_id;
 };
 
 struct line {
@@ -187,7 +188,8 @@ static struct draw_op *layout_op(struct layout *out)
 }
 
 static void layout_text(struct layout *out, const struct font *font, int x, int baseline,
-                        const char *text, int len, uint32_t color, const char *href)
+                        const char *text, int len, uint32_t color, const char *href,
+                        uint32_t element_id)
 {
     struct draw_op *op = layout_op(out);
     if (op == NULL) {
@@ -198,6 +200,7 @@ static void layout_text(struct layout *out, const struct font *font, int x, int 
     op->y = baseline;
     op->w = font_text_width(font, text, len);
     op->h = font->line_height;
+    op->element_id = element_id;
     op->color = color;
     op->font = font;
     op->text = text;
@@ -246,7 +249,7 @@ static void layout_border_rect(struct layout *out, int x, int y, int w, int h,
 }
 
 static void layout_image(struct layout *out, const struct image *image, int x, int y,
-                         int w, int h, const char *href)
+                         int w, int h, const char *href, uint32_t element_id)
 {
     struct draw_op *op = layout_op(out);
     if (op == NULL) {
@@ -257,12 +260,13 @@ static void layout_image(struct layout *out, const struct image *image, int x, i
     op->y = y;
     op->w = w;
     op->h = h;
+    op->element_id = element_id;
     op->image = image;
     op->href = href;
 }
 
 static void layout_control(struct layout *out, const struct form_control *control,
-                           int x, int y, int w, int h)
+                           int x, int y, int w, int h, uint32_t element_id)
 {
     struct draw_op *op = layout_op(out);
     if (op == NULL) {
@@ -273,6 +277,7 @@ static void layout_control(struct layout *out, const struct form_control *contro
     op->y = y;
     op->w = w;
     op->h = h;
+    op->element_id = element_id;
     op->control = control;
 }
 
@@ -308,13 +313,15 @@ static void line_recompute(struct line *ln, const struct font *base)
 }
 
 static void line_add_text(struct line *ln, const struct font *font, const char *text,
-                          int len, uint32_t color, bool underline, const char *href)
+                          int len, uint32_t color, bool underline, const char *href,
+                          uint32_t element_id)
 {
     if (ln->nsegs >= MAX_LINE_SEGS || len <= 0) {
         return;
     }
     struct line_seg *s = &ln->segs[ln->nsegs++];
     dmfm_memset(s, 0, sizeof(*s));
+    s->element_id = element_id;
     s->text = text;
     s->len = len;
     s->font = font;
@@ -333,13 +340,14 @@ static void line_add_text(struct line *ln, const struct font *font, const char *
 
 static void line_add_box(struct line *ln, const struct image *image,
                          const struct form_control *control, int width, int height,
-                         const char *href)
+                         const char *href, uint32_t element_id)
 {
     if (ln->nsegs >= MAX_LINE_SEGS || width <= 0 || height <= 0) {
         return;
     }
     struct line_seg *s = &ln->segs[ln->nsegs++];
     dmfm_memset(s, 0, sizeof(*s));
+    s->element_id = element_id;
     s->image = image;
     s->control = control;
     s->href = href;
@@ -392,11 +400,13 @@ static void flush_line(struct layout *out, struct line *ln, const struct font *b
         const struct line_seg *s = &ln->segs[i];
         if (s->image != NULL) {
             layout_image(out, s->image, cx, baseline - s->height, s->width, s->height,
-                         s->href);
+                         s->href, s->element_id);
         } else if (s->control != NULL) {
-            layout_control(out, s->control, cx, baseline - s->height, s->width, s->height);
+            layout_control(out, s->control, cx, baseline - s->height, s->width, s->height,
+                           s->element_id);
         } else {
-            layout_text(out, s->font, cx, baseline, s->text, s->len, s->color, s->href);
+            layout_text(out, s->font, cx, baseline, s->text, s->len, s->color, s->href,
+                        s->element_id);
             if (s->underline) {
                 layout_hline(out, cx, baseline + 2, s->width, s->color);
             }
@@ -706,6 +716,7 @@ struct inline_state {
     struct layout_ctx *ctx;
     struct line ln;
     const struct block_style *bs;
+    uint32_t element_id;
     int x;
     int max_width;
     int *line_top;
@@ -758,9 +769,9 @@ static void layout_inline_text(struct inline_state *st, const char *p,
             }
             if (multiple) {
                 static const char spaces[] = "    ";
-                line_add_text(&st->ln, font, spaces, 4, color, underline, href);
+                line_add_text(&st->ln, font, spaces, 4, color, underline, href, st->element_id);
             } else {
-                line_add_text(&st->ln, font, p - 1, 1, color, underline, href);
+                line_add_text(&st->ln, font, p - 1, 1, color, underline, href, st->element_id);
             }
             continue;
         }
@@ -803,7 +814,7 @@ static void layout_inline_text(struct inline_state *st, const char *p,
                     inline_flush(st, false);
                 }
                 line_add_text(&st->ln, font, chunk, (int)(q - chunk), color, underline,
-                              href);
+                              href, st->element_id);
                 if (q < p) {
                     inline_flush(st, false);
                 }
@@ -812,7 +823,7 @@ static void layout_inline_text(struct inline_state *st, const char *p,
             if (st->ln.nsegs >= MAX_LINE_SEGS) {
                 inline_flush(st, false);
             }
-            line_add_text(&st->ln, font, word, word_len, color, underline, href);
+            line_add_text(&st->ln, font, word, word_len, color, underline, href, st->element_id);
         }
     }
 }
@@ -825,6 +836,7 @@ static void layout_inline(struct layout_ctx *ctx, const struct block *block,
     dmfm_memset(&st, 0, sizeof(st));
     st.ctx = ctx;
     st.bs = bs;
+    st.element_id = block->element_id;
     st.x = x;
     st.max_width = max_width;
     st.line_top = line_top;
@@ -862,7 +874,7 @@ static void layout_inline(struct layout_ctx *ctx, const struct block *block,
                     bool left = img->align == 'L';
                     int fx = left ? x : x + max_width - iw;
                     int fy = *line_top + vspace;
-                    layout_image(ctx->out, img, fx, fy, iw, ih, href);
+                    layout_image(ctx->out, img, fx, fy, iw, ih, href, block->element_id);
                     slot->side = left ? FLOAT_LEFT : FLOAT_RIGHT;
                     slot->y0 = *line_top;
                     slot->y1 = *line_top + ih + vspace * 2;
@@ -884,7 +896,7 @@ static void layout_inline(struct layout_ctx *ctx, const struct block *block,
             if (st.ln.nsegs >= MAX_LINE_SEGS) {
                 inline_flush(&st, false);
             }
-            line_add_box(&st.ln, img, NULL, iw, ih, href);
+            line_add_box(&st.ln, img, NULL, iw, ih, href, block->element_id);
             continue;
         }
 
@@ -904,7 +916,10 @@ static void layout_inline(struct layout_ctx *ctx, const struct block *block,
             if (st.ln.nsegs >= MAX_LINE_SEGS) {
                 inline_flush(&st, false);
             }
-            line_add_box(&st.ln, NULL, run->control, cw, ch, href);
+            uint32_t control_element = run->control->element_id != 0
+                                           ? run->control->element_id
+                                           : block->element_id;
+            line_add_box(&st.ln, NULL, run->control, cw, ch, href, control_element);
             continue;
         }
 
@@ -967,7 +982,7 @@ static void layout_pre(struct layout_ctx *ctx, const struct block *block,
         while (*p != '\0') {
             if (*p == '\n') {
                 line_add_text(&ln, bs->font, line_start, (int)(p - line_start), color,
-                              underline, href);
+                              underline, href, block->element_id);
                 flush_line(out, &ln, bs->font, text_x, text_w, ALIGN_LEFT, &y,
                            bs->leading, true);
                 line_reset(&ln, bs->font);
@@ -978,7 +993,7 @@ static void layout_pre(struct layout_ctx *ctx, const struct block *block,
             }
         }
         line_add_text(&ln, bs->font, line_start, (int)(p - line_start), color, underline,
-                      href);
+                      href, block->element_id);
     }
     flush_line(out, &ln, bs->font, text_x, text_w, ALIGN_LEFT, &y, bs->leading, true);
 

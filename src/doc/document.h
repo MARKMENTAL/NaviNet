@@ -102,6 +102,8 @@ struct dom_element {
     bool attached;
     bool visible;
     struct block detached; /* owned detached block when not attached */
+    const struct form_control *control;
+    const struct form *form;
 };
 
 struct table_cell {
@@ -135,6 +137,13 @@ struct table {
     struct block_list caption;
 };
 
+struct doc_script {
+    const char *source;
+    const char *src_url;
+    bool external;
+    const char *error;
+};
+
 struct document {
     struct block_list body;
     const char *title;
@@ -155,7 +164,7 @@ struct document {
     int nelements;
     int elements_capacity;
     uint32_t next_element_id;
-    const char **scripts;
+    struct doc_script *scripts;
     int nscripts;
     int scripts_capacity;
 };
@@ -166,8 +175,9 @@ void doc_free(struct document *doc);
 /* Copies text into memory owned by the document. Returns NULL on OOM. */
 const char *doc_strdup_len(struct document *doc, const char *text, size_t len);
 
-/* Appends an inline CRustScript source unit to the document. */
+/* Appends an inline or external CRustScript source unit to the document. */
 void doc_add_script(struct document *doc, const char *source);
+void doc_add_external_script(struct document *doc, const char *src_url);
 
 /* Block list construction (top-level body or nested container/cell content). */
 struct block *block_list_add(struct block_list *list, enum block_kind kind);
@@ -197,6 +207,9 @@ struct dom_element *doc_get_element(struct document *doc, uint32_t element_id);
 struct dom_element *doc_get_element_by_dom_id(const struct document *doc,
                                               const char *dom_id);
 void doc_block_assign_element(struct block *block, struct dom_element *element);
+void doc_control_assign_element(struct form_control *control,
+                                struct dom_element *element);
+void doc_form_assign_element(struct form *form, struct dom_element *element);
 struct block *doc_element_block(struct document *doc, struct dom_element *element);
 void doc_element_set_attribute(struct dom_element *element, const char *name,
                                const char *value);

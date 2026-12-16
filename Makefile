@@ -97,7 +97,7 @@ HOST_TESTS   := build/host/test_text build/host/test_layout \
                 build/host/test_bookmarks build/host/test_render \
                 build/host/test_textsize build/host/test_theme \
                 build/host/test_font build/host/test_find build/host/test_dmfm \
-                build/host/test_crs
+                build/host/test_crs build/host/test_crs2
 
 -include $(ARM_OBJ:.o=.d) $(HOST_OBJ:.o=.d) $(HOST_TESTS:=.d)
 

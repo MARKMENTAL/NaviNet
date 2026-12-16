@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 enum form_control_kind {
     FC_TEXT = 0,
@@ -44,6 +45,7 @@ struct form_control {
     int rows;
     int cols;
     struct form *form;
+    uint32_t element_id;
 };
 
 struct form {
@@ -52,6 +54,7 @@ struct form {
     struct form_control **controls;
     int ncontrols;
     int controls_capacity;
+    uint32_t element_id;
 };
 
 struct form *form_create(void);

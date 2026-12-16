@@ -22,6 +22,7 @@ enum crs_host_method {
     CRS_HOST_ELEM_SET_VISIBLE,
     CRS_HOST_ELEM_APPEND_CHILD,
     CRS_HOST_ELEM_REMOVE_CHILD,
+    CRS_HOST_ELEM_ON,
     CRS_HOST_METHOD_COUNT,
 };
 
@@ -33,19 +34,30 @@ struct crs_host_method_desc {
     int nargs;
     enum crs_type_kind arg_types[3];
     enum crs_type_kind return_type;
+    int callback_arg_index;
 };
 
 const struct crs_host_method_desc *crs_host_method_find(const char *name,
                                                        bool document_receiver);
 const struct crs_host_method_desc *crs_host_method_by_id(enum crs_host_method id);
 
+struct crs_event_handler {
+    uint32_t element_id;
+    char *event_name;
+    struct crs_value callback;
+    struct crs_event_handler *next;
+};
+
 struct crs_host {
     struct document *doc;
+    struct dmfm_arena *page_arena;
     bool capture_writes;
     bool mutated;
     char *output;
     size_t output_len;
     size_t output_cap;
+    struct crs_event_handler *events;
+    struct crs_event_handler *events_tail;
 };
 
 void crs_host_init(struct crs_host *host, struct document *doc);

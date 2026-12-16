@@ -40,6 +40,11 @@ struct builder {
     struct dom_element *pending_element;
 };
 
+static struct dom_element *create_dom_element(struct builder *b, GumboElement *el);
+static void attach_control_dom(struct builder *b, GumboNode *node,
+                               struct form_control *control);
+static void attach_form_dom(struct builder *b, GumboNode *node, struct form *form);
+
 static struct block *ensure_block(struct builder *b)
 {
     if (b->cur == NULL) {
@@ -850,6 +855,7 @@ static void parse_input_control(struct builder *b, GumboNode *node)
     default:
         break;
     }
+    attach_control_dom(b, node, control);
     add_control_run(b, control);
 }
 
@@ -874,6 +880,7 @@ static void parse_textarea_control(struct builder *b, GumboNode *node)
     form_control_set_value(control, value);
     form_control_set_default_value(control, value);
     control->disabled = has_attr(el, "disabled");
+    attach_control_dom(b, node, control);
     add_control_run(b, control);
 }
 
@@ -941,6 +948,7 @@ static void parse_select_control(struct builder *b, GumboNode *node)
         form_control_set_value(control, val);
         form_control_set_default_value(control, val);
     }
+    attach_control_dom(b, node, control);
     add_control_run(b, control);
 }
 
@@ -978,6 +986,7 @@ static void parse_button_control(struct builder *b, GumboNode *node)
         form_control_set_label(control, v);
     }
     control->disabled = has_attr(el, "disabled");
+    attach_control_dom(b, node, control);
     add_control_run(b, control);
 }
 
@@ -1055,6 +1064,19 @@ static void parse_script_element(struct builder *b, GumboNode *node)
         strcasecmp(type_attr->value, "text/crustscript") != 0) {
         return;
     }
+    GumboAttribute *src_attr = gumbo_get_attribute(&el->attributes, "src");
+    if (src_attr != NULL && src_attr->value != NULL && src_attr->value[0] != '\0') {
+        struct url u;
+        char err[128];
+        char abs_url[URL_MAX];
+        if (url_resolve(b->base_url, src_attr->value, &u, err, sizeof(err)) == 0 &&
+            url_is_http(&u) && url_to_string(&u, abs_url, sizeof(abs_url)) == 0) {
+            doc_add_external_script(b->doc, abs_url);
+        } else {
+            doc_add_external_script(b->doc, src_attr->value);
+        }
+        return;
+    }
     struct script_buf sb;
     dmfm_memset(&sb, 0, sizeof(sb));
     for (unsigned int i = 0; i < el->children.length; i++) {
@@ -1129,6 +1151,7 @@ static void walk_element_inner(struct builder *b, GumboNode *node,
             GumboAttribute *method = gumbo_get_attribute(&el->attributes, "method");
             form_set_method(form, (method != NULL && method->value != NULL) ? method->value
                                                                              : "get");
+            attach_form_dom(b, node, form);
         }
         struct form *old_form = b->form;
         if (form != NULL) {
@@ -1418,6 +1441,39 @@ static struct dom_element *create_dom_element(struct builder *b, GumboElement *e
         doc_element_set_attribute(dom, attr->name, attr->value != NULL ? attr->value : "");
     }
     return dom;
+}
+
+static void attach_control_dom(struct builder *b, GumboNode *node,
+                               struct form_control *control)
+{
+    if (control == NULL) {
+        return;
+    }
+    GumboElement *el = &node->v.element;
+    GumboAttribute *id = gumbo_get_attribute(&el->attributes, "id");
+    if (id == NULL || id->value == NULL || id->value[0] == '\0') {
+        return;
+    }
+    struct dom_element *dom = create_dom_element(b, el);
+    if (dom != NULL) {
+        doc_control_assign_element(control, dom);
+    }
+}
+
+static void attach_form_dom(struct builder *b, GumboNode *node, struct form *form)
+{
+    if (form == NULL) {
+        return;
+    }
+    GumboElement *el = &node->v.element;
+    GumboAttribute *id = gumbo_get_attribute(&el->attributes, "id");
+    if (id == NULL || id->value == NULL || id->value[0] == '\0') {
+        return;
+    }
+    struct dom_element *dom = create_dom_element(b, el);
+    if (dom != NULL) {
+        doc_form_assign_element(form, dom);
+    }
 }
 
 static void walk_element(struct builder *b, GumboNode *node, const struct style_state *st,

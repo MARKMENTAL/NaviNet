@@ -45,6 +45,7 @@ struct draw_op {
     int y; /* OP_TEXT: baseline; others: top */
     int w;
     int h;
+    uint32_t element_id;
     uint32_t color;
     const struct font *font;
     const char *text;

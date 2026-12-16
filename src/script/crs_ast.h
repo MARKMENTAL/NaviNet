@@ -39,10 +39,12 @@ enum crs_expr_kind {
     CRS_EXPR_METHOD,
     CRS_EXPR_UNARY,
     CRS_EXPR_BINARY,
+    CRS_EXPR_CLOSURE,
 };
 
 struct crs_expr;
 struct crs_stmt;
+struct crs_block;
 
 struct crs_expr_list {
     struct crs_expr *expr;
@@ -59,11 +61,21 @@ struct crs_block {
     struct crs_expr *tail;
 };
 
+struct crs_param {
+    char *name;
+    const struct crs_type *type;
+    bool has_type;
+    int slot;
+    int line;
+    int col;
+    struct crs_param *next;
+};
+
 struct crs_expr {
     enum crs_expr_kind kind;
     int line;
     int col;
-    enum crs_type_kind type;
+    const struct crs_type *type;
     union {
         int32_t int_value;
         double float_value;
@@ -74,12 +86,14 @@ struct crs_expr {
             char *name;
             int slot;
             bool is_mutable;
+            bool is_function_ref;
+            int function_index;
+            int intrinsic;
         } ident;
         struct {
-            char *name;
+            struct crs_expr *callee;
             struct crs_expr_list *args;
             int nargs;
-            int function_index;
         } call;
         struct {
             struct crs_expr *receiver;
@@ -98,6 +112,12 @@ struct crs_expr {
             struct crs_expr *left;
             struct crs_expr *right;
         } binary;
+        struct {
+            struct crs_param *params;
+            int nparams;
+            struct crs_block *body;
+            int function_index;
+        } closure;
     } as;
 };
 
@@ -119,8 +139,8 @@ struct crs_stmt {
             char *name;
             bool is_mut;
             bool has_type;
-            enum crs_type_kind decl_type;
-            enum crs_type_kind type;
+            const struct crs_type *decl_type;
+            const struct crs_type *type;
             int slot;
             struct crs_expr *init;
         } let;
@@ -128,7 +148,7 @@ struct crs_stmt {
             char *name;
             struct crs_expr *value;
             int slot;
-            enum crs_type_kind type;
+            const struct crs_type *type;
         } assign;
         struct {
             struct crs_expr *value;
@@ -148,21 +168,12 @@ struct crs_stmt {
     } as;
 };
 
-struct crs_param {
-    char *name;
-    enum crs_type_kind type;
-    int slot;
-    int line;
-    int col;
-    struct crs_param *next;
-};
-
 struct crs_fn {
     char *name;
     struct crs_param *params;
     int nparams;
     bool has_return_type;
-    enum crs_type_kind return_type;
+    const struct crs_type *return_type;
     struct crs_block body;
     int local_count;
     int index;

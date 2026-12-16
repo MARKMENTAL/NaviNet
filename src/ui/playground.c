@@ -2,9 +2,8 @@
 
 #include "form/form.h"
 #include "platform/dmfm.h"
-#include "script/crs_runtime.h"
 
-#include <ctype.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -73,6 +72,16 @@ static const struct crs_sample g_samples[] = {
         "child.set_text(\"A new paragraph created by CRustScript.\");\n"
         "target.append_child(child);\n"
         "document.write(\"Appended a child paragraph after target.\");\n",
+    },
+    {
+        "event",
+        "Click event",
+        "let target = document.get_element_by_id(\"target\");\n"
+        "target.on(\"click\", || {\n"
+        "    target.set_text(\"Clicked by CRustScript event!\");\n"
+        "    document.write(\"click event fired!\");\n"
+        "});\n"
+        "document.write(\"Handler ready. Press A over the DOM target.\");\n",
     },
 };
 
@@ -162,14 +171,14 @@ static void add_text_block(struct document *doc, enum block_kind kind,
     }
 }
 
-static struct dom_element *add_element_text(struct document *doc, enum block_kind kind,
-                                            const char *tag, const char *dom_id,
-                                            enum text_style style, const char *text)
+static void add_element_text(struct document *doc, enum block_kind kind,
+                             const char *tag, const char *dom_id,
+                             enum text_style style, const char *text)
 {
     struct dom_element *el = doc_add_element(doc, tag, dom_id, 0);
     struct block *block = doc_add_block(doc, kind);
     if (block == NULL) {
-        return el;
+        return;
     }
     if (el != NULL) {
         doc_block_assign_element(block, el);
@@ -178,7 +187,6 @@ static struct dom_element *add_element_text(struct document *doc, enum block_kin
     if (copy != NULL) {
         block_add_run(block, copy, style);
     }
-    return el;
 }
 
 static void add_link_block(struct document *doc, const char *title, const char *url)
@@ -191,20 +199,6 @@ static void add_link_block(struct document *doc, const char *title, const char *
     struct block *block = doc_add_block(doc, BLOCK_LIST);
     if (block != NULL) {
         block_add_styled_run(block, title_copy, STYLE_LINK, 0, true, url_copy);
-    }
-}
-
-static void set_status_line(struct document *doc, const char *text, uint32_t color)
-{
-    const char *copy = own(doc, text);
-    if (copy == NULL) {
-        return;
-    }
-    struct block *block = doc_add_block(doc, BLOCK_P);
-    if (block != NULL) {
-        struct text_run *run = NULL;
-        block_add_styled_run(block, copy, STYLE_MUTED, color, false, NULL);
-        (void)run;
     }
 }
 
@@ -261,26 +255,7 @@ static void build_base_document(struct document *doc, const char *source)
     add_text_block(doc, BLOCK_H2, STYLE_BODY, "DOM target");
     add_element_text(doc, BLOCK_P, "P", "target", STYLE_BODY,
                      "DOM target: waiting for a CRustScript update.");
-}
-
-static char *format_console_failure(struct dmfm_arena *arena, const char *prefix,
-                                    int line, int col, const char *message,
-                                    const char *captured)
-{
-    size_t cap = strlen(prefix) + strlen(message) +
-                 (captured != NULL ? strlen(captured) : 0) + 96;
-    char *out = dmfm_arena_alloc(arena, cap);
-    if (out == NULL) {
-        return NULL;
-    }
-    if (captured != NULL && captured[0] != '\0') {
-        snprintf(out, cap, "%s", captured);
-        size_t used = strlen(out);
-        snprintf(out + used, cap - used, "%s at %d:%d: %s", prefix, line, col, message);
-    } else {
-        snprintf(out, cap, "%s at %d:%d: %s", prefix, line, col, message);
-    }
-    return out;
+    add_element_text(doc, BLOCK_P, "P", "status", STYLE_MUTED, "Ready");
 }
 
 struct document *playground_page_document(const char *query_string)
@@ -303,8 +278,8 @@ struct document *playground_page_document(const char *query_string)
     } else if (has_sample) {
         source = find_sample(sample_name)->source;
     }
-    bool should_run = has_code || !has_run || (run_value[0] != '\0' &&
-                                              strcmp(run_value, "0") != 0);
+    bool should_run = has_code || !has_run ||
+                      (run_value[0] != '\0' && strcmp(run_value, "0") != 0);
 
     struct document *doc = doc_create("NaviNet - CRustScript Playground",
                                       "navinet://playground");
@@ -312,70 +287,8 @@ struct document *playground_page_document(const char *query_string)
         return NULL;
     }
     build_base_document(doc, source);
-
-    struct dom_element *console_el = doc_get_element_by_dom_id(doc, "console");
-    char status[200];
-    status[0] = '\0';
-    uint32_t status_color = DOC_COLOR_SET | 0x005b6672u;
-
-    if (should_run && console_el != NULL) {
-        struct crs_runtime runtime;
-        crs_runtime_init(&runtime, doc);
-        crs_runtime_set_capture(&runtime, true);
-        crs_runtime_clear_capture(&runtime);
-
-        struct crs_diag diag;
-        char *console_text = NULL;
-        struct dmfm_arena format_arena;
-        dmfm_arena_init(&format_arena);
-        struct crs_runtime_stats stats;
-        dmfm_memset(&stats, 0, sizeof(stats));
-
-        if (strlen(source) > 65536u) {
-            console_text = format_console_failure(&format_arena, "Compile error", 0, 0,
-                                                  "script is too large", NULL);
-            status_color = DOC_COLOR_SET | 0x00b3261eu;
-            snprintf(status, sizeof(status), "Script rejected: exceeds 64 KB limit");
-        } else if (crs_runtime_compile(&runtime, source, &diag) != 0) {
-            console_text = format_console_failure(&format_arena, "Compile error",
-                                                  diag.line, diag.col, diag.message,
-                                                  NULL);
-            status_color = DOC_COLOR_SET | 0x00b3261eu;
-            snprintf(status, sizeof(status), "Compile failed at line %d, column %d",
-                     diag.line, diag.col);
-        } else {
-            struct crs_vm_result result;
-            if (crs_runtime_run(&runtime, &result) != 0) {
-                console_text = format_console_failure(&format_arena, "Runtime error",
-                                                      result.line, result.col,
-                                                      result.error,
-                                                      crs_runtime_output(&runtime));
-                status_color = DOC_COLOR_SET | 0x00b3261eu;
-                snprintf(status, sizeof(status), "Runtime error after %d steps",
-                         result.steps);
-            } else {
-                const char *out = crs_runtime_output(&runtime);
-                if (out[0] == '\0') {
-                    console_text = crs_arena_strdup_len(&format_arena, "(no output)", 11);
-                } else {
-                    size_t len = strlen(out);
-                    console_text = crs_arena_strdup_len(&format_arena, out, len);
-                }
-                crs_runtime_get_stats(&runtime, &stats);
-                snprintf(status, sizeof(status),
-                         "Ran OK - %d steps - script scratch peak %zu B",
-                         result.steps, stats.scratch_peak_bytes);
-            }
-        }
-        if (console_text != NULL) {
-            doc_element_set_text(doc, console_el, console_text);
-        }
-        dmfm_arena_free(&format_arena);
-        crs_runtime_free(&runtime);
+    if (should_run) {
+        doc_add_script(doc, source);
     }
-    if (status[0] == '\0') {
-        snprintf(status, sizeof(status), "Ready");
-    }
-    set_status_line(doc, status, status_color);
     return doc;
 }

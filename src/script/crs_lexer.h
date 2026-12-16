@@ -44,6 +44,7 @@ enum crs_token_kind {
     CRS_TOK_GE,
     CRS_TOK_ANDAND,
     CRS_TOK_OROR,
+    CRS_TOK_PIPE,
     CRS_TOK_BANG,
 };
 

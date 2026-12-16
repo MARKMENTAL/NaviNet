@@ -65,7 +65,7 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 20 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, input, 180° blit)
+make test-host         # native tests: 21 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1 (all BMP glyphs)
 make nerd-fonts        # regenerate src/text/nerd_fonts_data.c from nerd-fonts/ (Pillow)
@@ -371,8 +371,39 @@ dynamically; vendor everything else statically.
   control flow/overflow/limits, DOM host operations, inline HTML scripts,
   playground samples/errors/run-form path and DMFM cleanup; also passes under
   `NAVINET_DMFM_GUARD=1`. Device verified playground console, DOM update
-  sample and a local inline-script page. External `.crs` SRC loading, closures,
-  collections, events, timers, generics and traits are deferred.
+  sample and a local inline-script page. Collections, structs/enums,
+  Option/Result/matching, generics, traits and timers remain deferred (CRS3+).
+- CRS2 interactivity pass: CRustScript now supports function types
+  (`fn(T...) -> R`), closures with optional typed params, inferred closure
+  return types/default i32 for unconstrained params, first-class function
+  values/calls, recursive mutable closure bindings, and shared upvalue cells
+  (all frame locals are boxed cells; compiler resolves lexical locals/upvalues,
+  emits `OP_CLOSURE`/`OP_LOAD_UPVALUE`/`OP_STORE_UPVALUE`/`OP_CALL_VALUE`).
+  `crs_heap` promotes closure/cell graphs into the persistent page arena at
+  event registration and when assigning into persistent cells; scratch resets
+  per script/callback. `crs_runtime` keeps multiple programs per page, exposes
+  `compile_program`/`run_program`/event dispatch/load dispatch and persists in
+  `browser->script_runtime` for page lifetime (freed on navigation/reload and
+  `browser_free`). `html_parse` collects `<SCRIPT TYPE="text/crustscript">
+  SRC="...">` entries in order and resolves relative URLs against base/doc; the
+  loader fetches up to 8 external `.crs` files (64 KB each, HTTP/HTTPS, text or
+  octet-stream MIME) and records per-script load errors; inline bodies are
+  ignored when `SRC` is set. Form/control DOM elements with IDs now link to
+  `form_control.element_id`/`form.element_id`; `draw_op.element_id` carries
+  element/control ownership from layout for hit-testing. `Element.on(event,
+  fn() -> ())` supports click/change/submit/focus/blur/mouseover/mouseout/load;
+  browser dispatches click before default activation, change on checkbox/radio/
+  select/text-field commit, focus/blur around control editing, submit before
+  form submission, mouseover/mouseout on pointer element changes, and load
+  after initial layout; callback DOM mutations relayout/damage. Playground is
+  now generated as a document containing a CRustScript source unit executed by
+  the browser persistent runtime (console/status fields updated from captured
+  writes/errors/stats) and includes a live click-event sample. Tests:
+  `tests/test_crs2.c` (21st suite) covers closures/captures/function types/
+  recursive closure, event lifecycle and persistent captures, event errors,
+  external parsing/order/errors, and playground event sample; passes under
+  `NAVINET_DMFM_GUARD=1`. Device verified external `.crs` fetch/execution and
+  playground event click updating target/console/status.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body

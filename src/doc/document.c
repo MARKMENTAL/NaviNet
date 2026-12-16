@@ -207,7 +207,29 @@ void doc_add_script(struct document *doc, const char *source)
     if (copy == NULL) {
         return;
     }
-    doc->scripts[doc->nscripts++] = copy;
+    struct doc_script *script = &doc->scripts[doc->nscripts++];
+    dmfm_memset(script, 0, sizeof(*script));
+    script->source = copy;
+    script->external = false;
+}
+
+void doc_add_external_script(struct document *doc, const char *src_url)
+{
+    if (doc == NULL || src_url == NULL) {
+        return;
+    }
+    if (grow((void **)&doc->scripts, &doc->scripts_capacity, doc->nscripts,
+             sizeof(*doc->scripts)) != 0) {
+        return;
+    }
+    const char *copy = doc_strdup_len(doc, src_url, strlen(src_url));
+    if (copy == NULL) {
+        return;
+    }
+    struct doc_script *script = &doc->scripts[doc->nscripts++];
+    dmfm_memset(script, 0, sizeof(*script));
+    script->src_url = copy;
+    script->external = true;
 }
 
 struct block *block_list_add(struct block_list *list, enum block_kind kind)
@@ -449,6 +471,29 @@ void doc_block_assign_element(struct block *block, struct dom_element *element)
     dmfm_memset(&element->detached, 0, sizeof(element->detached));
 }
 
+void doc_control_assign_element(struct form_control *control,
+                                struct dom_element *element)
+{
+    if (control == NULL || element == NULL) {
+        return;
+    }
+    control->element_id = element->element_id;
+    element->control = control;
+    element->attached = true;
+    dmfm_memset(&element->detached, 0, sizeof(element->detached));
+}
+
+void doc_form_assign_element(struct form *form, struct dom_element *element)
+{
+    if (form == NULL || element == NULL) {
+        return;
+    }
+    form->element_id = element->element_id;
+    element->form = form;
+    element->attached = true;
+    dmfm_memset(&element->detached, 0, sizeof(element->detached));
+}
+
 static struct block *find_block_in_table(struct table *table, uint32_t id)
 {
     if (table == NULL) {
@@ -494,9 +539,67 @@ static struct block *find_block_in_list(struct block_list *list, uint32_t id)
     return NULL;
 }
 
+static struct block *find_block_with_control_in_list(struct block_list *list,
+                                                      const struct form_control *control);
+
+static struct block *find_block_with_control_in_table(struct table *table,
+                                                       const struct form_control *control)
+{
+    if (table == NULL) {
+        return NULL;
+    }
+    for (int r = 0; r < table->nrows; r++) {
+        struct table_row *row = &table->rows[r];
+        for (int c = 0; c < row->ncells; c++) {
+            struct block *found = find_block_with_control_in_list(
+                &row->cells[c].blocks, control);
+            if (found != NULL) {
+                return found;
+            }
+        }
+    }
+    return find_block_with_control_in_list(&table->caption, control);
+}
+
+static struct block *find_block_with_control_in_list(struct block_list *list,
+                                                      const struct form_control *control)
+{
+    if (list == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < list->nblocks; i++) {
+        struct block *b = &list->blocks[i];
+        for (int r = 0; r < b->nruns; r++) {
+            if (b->runs[r].control == control) {
+                return b;
+            }
+        }
+        struct block *found = find_block_with_control_in_list(&b->children, control);
+        if (found != NULL) {
+            return found;
+        }
+        if (b->kind == BLOCK_TABLE && b->table != NULL) {
+            found = find_block_with_control_in_table(b->table, control);
+            if (found != NULL) {
+                return found;
+            }
+        }
+    }
+    return NULL;
+}
+
 struct block *doc_element_block(struct document *doc, struct dom_element *element)
 {
     if (element == NULL) {
+        return NULL;
+    }
+    if (element->control != NULL) {
+        if (doc == NULL) {
+            return NULL;
+        }
+        return find_block_with_control_in_list(&doc->body, element->control);
+    }
+    if (element->form != NULL) {
         return NULL;
     }
     if (!element->attached) {

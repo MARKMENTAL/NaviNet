@@ -21,7 +21,10 @@ struct crs_runtime {
     struct dmfm_arena compile_arena;
     struct dmfm_arena scratch_arena;
     struct dmfm_arena page_arena;
-    struct crs_program *program;
+    struct crs_program **programs;
+    int nprograms;
+    int programs_cap;
+    int current_program;
     struct crs_host host;
     int max_steps;
     int last_steps;
@@ -30,9 +33,21 @@ struct crs_runtime {
 
 void crs_runtime_init(struct crs_runtime *runtime, struct document *doc);
 void crs_runtime_free(struct crs_runtime *runtime);
+int crs_runtime_compile_program(struct crs_runtime *runtime, const char *source,
+                                struct crs_diag *diag, int *out_index);
 int crs_runtime_compile(struct crs_runtime *runtime, const char *source,
                         struct crs_diag *diag);
+int crs_runtime_run_program(struct crs_runtime *runtime, int program_index,
+                            struct crs_vm_result *result);
 int crs_runtime_run(struct crs_runtime *runtime, struct crs_vm_result *result);
+int crs_runtime_dispatch_event(struct crs_runtime *runtime, const char *event_name,
+                               uint32_t element_id, struct crs_vm_result *result);
+int crs_runtime_dispatch_load(struct crs_runtime *runtime,
+                              struct crs_vm_result *result);
+bool crs_runtime_has_event(const struct crs_runtime *runtime, const char *event_name,
+                           uint32_t element_id);
+bool crs_runtime_has_any_event(const struct crs_runtime *runtime,
+                               const char *event_name);
 void crs_runtime_reset_scratch(struct crs_runtime *runtime);
 void crs_runtime_set_capture(struct crs_runtime *runtime, bool capture);
 void crs_runtime_clear_capture(struct crs_runtime *runtime);

@@ -21,6 +21,8 @@ const char *crs_value_type_name(enum crs_value_type type)
         return "char";
     case CRS_VAL_ELEMENT:
         return "Element";
+    case CRS_VAL_FUNCTION:
+        return "fn";
     }
     return "?";
 }
@@ -76,6 +78,9 @@ char *crs_value_format(const struct crs_value *value, char *out, size_t cap)
     case CRS_VAL_ELEMENT:
         snprintf(out, cap, "<element#%u>", (unsigned)value->as.element_id);
         break;
+    case CRS_VAL_FUNCTION:
+        snprintf(out, cap, "<function>");
+        break;
     }
     return out;
 }
@@ -117,6 +122,8 @@ bool crs_value_equal(const struct crs_value *a, const struct crs_value *b)
         return a->as.character == b->as.character;
     case CRS_VAL_ELEMENT:
         return a->as.element_id == b->as.element_id;
+    case CRS_VAL_FUNCTION:
+        return a->as.closure == b->as.closure;
     }
     return false;
 }

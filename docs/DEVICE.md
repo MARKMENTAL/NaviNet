@@ -196,6 +196,15 @@ statically linked; only libc/libm/libpthread should be dynamic.
   `<SCRIPT TYPE="text/crustscript">` updating a heading/paragraph plus
   `document.write` output. Host `test_crs` passes in normal and
   `NAVINET_DMFM_GUARD=1` modes; all 20 suites pass.
+- CRS2 device test: ARM package deployed (~4.01 MB stripped). A local HTTP
+  fixture loaded an external `main.crs` via `<SCRIPT TYPE="text/crustscript"
+  SRC="main.crs">` and ran it on-device (heading/paragraph updated, document
+  output rendered, closure callback registered). A device harness ran the
+  playground click-event sample, simulated A activation over the DOM target,
+  and verified the persistent callback updated target text to “Clicked by
+  CRustScript event!”, console output included “click event fired!”, and status
+  read “Event click - 9 steps”. Host `test_crs2` and all 21 suites pass
+  (including `NAVINET_DMFM_GUARD=1`).
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
   mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,

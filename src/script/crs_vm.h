@@ -16,7 +16,10 @@ struct crs_vm_result {
 };
 
 int crs_vm_execute(const struct crs_program *program, struct crs_host *host,
-                   struct dmfm_arena *scratch, int max_steps,
+                   struct dmfm_arena *scratch, struct dmfm_arena *page, int max_steps,
                    struct crs_vm_result *result);
+int crs_vm_call_closure(const struct crs_closure *closure, struct crs_host *host,
+                        struct dmfm_arena *scratch, struct dmfm_arena *page,
+                        int max_steps, struct crs_vm_result *result);
 
 #endif

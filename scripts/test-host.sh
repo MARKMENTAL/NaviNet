@@ -49,3 +49,4 @@ PY
 ./build/host/test_find
 ./build/host/test_dmfm
 ./build/host/test_crs
+./build/host/test_crs2

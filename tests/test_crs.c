@@ -428,6 +428,8 @@ static void test_playground(void)
 {
     struct document *doc = playground_page_document(NULL);
     assert(doc != NULL);
+    struct browser browser;
+    browser_init(&browser, doc, 640, 480);
     struct dom_element *console_el = doc_get_element_by_dom_id(doc, "console");
     assert(console_el != NULL);
     struct block *console = doc_element_block(doc, console_el);
@@ -441,10 +443,11 @@ static void test_playground(void)
     char *all = document_text(doc);
     assert(strstr(all, "Ran OK") != NULL);
     DMFM_FREE(all);
-    doc_free(doc);
+    browser_free(&browser);
 
     doc = playground_page_document("sample=dom&run=1");
     assert(doc != NULL);
+    browser_init(&browser, doc, 640, 480);
     struct dom_element *target = doc_get_element_by_dom_id(doc, "target");
     assert(target != NULL);
     struct block *tblock = doc_element_block(doc, target);
@@ -456,20 +459,22 @@ static void test_playground(void)
     assert(strstr(text, "Old text:") != NULL);
     assert(strstr(text, "New text: Updated by CRustScript!") != NULL);
     DMFM_FREE(text);
-    doc_free(doc);
+    browser_free(&browser);
 
     const char *encoded =
         "sample=hello&run=1";
     doc = playground_page_document(encoded);
     assert(doc != NULL);
+    browser_init(&browser, doc, 640, 480);
     console_el = doc_get_element_by_dom_id(doc, "console");
     text = block_text(doc_element_block(doc, console_el));
     assert(strstr(text, "Hello from CRustScript!") != NULL);
     DMFM_FREE(text);
-    doc_free(doc);
+    browser_free(&browser);
 
     doc = playground_page_document("code=let%20x%20%3D%20%3B");
     assert(doc != NULL);
+    browser_init(&browser, doc, 640, 480);
     console_el = doc_get_element_by_dom_id(doc, "console");
     text = block_text(doc_element_block(doc, console_el));
     assert(strstr(text, "Compile error") != NULL);
@@ -477,7 +482,7 @@ static void test_playground(void)
     all = document_text(doc);
     assert(strstr(all, "Compile failed") != NULL);
     DMFM_FREE(all);
-    doc_free(doc);
+    browser_free(&browser);
 }
 
 static int find_control_op(const struct browser *b, const struct form_control *control)
@@ -535,11 +540,13 @@ static void test_playground_form_run(void)
     assert(query != NULL);
     struct document *result = playground_page_document(query + 1);
     assert(result != NULL);
+    struct browser rb;
+    browser_init(&rb, result, 640, 480);
     struct dom_element *console_el = doc_get_element_by_dom_id(result, "console");
     char *text = block_text(doc_element_block(result, console_el));
     assert(strstr(text, "from run form") != NULL);
     DMFM_FREE(text);
-    doc_free(result);
+    browser_free(&rb);
     browser_free(&browser);
 }
 

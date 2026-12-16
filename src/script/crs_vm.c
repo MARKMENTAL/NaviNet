@@ -1,6 +1,7 @@
 #include "script/crs_vm.h"
 
 #include "platform/dmfm.h"
+#include "script/crs_heap.h"
 
 #include <limits.h>
 #include <math.h>
@@ -13,15 +14,17 @@
 #define CRS_VM_SCRATCH_LIMIT (512u * 1024u)
 
 struct crs_vm_frame {
+    const struct crs_program *program;
     const struct crs_function *fn;
     int ip;
-    struct crs_value *locals;
+    struct crs_cell *locals;
+    struct crs_cell **upvalues;
 };
 
 struct crs_vm {
-    const struct crs_program *program;
     struct crs_host *host;
     struct dmfm_arena *scratch;
+    struct dmfm_arena *page;
     struct crs_vm_frame frames[CRS_VM_CALL_DEPTH];
     int depth;
     struct crs_value stack[CRS_VM_STACK_MAX];
@@ -70,22 +73,6 @@ static bool vm_peek(struct crs_vm *vm, struct crs_value *out)
     return true;
 }
 
-static struct crs_value *vm_locals(struct crs_vm *vm)
-{
-    if (vm->depth <= 0 || vm->depth > CRS_VM_CALL_DEPTH) {
-        return NULL;
-    }
-    return vm->frames[vm->depth - 1].locals;
-}
-
-static int vm_current_nlocals(struct crs_vm *vm)
-{
-    if (vm->depth <= 0 || vm->depth > CRS_VM_CALL_DEPTH) {
-        return 0;
-    }
-    return vm->frames[vm->depth - 1].fn->nlocals;
-}
-
 static bool vm_scratch_check(struct crs_vm *vm)
 {
     if (vm->scratch->live_bytes > CRS_VM_SCRATCH_LIMIT) {
@@ -95,16 +82,16 @@ static bool vm_scratch_check(struct crs_vm *vm)
     return true;
 }
 
-static bool vm_push_frame(struct crs_vm *vm, const struct crs_function *fn)
+static bool vm_push_frame(struct crs_vm *vm, const struct crs_program *program,
+                          const struct crs_function *fn, struct crs_cell **upvalues)
 {
     if (vm->depth >= CRS_VM_CALL_DEPTH) {
         vm_error(vm, "maximum call depth exceeded");
         return false;
     }
-    struct crs_value *locals = NULL;
+    struct crs_cell *locals = NULL;
     if (fn->nlocals > 0) {
-        locals = dmfm_arena_calloc(vm->scratch, (size_t)fn->nlocals,
-                                   sizeof(*locals));
+        locals = dmfm_arena_calloc(vm->scratch, (size_t)fn->nlocals, sizeof(*locals));
         if (locals == NULL) {
             vm_error(vm, "out of script scratch memory");
             return false;
@@ -114,10 +101,36 @@ static bool vm_push_frame(struct crs_vm *vm, const struct crs_function *fn)
         return false;
     }
     struct crs_vm_frame *frame = &vm->frames[vm->depth++];
+    frame->program = program;
     frame->fn = fn;
     frame->ip = 0;
     frame->locals = locals;
+    frame->upvalues = upvalues;
     return true;
+}
+
+static bool vm_type_matches(enum crs_type_kind expected, enum crs_value_type actual)
+{
+    switch (expected) {
+    case CRS_TYPE_UNIT:
+        return actual == CRS_VAL_UNIT;
+    case CRS_TYPE_BOOL:
+        return actual == CRS_VAL_BOOL;
+    case CRS_TYPE_I32:
+        return actual == CRS_VAL_I32;
+    case CRS_TYPE_F64:
+        return actual == CRS_VAL_F64;
+    case CRS_TYPE_STRING:
+        return actual == CRS_VAL_STRING;
+    case CRS_TYPE_CHAR:
+        return actual == CRS_VAL_CHAR;
+    case CRS_TYPE_ELEMENT:
+        return actual == CRS_VAL_ELEMENT;
+    case CRS_TYPE_FUNCTION:
+        return actual == CRS_VAL_FUNCTION;
+    default:
+        return false;
+    }
 }
 
 static bool vm_binary_numeric(struct crs_vm *vm, const struct crs_value *a,
@@ -257,46 +270,26 @@ static bool vm_compare(struct crs_vm *vm, const struct crs_value *a,
     return true;
 }
 
-int crs_vm_execute(const struct crs_program *program, struct crs_host *host,
-                   struct dmfm_arena *scratch, int max_steps,
-                   struct crs_vm_result *result)
+static int vm_run_loop(struct crs_vm *vm, struct crs_vm_result *result)
 {
-    if (result != NULL) {
-        dmfm_memset(result, 0, sizeof(*result));
-    }
-    if (program == NULL || host == NULL || scratch == NULL || result == NULL) {
-        return -1;
-    }
-    struct crs_vm vm;
-    dmfm_memset(&vm, 0, sizeof(vm));
-    vm.program = program;
-    vm.host = host;
-    vm.scratch = scratch;
-    vm.max_steps = max_steps > 0 ? max_steps : CRS_VM_DEFAULT_STEPS;
-    if (!vm_push_frame(&vm, &program->main_func)) {
-        snprintf(result->error, sizeof(result->error), "%s", vm.error);
-        result->line = vm.line;
-        result->col = vm.col;
-        return -1;
-    }
-
     bool running = true;
-    while (running && vm.error[0] == '\0') {
-        if (vm.depth <= 0) {
-            vm_error(&vm, "VM has no active frame");
+    while (running && vm->error[0] == '\0') {
+        if (vm->depth <= 0) {
+            vm_error(vm, "VM has no active frame");
             break;
         }
-        struct crs_vm_frame *frame = &vm.frames[vm.depth - 1];
+        struct crs_vm_frame *frame = &vm->frames[vm->depth - 1];
         const struct crs_function *fn = frame->fn;
+        const struct crs_program *program = frame->program;
         if (frame->ip < 0 || frame->ip >= fn->code_len) {
-            vm_error(&vm, "instruction pointer out of range");
+            vm_error(vm, "instruction pointer out of range");
             break;
         }
         const struct crs_instr *ins = &fn->code[frame->ip];
-        vm.line = ins->line;
-        vm.col = ins->col;
-        if (++vm.steps > vm.max_steps) {
-            vm_error(&vm, "execution step limit exceeded");
+        vm->line = ins->line;
+        vm->col = ins->col;
+        if (++vm->steps > vm->max_steps) {
+            vm_error(vm, "execution step limit exceeded");
             break;
         }
         frame->ip++;
@@ -304,61 +297,138 @@ int crs_vm_execute(const struct crs_program *program, struct crs_host *host,
         switch (ins->op) {
         case CRS_OP_CONST:
             if (ins->a < 0 || ins->a >= program->nconstants) {
-                vm_error(&vm, "constant index out of range");
+                vm_error(vm, "constant index out of range");
                 break;
             }
-            vm_push(&vm, program->constants[ins->a]);
+            vm_push(vm, program->constants[ins->a]);
             break;
         case CRS_OP_UNIT:
-            vm_push(&vm, crs_value_unit());
+            vm_push(vm, crs_value_unit());
             break;
-        case CRS_OP_LOAD_LOCAL: {
-            struct crs_value *locals = vm_locals(&vm);
-            int nlocals = vm_current_nlocals(&vm);
-            if (locals == NULL || ins->a < 0 || ins->a >= nlocals) {
-                vm_error(&vm, "local slot out of range");
+        case CRS_OP_LOAD_LOCAL:
+            if (frame->locals == NULL || ins->a < 0 || ins->a >= fn->nlocals) {
+                vm_error(vm, "local slot out of range");
                 break;
             }
-            vm_push(&vm, locals[ins->a]);
+            vm_push(vm, frame->locals[ins->a].value);
             break;
-        }
         case CRS_OP_STORE_LOCAL: {
             struct crs_value v = { 0 };
-            if (!vm_pop(&vm, &v)) {
+            if (!vm_pop(vm, &v)) {
                 break;
             }
-            struct crs_value *locals = vm_locals(&vm);
-            int nlocals = vm_current_nlocals(&vm);
-            if (locals == NULL || ins->a < 0 || ins->a >= nlocals) {
-                vm_error(&vm, "local slot out of range");
+            if (frame->locals == NULL || ins->a < 0 || ins->a >= fn->nlocals) {
+                vm_error(vm, "local slot out of range");
                 break;
             }
-            locals[ins->a] = v;
+            frame->locals[ins->a].value = v;
+            break;
+        }
+        case CRS_OP_LOAD_UPVALUE:
+            if (frame->upvalues == NULL || ins->a < 0 || ins->a >= fn->nupvalues ||
+                frame->upvalues[ins->a] == NULL) {
+                vm_error(vm, "upvalue slot out of range");
+                break;
+            }
+            vm_push(vm, frame->upvalues[ins->a]->value);
+            break;
+        case CRS_OP_STORE_UPVALUE: {
+            struct crs_value v = { 0 };
+            if (!vm_pop(vm, &v)) {
+                break;
+            }
+            if (frame->upvalues == NULL || ins->a < 0 || ins->a >= fn->nupvalues ||
+                frame->upvalues[ins->a] == NULL) {
+                vm_error(vm, "upvalue slot out of range");
+                break;
+            }
+            struct crs_cell *cell = frame->upvalues[ins->a];
+            if (cell->persistent) {
+                struct crs_value promoted;
+                dmfm_memset(&promoted, 0, sizeof(promoted));
+                if (vm->page == NULL || !crs_value_promote(vm->page, &v, &promoted)) {
+                    vm_error(vm, "out of script page memory");
+                    break;
+                }
+                v = promoted;
+            }
+            cell->value = v;
+            break;
+        }
+        case CRS_OP_CLOSURE: {
+            if (ins->a < 0 || ins->a >= program->nfunctions) {
+                vm_error(vm, "closure function index out of range");
+                break;
+            }
+            const struct crs_function *callee = &program->functions[ins->a];
+            struct crs_closure *closure =
+                dmfm_arena_calloc(vm->scratch, 1, sizeof(*closure));
+            if (closure == NULL) {
+                vm_error(vm, "out of script scratch memory");
+                break;
+            }
+            closure->program = program;
+            closure->function_index = ins->a;
+            closure->nupvalues = callee->nupvalues;
+            closure->persistent = false;
+            if (callee->nupvalues > 0) {
+                closure->upvalues = dmfm_arena_calloc(
+                    vm->scratch, (size_t)callee->nupvalues, sizeof(*closure->upvalues));
+                if (closure->upvalues == NULL) {
+                    vm_error(vm, "out of script scratch memory");
+                    break;
+                }
+                for (int i = 0; i < callee->nupvalues; i++) {
+                    const struct crs_upvalue_desc *desc = &callee->upvalues[i];
+                    if (desc->is_local) {
+                        if (frame->locals == NULL || desc->index < 0 ||
+                            desc->index >= fn->nlocals) {
+                            vm_error(vm, "closure local capture out of range");
+                            break;
+                        }
+                        closure->upvalues[i] = &frame->locals[desc->index];
+                    } else {
+                        if (frame->upvalues == NULL || desc->index < 0 ||
+                            desc->index >= fn->nupvalues) {
+                            vm_error(vm, "closure upvalue capture out of range");
+                            break;
+                        }
+                        closure->upvalues[i] = frame->upvalues[desc->index];
+                    }
+                }
+                if (vm->error[0] != '\0') {
+                    break;
+                }
+            }
+            if (!vm_scratch_check(vm)) {
+                break;
+            }
+            vm_push(vm, crs_value_function(closure));
             break;
         }
         case CRS_OP_POP: {
             struct crs_value tmp = { 0 };
-            vm_pop(&vm, &tmp);
+            vm_pop(vm, &tmp);
             break;
         }
         case CRS_OP_DUP: {
             struct crs_value top = { 0 };
-            if (vm_peek(&vm, &top)) {
-                vm_push(&vm, top);
+            if (vm_peek(vm, &top)) {
+                vm_push(vm, top);
             }
             break;
         }
         case CRS_OP_ADD: {
             struct crs_value b = { 0 }, a = { 0 }, out = { 0 };
-            if (!vm_pop(&vm, &b) || !vm_pop(&vm, &a)) {
+            if (!vm_pop(vm, &b) || !vm_pop(vm, &a)) {
                 break;
             }
             if (a.type == CRS_VAL_STRING || b.type == CRS_VAL_STRING) {
-                if (vm_concat_strings(&vm, &a, &b, &out)) {
-                    vm_push(&vm, out);
+                if (vm_concat_strings(vm, &a, &b, &out)) {
+                    vm_push(vm, out);
                 }
-            } else if (vm_binary_numeric(&vm, &a, &b, ins->op, &out)) {
-                vm_push(&vm, out);
+            } else if (vm_binary_numeric(vm, &a, &b, ins->op, &out)) {
+                vm_push(vm, out);
             }
             break;
         }
@@ -367,61 +437,61 @@ int crs_vm_execute(const struct crs_program *program, struct crs_host *host,
         case CRS_OP_DIV:
         case CRS_OP_MOD: {
             struct crs_value b = { 0 }, a = { 0 }, out = { 0 };
-            if (!vm_pop(&vm, &b) || !vm_pop(&vm, &a)) {
+            if (!vm_pop(vm, &b) || !vm_pop(vm, &a)) {
                 break;
             }
-            if (vm_binary_numeric(&vm, &a, &b, ins->op, &out)) {
-                vm_push(&vm, out);
+            if (vm_binary_numeric(vm, &a, &b, ins->op, &out)) {
+                vm_push(vm, out);
             }
             break;
         }
         case CRS_OP_NEG: {
             struct crs_value a = { 0 }, out = { 0 };
-            if (!vm_pop(&vm, &a)) {
+            if (!vm_pop(vm, &a)) {
                 break;
             }
             if (a.type == CRS_VAL_I32) {
                 if (a.as.i32 == INT32_MIN) {
-                    vm_error(&vm, "i32 arithmetic overflow");
+                    vm_error(vm, "i32 arithmetic overflow");
                     break;
                 }
                 out = crs_value_i32(-a.as.i32);
             } else if (a.type == CRS_VAL_F64) {
                 out = crs_value_f64(-a.as.f64);
             } else {
-                vm_error(&vm, "unary '-' requires i32 or f64");
+                vm_error(vm, "unary '-' requires i32 or f64");
                 break;
             }
-            vm_push(&vm, out);
+            vm_push(vm, out);
             break;
         }
         case CRS_OP_NOT: {
             struct crs_value a = { 0 }, out = { 0 };
-            if (!vm_pop(&vm, &a)) {
+            if (!vm_pop(vm, &a)) {
                 break;
             }
             if (a.type != CRS_VAL_BOOL) {
-                vm_error(&vm, "unary '!' requires bool");
+                vm_error(vm, "unary '!' requires bool");
                 break;
             }
             out = crs_value_bool(!a.as.boolean);
-            vm_push(&vm, out);
+            vm_push(vm, out);
             break;
         }
         case CRS_OP_TO_STRING: {
             struct crs_value v = { 0 };
-            if (!vm_pop(&vm, &v)) {
+            if (!vm_pop(vm, &v)) {
                 break;
             }
-            char *s = crs_value_to_string(vm.scratch, &v);
+            char *s = crs_value_to_string(vm->scratch, &v);
             if (s == NULL) {
-                vm_error(&vm, "out of script scratch memory");
+                vm_error(vm, "out of script scratch memory");
                 break;
             }
-            if (!vm_scratch_check(&vm)) {
+            if (!vm_scratch_check(vm)) {
                 break;
             }
-            vm_push(&vm, crs_value_string(s));
+            vm_push(vm, crs_value_string(s));
             break;
         }
         case CRS_OP_EQ:
@@ -431,17 +501,17 @@ int crs_vm_execute(const struct crs_program *program, struct crs_host *host,
         case CRS_OP_GT:
         case CRS_OP_GE: {
             struct crs_value b = { 0 }, a = { 0 }, out = { 0 };
-            if (!vm_pop(&vm, &b) || !vm_pop(&vm, &a)) {
+            if (!vm_pop(vm, &b) || !vm_pop(vm, &a)) {
                 break;
             }
-            if (vm_compare(&vm, &a, &b, ins->op, &out)) {
-                vm_push(&vm, out);
+            if (vm_compare(vm, &a, &b, ins->op, &out)) {
+                vm_push(vm, out);
             }
             break;
         }
         case CRS_OP_JUMP:
             if (ins->a < 0 || ins->a > fn->code_len) {
-                vm_error(&vm, "jump target out of range");
+                vm_error(vm, "jump target out of range");
                 break;
             }
             frame->ip = ins->a;
@@ -449,17 +519,17 @@ int crs_vm_execute(const struct crs_program *program, struct crs_host *host,
         case CRS_OP_JUMP_IF_FALSE:
         case CRS_OP_JUMP_IF_TRUE: {
             struct crs_value v = { 0 };
-            if (!vm_pop(&vm, &v)) {
+            if (!vm_pop(vm, &v)) {
                 break;
             }
             if (v.type != CRS_VAL_BOOL) {
-                vm_error(&vm, "branch condition must be bool");
+                vm_error(vm, "branch condition must be bool");
                 break;
             }
             bool jump = ins->op == CRS_OP_JUMP_IF_FALSE ? !v.as.boolean : v.as.boolean;
             if (jump) {
                 if (ins->a < 0 || ins->a > fn->code_len) {
-                    vm_error(&vm, "jump target out of range");
+                    vm_error(vm, "jump target out of range");
                     break;
                 }
                 frame->ip = ins->a;
@@ -468,94 +538,203 @@ int crs_vm_execute(const struct crs_program *program, struct crs_host *host,
         }
         case CRS_OP_CALL: {
             if (ins->a < 0 || ins->a >= program->nfunctions) {
-                vm_error(&vm, "function index out of range");
+                vm_error(vm, "function index out of range");
                 break;
             }
             const struct crs_function *callee = &program->functions[ins->a];
             if (ins->b != callee->nparams || ins->b < 0 || ins->b > 16) {
-                vm_error(&vm, "argument count mismatch");
+                vm_error(vm, "argument count mismatch");
                 break;
             }
             struct crs_value argv[16] = { { 0 } };
             for (int i = ins->b - 1; i >= 0; i--) {
-                if (!vm_pop(&vm, &argv[i])) {
+                if (!vm_pop(vm, &argv[i])) {
                     break;
                 }
             }
-            if (vm.error[0] != '\0') {
+            if (vm->error[0] != '\0') {
                 break;
             }
-            if (!vm_push_frame(&vm, callee)) {
+            if (!vm_push_frame(vm, program, callee, NULL)) {
                 break;
             }
-            struct crs_value *locals = vm.frames[vm.depth - 1].locals;
+            struct crs_vm_frame *nf = &vm->frames[vm->depth - 1];
             for (int i = 0; i < callee->nparams; i++) {
-                if (locals != NULL && i < callee->nlocals) {
-                    locals[i] = argv[i];
+                if (nf->locals != NULL && i < callee->nlocals) {
+                    nf->locals[i].value = argv[i];
+                }
+            }
+            break;
+        }
+        case CRS_OP_CALL_VALUE: {
+            if (ins->a < 0 || ins->a > 16) {
+                vm_error(vm, "call argument count invalid");
+                break;
+            }
+            struct crs_value argv[16] = { { 0 } };
+            for (int i = ins->a - 1; i >= 0; i--) {
+                if (!vm_pop(vm, &argv[i])) {
+                    break;
+                }
+            }
+            struct crs_value callee_val = { 0 };
+            if (vm->error[0] == '\0' && !vm_pop(vm, &callee_val)) {
+                break;
+            }
+            if (vm->error[0] != '\0') {
+                break;
+            }
+            if (callee_val.type != CRS_VAL_FUNCTION || callee_val.as.closure == NULL) {
+                vm_error(vm, "attempt to call non-function value");
+                break;
+            }
+            const struct crs_closure *closure = callee_val.as.closure;
+            if (closure->program == NULL || closure->function_index < 0 ||
+                closure->function_index >= closure->program->nfunctions) {
+                vm_error(vm, "invalid function value");
+                break;
+            }
+            const struct crs_function *callee =
+                &closure->program->functions[closure->function_index];
+            if (ins->a != callee->nparams) {
+                vm_error(vm, "argument count mismatch");
+                break;
+            }
+            if (!vm_push_frame(vm, closure->program, callee, closure->upvalues)) {
+                break;
+            }
+            struct crs_vm_frame *nf = &vm->frames[vm->depth - 1];
+            for (int i = 0; i < callee->nparams; i++) {
+                if (nf->locals != NULL && i < callee->nlocals) {
+                    nf->locals[i].value = argv[i];
                 }
             }
             break;
         }
         case CRS_OP_HOST_CALL: {
             if (ins->b < 0 || ins->b > 8) {
-                vm_error(&vm, "host call argument count invalid");
+                vm_error(vm, "host call argument count invalid");
                 break;
             }
             struct crs_value args[8] = { { 0 } };
             for (int i = ins->b - 1; i >= 0; i--) {
-                if (!vm_pop(&vm, &args[i])) {
+                if (!vm_pop(vm, &args[i])) {
                     break;
                 }
             }
-            if (vm.error[0] != '\0') {
+            if (vm->error[0] != '\0') {
                 break;
             }
             struct crs_value out = crs_value_unit();
             char herr[160];
             herr[0] = '\0';
-            int rc = crs_host_call(vm.host, vm.scratch, (enum crs_host_method)ins->a,
+            int rc = crs_host_call(vm->host, vm->scratch, (enum crs_host_method)ins->a,
                                    args, ins->b, &out, herr, sizeof(herr));
             if (rc != 0) {
-                vm_error(&vm, herr[0] != '\0' ? herr : "host call failed");
+                vm_error(vm, herr[0] != '\0' ? herr : "host call failed");
                 break;
             }
-            if (!vm_scratch_check(&vm)) {
+            if (!vm_scratch_check(vm)) {
                 break;
             }
-            vm_push(&vm, out);
+            vm_push(vm, out);
             break;
         }
         case CRS_OP_RETURN: {
             struct crs_value ret = { 0 };
-            if (!vm_pop(&vm, &ret)) {
+            if (!vm_pop(vm, &ret)) {
                 break;
             }
-            enum crs_type_kind expected = frame->fn->return_type;
-            if (expected != CRS_TYPE_ERROR && (int)ret.type != (int)expected) {
-                vm_error(&vm, "function returned a value of the wrong type");
+            if (!vm_type_matches(fn->return_type, ret.type)) {
+                vm_error(vm, "function returned a value of the wrong type");
                 break;
             }
-            vm.depth--;
-            if (vm.depth < 0) {
+            vm->depth--;
+            if (vm->depth == 0) {
                 running = false;
                 break;
             }
-            vm_push(&vm, ret);
+            vm_push(vm, ret);
             break;
         }
         case CRS_OP_HALT:
             running = false;
             break;
         default:
-            vm_error(&vm, "unknown bytecode opcode");
+            vm_error(vm, "unknown bytecode opcode");
             break;
         }
     }
 
-    result->ok = vm.error[0] == '\0';
-    result->steps = vm.steps;
-    result->line = vm.line;
-    result->col = vm.col;
-    snprintf(result->error, sizeof(result->error), "%s", vm.error);
+    result->ok = vm->error[0] == '\0';
+    result->steps = vm->steps;
+    result->line = vm->line;
+    result->col = vm->col;
+    snprintf(result->error, sizeof(result->error), "%s", vm->error);
     return result->ok ? 0 : -1;
+}
+
+static void vm_init(struct crs_vm *vm, struct crs_host *host,
+                    struct dmfm_arena *scratch, struct dmfm_arena *page,
+                    int max_steps)
+{
+    dmfm_memset(vm, 0, sizeof(*vm));
+    vm->host = host;
+    vm->scratch = scratch;
+    vm->page = page;
+    vm->max_steps = max_steps > 0 ? max_steps : CRS_VM_DEFAULT_STEPS;
+}
+
+int crs_vm_execute(const struct crs_program *program, struct crs_host *host,
+                   struct dmfm_arena *scratch, struct dmfm_arena *page, int max_steps,
+                   struct crs_vm_result *result)
+{
+    if (result != NULL) {
+        dmfm_memset(result, 0, sizeof(*result));
+    }
+    if (program == NULL || host == NULL || scratch == NULL || result == NULL) {
+        return -1;
+    }
+    struct crs_vm vm;
+    vm_init(&vm, host, scratch, page, max_steps);
+    if (!vm_push_frame(&vm, program, &program->main_func, NULL)) {
+        result->ok = false;
+        result->line = vm.line;
+        result->col = vm.col;
+        snprintf(result->error, sizeof(result->error), "%s", vm.error);
+        return -1;
+    }
+    return vm_run_loop(&vm, result);
+}
+
+int crs_vm_call_closure(const struct crs_closure *closure, struct crs_host *host,
+                        struct dmfm_arena *scratch, struct dmfm_arena *page,
+                        int max_steps, struct crs_vm_result *result)
+{
+    if (result != NULL) {
+        dmfm_memset(result, 0, sizeof(*result));
+    }
+    if (closure == NULL || closure->program == NULL || host == NULL ||
+        scratch == NULL || result == NULL) {
+        return -1;
+    }
+    if (closure->function_index < 0 ||
+        closure->function_index >= closure->program->nfunctions) {
+        snprintf(result->error, sizeof(result->error), "invalid callback function");
+        return -1;
+    }
+    const struct crs_function *fn = &closure->program->functions[closure->function_index];
+    if (fn->nparams != 0) {
+        snprintf(result->error, sizeof(result->error),
+                 "event callbacks must take no arguments");
+        return -1;
+    }
+    struct crs_vm vm;
+    vm_init(&vm, host, scratch, page, max_steps);
+    if (!vm_push_frame(&vm, closure->program, fn, closure->upvalues)) {
+        result->ok = false;
+        snprintf(result->error, sizeof(result->error), "%s", vm.error);
+        return -1;
+    }
+    return vm_run_loop(&vm, result);
 }

@@ -51,7 +51,7 @@ NaviNet writes its settings, bookmarks, screenshots and logs under `NaviNet/data
 - **Handheld UI** — gamepad pointer, US-style QWERTY on-screen keyboard (number row on top, shifted US symbols, symbols layer for extras), smooth scrolling with double-tap L1/R1 jump-to-top/bottom quick-scroll, dirty-rect redraws, low idle CPU and a single stripped ARM binary.
 - **Find on page** — X opens a bottom-right find box; START runs the search and cycles matches, B closes find. Matches are highlighted in high-contrast amber/orange with black text and the current match scrolls into view.
 - **Lightweight memory hardening** — checked allocations, canaries, pointer bounds and quarantined frees (DMFM) are enabled in the shipped ARM build with negligible overhead; an optional guard-page mode (`NAVINET_DMFM_GUARD=1`) tightens use-after-free/overflow detection for debugging.
-- **CRustScript scripting (v0.1)** — inline `<SCRIPT TYPE="text/crustscript">` pages can run a compact statically typed, Rust-inspired browser scripting language: functions and recursion, `let`/`mut`, local type inference, `bool`/`i32`/`f64`/`String`/`char`, `if`/`while`, checked integer arithmetic, string concatenation, and basic DOM manipulation (`document.write`, `get_element_by_id`, element text, attributes, visibility, create/append/remove). The built-in **CRustScript Playground** (`navinet://playground`, linked from the start page) provides editable samples, live console output, compile/runtime diagnostics and execution stats.
+- **CRustScript scripting** — inline `<SCRIPT TYPE="text/crustscript">` and external `SRC="main.crs"` pages run a compact statically typed, Rust-inspired browser scripting language: functions/recursion, first-class functions and closures with captured cells, function types (`fn(i32) -> i32`), `let`/`mut`, local type inference, `bool`/`i32`/`f64`/`String`/`char`, `if`/`while`, checked integer arithmetic, string concatenation, basic DOM manipulation (`document.write`, `get_element_by_id`, element text, attributes, visibility, create/append/remove), and synchronous DOM events (`click`, `change`, `submit`, `focus`, `blur`, `mouseover`, `mouseout`, `load`) registered with `Element.on(name, callback)`. The built-in **CRustScript Playground** (`navinet://playground`, linked from the start page) provides editable samples including a live click-event demo, console output, compile/runtime diagnostics and execution stats.
 
 ## Controls
 
@@ -124,14 +124,15 @@ theme=Default
 - Bundled fonts cover BMP glyphs only: no supplementary-plane Material Design icons (`U+F0001–F1AF0`), general emoji or CJK; missing codepoints show `?`, and complex text shaping is not implemented.
 - Page downloads are synchronous with a 2 MB page cap, 1.5 MB per-image cap, 20 images/page and an 8 MB decoded-image budget.
 - Modern sites may still render poorly or fail if they require JavaScript, cookies, POST, modern CSS or unsupported TLS/HTTP features.
-- CRustScript v0.1 is an inline-scripting vertical slice: collections, closures, structs/enums, generics, traits, pattern matching, DOM events, timers and external `.crs` files are deferred. Only `<SCRIPT TYPE="text/crustscript">` inline blocks are recognized; `document.get_element_by_id()` returns `Element` directly (runtime error if missing) until `Option` lands. The built-in `str(value)` helper converts primitive values to `String` for console output.
+- CRustScript collections/iterators, structs/enums, `Option`/`Result`, pattern matching, generics, traits and timers are deferred to later passes. `document.get_element_by_id()` returns `Element` directly (runtime error if missing) until `Option` lands. The built-in `str(value)` helper converts primitive values to `String` for console output.
+- CRustScript external scripts are limited to 8 files and 64 KB each; `SRC` bodies ignore inline content, relative URLs resolve against the document/base URL, and fetch errors are reported without stopping remaining inline scripts. Event callbacks are synchronous `fn() -> ()` closures; event arguments, `preventDefault`, and handler removal are not implemented yet. Only block-level elements and form controls/forms with IDs expose DOM handles.
 
 ## Build from source
 
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross-compile build/arm/navinet
-make test-host         # 20 native test suites + 180-degree blit check
+make test-host         # 21 native test suites + 180-degree blit check
 make package           # copy stripped ARM binary into app/
 make dist              # build dist/NaviNet.zip
 ```
@@ -162,10 +163,10 @@ device notes and soak results in [`docs/DEVICE.md`](docs/DEVICE.md).
 
 - **Pure C11** — no C++, no JavaScript, no SDL, no UI toolkit.
 - Vendored C dependencies statically linked: **Gumbo 0.10.1** (HTML5-tolerant parser), **mbedTLS 3.6.2** (client-only TLS 1.2/1.3 config), **stb_image v2.34** (image decoding).
-- Single stripped ARM binary, ~3.9 MB; release zip ~1.6 MB; only libc/libm linked dynamically.
+- Single stripped ARM binary, ~4.0 MB; release zip ~1.6 MB; only libc/libm linked dynamically.
 - 640×480 32bpp framebuffer with 180° panel rotation, dirty-rect partial redraws, scroll-shifting backbuffer updates, raw evdev input without grabbing input.
 - First-party code uses the DMFM checked memory layer (headers/canaries, interval registry, bounded quarantined frees, tracked scope arenas); vendored libraries and the framebuffer mmap stay on raw libc.
-- CRustScript is implemented in pure C11 under `src/script/` as lexer → parser/AST → static type checker → bytecode compiler → bounded stack VM, plus a host bridge to the real document block tree and a playground page. Compile/scratch/page sandboxes use DMFM arenas.
+- CRustScript is implemented in pure C11 under `src/script/` as lexer → parser/AST → static type checker → bytecode compiler → bounded stack VM, plus a host bridge to the real document block tree and a playground page. Closures use shared upvalue cells; a page-scoped persistent runtime keeps callback closures/programs alive with DMFM compile/scratch/page arenas and promotes callback values into the page arena.
 - Fonts and themes are generated into C data at build/dev time; runtime uses no external font parser or TOML parser.
 
 ## Credits & license

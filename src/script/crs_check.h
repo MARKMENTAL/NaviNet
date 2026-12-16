@@ -3,6 +3,6 @@
 
 #include "script/crs_ast.h"
 
-int crs_check(struct crs_ast *ast, struct crs_diag *diag);
+int crs_check(struct crs_ast *ast, struct dmfm_arena *arena, struct crs_diag *diag);
 
 #endif

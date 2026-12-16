@@ -10,6 +10,7 @@
 #include <stddef.h>
 
 struct form_control;
+struct crs_runtime;
 
 #define BROWSER_URL_MAX 2048
 #define BROWSER_HISTORY_MAX 32
@@ -134,6 +135,9 @@ struct browser {
     char *history[BROWSER_HISTORY_MAX];
     int history_count;
     int history_index;
+
+    struct crs_runtime *script_runtime;
+    uint32_t hover_event_element;
 };
 
 void browser_init(struct browser *b, struct document *doc, int screen_w, int screen_h);

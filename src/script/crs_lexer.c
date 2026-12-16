@@ -199,6 +199,8 @@ static enum crs_token_kind punct_kind(const char *s, size_t len, size_t *used)
         return CRS_TOK_GT;
     case '!':
         return CRS_TOK_BANG;
+    case '|':
+        return CRS_TOK_PIPE;
     default:
         return CRS_TOK_ERROR;
     }
