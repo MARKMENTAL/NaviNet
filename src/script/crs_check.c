@@ -484,6 +484,50 @@ static const struct crs_type *check_builtin_method(struct checker *c, struct crs
                          crs_type_describe(rtype, buf, sizeof(buf)), name);
             return crs_type_of(CRS_TYPE_ERROR);
         }
+    } else if (crs_type_is(rtype, CRS_TYPE_RNG)) {
+        if (strcmp(name, "random_range") == 0) {
+            mutating = true;
+            if (nargs != 1 || args == NULL) {
+                goto bad_args;
+            }
+            const struct crs_type *rt = check_expr(c, args->expr);
+            if (c->failed) {
+                return crs_type_of(CRS_TYPE_ERROR);
+            }
+            if (!crs_type_is(rt, CRS_TYPE_RANGE) || rt->nargs != 1 ||
+                (!crs_type_is(rt->args[0], CRS_TYPE_I32) &&
+                 !crs_type_is(rt->args[0], CRS_TYPE_F64))) {
+                char buf[96];
+                checker_fail(c, args->expr->line, args->expr->col,
+                             "random_range expects a Range<i32> or Range<f64>, found %s",
+                             crs_type_describe(rt, buf, sizeof(buf)));
+                return crs_type_of(CRS_TYPE_ERROR);
+            }
+            id = CRS_BM_RNG_RANDOM_RANGE;
+            result = rt->args[0];
+        } else if (strcmp(name, "random") == 0) {
+            mutating = true;
+            if (nargs != 0) {
+                goto bad_args;
+            }
+            id = CRS_BM_RNG_RANDOM;
+            result = crs_type_of(CRS_TYPE_F64);
+        } else if (strcmp(name, "random_bool") == 0) {
+            mutating = true;
+            if (nargs != 1 || args == NULL) {
+                goto bad_args;
+            }
+            if (!check_arg(c, args->expr, crs_type_of(CRS_TYPE_F64), "method argument")) {
+                goto fail;
+            }
+            id = CRS_BM_RNG_RANDOM_BOOL;
+            result = crs_type_of(CRS_TYPE_BOOL);
+        } else {
+            char buf[96];
+            checker_fail(c, e->line, e->col, "unknown %s method '%s'",
+                         crs_type_describe(rtype, buf, sizeof(buf)), name);
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
     }
 
     if (mutating && !expr_root_mutable(c, e->as.method.receiver)) {
@@ -511,7 +555,8 @@ static const struct crs_type *check_method(struct checker *c, struct crs_expr *e
         return crs_type_of(CRS_TYPE_ERROR);
     }
     if (crs_type_is(rtype, CRS_TYPE_VEC) || crs_type_is(rtype, CRS_TYPE_ARRAY) ||
-        crs_type_is(rtype, CRS_TYPE_MAP) || crs_type_is(rtype, CRS_TYPE_ITERATOR)) {
+        crs_type_is(rtype, CRS_TYPE_MAP) || crs_type_is(rtype, CRS_TYPE_ITERATOR) ||
+        crs_type_is(rtype, CRS_TYPE_RNG)) {
         return check_builtin_method(c, e, rtype);
     }
     if (!crs_type_is(rtype, CRS_TYPE_DOCUMENT) && !crs_type_is(rtype, CRS_TYPE_ELEMENT)) {
@@ -1173,7 +1218,8 @@ static const struct crs_type *check_expr_expected(struct checker *c, struct crs_
     }
     if (e != NULL && expected != NULL &&
         (e->kind == CRS_EXPR_VEC_LITERAL || e->kind == CRS_EXPR_ARRAY_LITERAL ||
-         e->kind == CRS_EXPR_TUPLE || e->kind == CRS_EXPR_STATIC_CALL)) {
+         e->kind == CRS_EXPR_TUPLE || e->kind == CRS_EXPR_STATIC_CALL ||
+         e->kind == CRS_EXPR_RANGE)) {
         e->type = expected;
     }
     return check_expr(c, e);
@@ -1310,6 +1356,37 @@ static const struct crs_type *check_expr(struct checker *c, struct crs_expr *e)
         type = base->args[e->as.tuple_field.index];
         break;
     }
+    case CRS_EXPR_RANGE: {
+        const struct crs_type *bound_expected = NULL;
+        if (e->type != NULL && crs_type_is(e->type, CRS_TYPE_RANGE) &&
+            e->type->nargs == 1) {
+            bound_expected = e->type->args[0];
+        }
+        const struct crs_type *st =
+            check_expr_expected(c, e->as.range.start, bound_expected);
+        if (c->failed) {
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        if (!crs_type_is(st, CRS_TYPE_I32) && !crs_type_is(st, CRS_TYPE_F64)) {
+            char buf[80];
+            checker_fail(c, e->as.range.start->line, e->as.range.start->col,
+                         "range bounds must be i32 or f64, found %s",
+                         crs_type_describe(st, buf, sizeof(buf)));
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        const struct crs_type *et =
+            check_expr_expected(c, e->as.range.end, st);
+        if (c->failed) {
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        if (!check_same_type(c, e->as.range.end->line, e->as.range.end->col, et, st,
+                             "range bound")) {
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        const struct crs_type *args[1] = { st };
+        type = crs_type_ctor(c->arena, CRS_TYPE_RANGE, args, 1);
+        break;
+    }
     case CRS_EXPR_STATIC_CALL: {
         if (e->as.static_call.nargs != 0) {
             checker_fail(c, e->line, e->col, "%s::%s takes no arguments",
@@ -1343,6 +1420,12 @@ static const struct crs_type *check_expr(struct checker *c, struct crs_expr *e)
             checker_fail(c, e->line, e->col,
                          "cannot infer Map type for Map::new(); add a type annotation");
             return crs_type_of(CRS_TYPE_ERROR);
+        }
+        if (strcmp(e->as.static_call.type_name, "rand") == 0 &&
+            strcmp(e->as.static_call.name, "rng") == 0) {
+            e->as.static_call.builtin_id = CRS_BM_STATIC_RAND_RNG;
+            type = crs_type_of(CRS_TYPE_RNG);
+            break;
         }
         checker_fail(c, e->line, e->col, "unknown static method '%s::%s'",
                      e->as.static_call.type_name, e->as.static_call.name);

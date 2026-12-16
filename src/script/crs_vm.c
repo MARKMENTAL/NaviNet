@@ -3,6 +3,7 @@
 #include "platform/dmfm.h"
 #include "script/crs_builtins.h"
 #include "script/crs_heap.h"
+#include "script/crs_rand.h"
 
 #include <limits.h>
 #include <math.h>
@@ -160,6 +161,10 @@ static bool vm_type_matches(enum crs_type_kind expected, enum crs_value_type act
         return actual == CRS_VAL_ENUM;
     case CRS_TYPE_ITERATOR:
         return actual == CRS_VAL_ITERATOR;
+    case CRS_TYPE_RNG:
+        return actual == CRS_VAL_RNG;
+    case CRS_TYPE_RANGE:
+        return actual == CRS_VAL_RANGE;
     default:
         return false;
     }
@@ -668,6 +673,15 @@ static bool vm_builtin_static(struct crs_vm *vm, int id, int elem_kind,
         *out = crs_value_map(map);
         return true;
     }
+    if (id == CRS_BM_STATIC_RAND_RNG) {
+        struct crs_rng *rng = crs_rng_create(vm->scratch);
+        if (rng == NULL) {
+            vm_error(vm, "out of script scratch memory");
+            return false;
+        }
+        *out = crs_value_rng(rng);
+        return vm_scratch_check(vm);
+    }
     vm_error(vm, "unknown static builtin");
     return false;
 }
@@ -1144,6 +1158,62 @@ static bool vm_builtin_call(struct crs_vm *vm, int id, const struct crs_value *a
             break;
         }
     }
+    if (recv->type == CRS_VAL_RNG) {
+        if (recv->as.rng == NULL) {
+            vm_error(vm, "invalid random generator");
+            return false;
+        }
+        struct crs_rng *rng = recv->as.rng;
+        char err[160];
+        err[0] = '\0';
+        if (id == CRS_BM_RNG_RANDOM_RANGE) {
+            if (nargs != 2 || args[1].type != CRS_VAL_RANGE ||
+                args[1].as.range == NULL) {
+                vm_error(vm, "random_range expects a range");
+                return false;
+            }
+            struct crs_range *range = args[1].as.range;
+            if (range->is_f64) {
+                double v = 0.0;
+                if (!crs_rng_f64_range(rng, range->start_f64, range->end_f64,
+                                       range->inclusive, &v, err, sizeof(err))) {
+                    vm_error(vm, err[0] != '\0' ? err : "random_range failed");
+                    return false;
+                }
+                *out = crs_value_f64(v);
+                return true;
+            }
+            int32_t v = 0;
+            if (!crs_rng_i32_range(rng, range->start_i32, range->end_i32,
+                                   range->inclusive, &v, err, sizeof(err))) {
+                vm_error(vm, err[0] != '\0' ? err : "random_range failed");
+                return false;
+            }
+            *out = crs_value_i32(v);
+            return true;
+        }
+        if (id == CRS_BM_RNG_RANDOM) {
+            if (nargs != 1) {
+                vm_error(vm, "random expects no arguments");
+                return false;
+            }
+            *out = crs_value_f64(crs_rng_f64(rng));
+            return true;
+        }
+        if (id == CRS_BM_RNG_RANDOM_BOOL) {
+            if (nargs != 2 || args[1].type != CRS_VAL_F64) {
+                vm_error(vm, "random_bool expects a float probability");
+                return false;
+            }
+            bool b = false;
+            if (!crs_rng_bool(rng, args[1].as.f64, &b, err, sizeof(err))) {
+                vm_error(vm, err[0] != '\0' ? err : "random_bool failed");
+                return false;
+            }
+            *out = crs_value_bool(b);
+            return true;
+        }
+    }
     vm_error(vm, "invalid builtin method call");
     return false;
 }
@@ -1437,6 +1507,38 @@ static void vm_exec_step(struct crs_vm *vm)
             break;
         }
         vm_push(vm, crs_value_tuple(tuple));
+        break;
+    }
+    case CRS_OP_MAKE_RANGE: {
+        struct crs_value end = { 0 }, start = { 0 };
+        if (!vm_pop(vm, &end) || !vm_pop(vm, &start)) {
+            break;
+        }
+        if (start.type != end.type ||
+            (start.type != CRS_VAL_I32 && start.type != CRS_VAL_F64)) {
+            vm_error(vm, "range bounds require matching i32 or f64 values");
+            break;
+        }
+        struct crs_range *range = dmfm_arena_calloc(vm->scratch, 1, sizeof(*range));
+        if (range == NULL) {
+            vm_error(vm, "out of script scratch memory");
+            break;
+        }
+        range->inclusive = ins->a != 0;
+        range->persistent = false;
+        if (start.type == CRS_VAL_I32) {
+            range->is_f64 = false;
+            range->start_i32 = start.as.i32;
+            range->end_i32 = end.as.i32;
+        } else {
+            range->is_f64 = true;
+            range->start_f64 = start.as.f64;
+            range->end_f64 = end.as.f64;
+        }
+        if (!vm_scratch_check(vm)) {
+            break;
+        }
+        vm_push(vm, crs_value_range(range));
         break;
     }
     case CRS_OP_MAKE_ENUM: {

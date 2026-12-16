@@ -64,7 +64,7 @@ let TOTAL: i32 = 60;
 mut phase: i32 = 0;
 mut countdown: i32 = 3;
 mut race_clock: i32 = 0;
-mut seed: i32 = 2027;
+let mut rng = rand::rng();
 mut finish_count: i32 = 0;
 mut winner: i32 = -1;
 mut fastest_tenths: i32 = 0;
@@ -91,7 +91,12 @@ let ticker = set_interval(250, || {
             } else {
                 phase = 1;
                 status_el.set_text("GREEN FLAG - LAP 1/5");
-                log_lines.push("Lights out! Race start.");
+                let start_roll = rng.random();
+                if start_roll > 0.5 {
+                    log_lines.push("Lights out! Clean start.");
+                } else {
+                    log_lines.push("Lights out! Tire smoke!");
+                }
                 if log_lines.len() > 5 {
                     log_lines.remove(0);
                 }
@@ -102,13 +107,19 @@ let ticker = set_interval(250, || {
             mut ci: i32 = 0;
             while ci < 5 {
                 if finish_pos[ci] == 0 {
-                    seed = (seed * 1103 + 12345) % 65536;
-                    let roll = seed % 100;
+                    let roll = rng.random_range(1..=100);
                     mut gain: i32 = 1;
                     if roll >= 75 {
                         gain = 3;
                     } else if roll >= 35 {
                         gain = 2;
+                    }
+                    if rng.random_bool(0.05) {
+                        gain = gain + 1;
+                        log_lines.push("Slipstream: " + car_name[ci]);
+                        if log_lines.len() > 5 {
+                            log_lines.remove(0);
+                        }
                     }
                     let old_progress = progress[ci];
                     let new_progress = old_progress + gain;

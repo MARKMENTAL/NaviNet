@@ -137,6 +137,14 @@ static enum crs_token_kind keyword_kind(const char *s, size_t len)
 static enum crs_token_kind punct_kind(const char *s, size_t len, size_t *used)
 {
     *used = 1;
+    if (len >= 3 && s[0] == '.' && s[1] == '.' && s[2] == '=') {
+        *used = 3;
+        return CRS_TOK_DOTDOTEQ;
+    }
+    if (len >= 2 && s[0] == '.' && s[1] == '.') {
+        *used = 2;
+        return CRS_TOK_DOTDOT;
+    }
     if (len >= 2) {
         if (s[0] == '-' && s[1] == '>') {
             *used = 2;

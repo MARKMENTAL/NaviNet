@@ -15,6 +15,8 @@ struct crs_tuple;
 struct crs_map;
 struct crs_enum;
 struct crs_iterator;
+struct crs_rng;
+struct crs_range;
 
 enum crs_value_type {
     CRS_VAL_UNIT = 0,
@@ -31,6 +33,8 @@ enum crs_value_type {
     CRS_VAL_MAP,
     CRS_VAL_ENUM,
     CRS_VAL_ITERATOR,
+    CRS_VAL_RNG,
+    CRS_VAL_RANGE,
 };
 
 struct crs_value {
@@ -48,6 +52,8 @@ struct crs_value {
         struct crs_map *map;
         struct crs_enum *enum_val;
         struct crs_iterator *iter;
+        struct crs_rng *rng;
+        struct crs_range *range;
     } as;
 };
 
@@ -117,6 +123,21 @@ struct crs_iterator {
     struct crs_iterator *upstream;
     struct crs_value closure;
     bool has_closure;
+    bool persistent;
+};
+
+struct crs_rng {
+    uint64_t state;
+    bool persistent;
+};
+
+struct crs_range {
+    bool inclusive;
+    bool is_f64;
+    int32_t start_i32;
+    int32_t end_i32;
+    double start_f64;
+    double end_f64;
     bool persistent;
 };
 
@@ -229,6 +250,22 @@ static inline struct crs_value crs_value_iterator(struct crs_iterator *iter)
     struct crs_value v;
     v.type = CRS_VAL_ITERATOR;
     v.as.iter = iter;
+    return v;
+}
+
+static inline struct crs_value crs_value_rng(struct crs_rng *rng)
+{
+    struct crs_value v;
+    v.type = CRS_VAL_RNG;
+    v.as.rng = rng;
+    return v;
+}
+
+static inline struct crs_value crs_value_range(struct crs_range *range)
+{
+    struct crs_value v;
+    v.type = CRS_VAL_RANGE;
+    v.as.range = range;
     return v;
 }
 

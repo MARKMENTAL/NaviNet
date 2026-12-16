@@ -215,6 +215,12 @@ static const struct crs_type *parse_type(struct parser *p)
         type = CRS_TYPE_ITERATOR;
         generic = CRS_TYPE_ITERATOR;
         generic_nargs = 1;
+    } else if (len == 3 && memcmp(s, "Rng", 3) == 0) {
+        type = CRS_TYPE_RNG;
+    } else if (len == 5 && memcmp(s, "Range", 5) == 0) {
+        type = CRS_TYPE_RANGE;
+        generic = CRS_TYPE_RANGE;
+        generic_nargs = 1;
     } else {
         char name[40];
         size_t n = len < sizeof(name) - 1 ? len : sizeof(name) - 1;
@@ -1108,7 +1114,7 @@ static enum crs_binop token_to_binop(enum crs_token_kind kind)
     }
 }
 
-static struct crs_expr *parse_expr(struct parser *p, int min_prec)
+static struct crs_expr *parse_binary_expr(struct parser *p, int min_prec)
 {
     struct crs_expr *left = parse_unary(p);
     if (p->failed) {
@@ -1138,6 +1144,37 @@ static struct crs_expr *parse_expr(struct parser *p, int min_prec)
         b->as.binary.left = left;
         b->as.binary.right = right;
         left = b;
+    }
+    return left;
+}
+
+static struct crs_expr *parse_expr(struct parser *p, int min_prec)
+{
+    struct crs_expr *left = parse_binary_expr(p, min_prec);
+    if (p->failed) {
+        return NULL;
+    }
+    if (min_prec == 0 &&
+        (token_is(p, CRS_TOK_DOTDOT) || token_is(p, CRS_TOK_DOTDOTEQ))) {
+        bool inclusive = token_is(p, CRS_TOK_DOTDOTEQ);
+        int line = p->tok.line;
+        int col = p->tok.col;
+        parser_advance(p);
+        struct crs_expr *right = parse_binary_expr(p, 0);
+        if (p->failed) {
+            return NULL;
+        }
+        struct crs_expr *r = ast_alloc(p, sizeof(*r));
+        if (r == NULL) {
+            return NULL;
+        }
+        r->kind = CRS_EXPR_RANGE;
+        r->line = line;
+        r->col = col;
+        r->as.range.start = left;
+        r->as.range.end = right;
+        r->as.range.inclusive = inclusive;
+        return r;
     }
     return left;
 }
@@ -1485,6 +1522,10 @@ static struct crs_stmt *parse_statement(struct parser *p)
     if (token_is(p, CRS_TOK_LET) || token_is(p, CRS_TOK_MUT)) {
         bool is_mut = token_is(p, CRS_TOK_MUT);
         parser_advance(p);
+        if (!is_mut && token_is(p, CRS_TOK_MUT)) {
+            is_mut = true;
+            parser_advance(p);
+        }
         if (!token_is(p, CRS_TOK_IDENT)) {
             parser_fail_at(p, p->tok.line, p->tok.col, "expected variable name");
             return NULL;

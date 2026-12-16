@@ -26,6 +26,8 @@ enum crs_type_kind {
     CRS_TYPE_OPTION,
     CRS_TYPE_RESULT,
     CRS_TYPE_ITERATOR,
+    CRS_TYPE_RNG,
+    CRS_TYPE_RANGE,
     CRS_TYPE_ERROR,
 };
 

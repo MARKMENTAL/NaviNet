@@ -13,6 +13,7 @@ static const struct crs_type g_types[] = {
     { .kind = CRS_TYPE_ARRAY },      { .kind = CRS_TYPE_TUPLE },
     { .kind = CRS_TYPE_MAP },        { .kind = CRS_TYPE_OPTION },
     { .kind = CRS_TYPE_RESULT },     { .kind = CRS_TYPE_ITERATOR },
+    { .kind = CRS_TYPE_RNG },        { .kind = CRS_TYPE_RANGE },
     { .kind = CRS_TYPE_ERROR },
 };
 
@@ -169,6 +170,10 @@ const char *crs_type_name(enum crs_type_kind type)
         return "Result";
     case CRS_TYPE_ITERATOR:
         return "Iterator";
+    case CRS_TYPE_RNG:
+        return "Rng";
+    case CRS_TYPE_RANGE:
+        return "Range";
     case CRS_TYPE_ERROR:
         return "<error>";
     }
@@ -238,7 +243,7 @@ const char *crs_type_describe(const struct crs_type *type, char *out, size_t cap
     }
     if (type->kind == CRS_TYPE_VEC || type->kind == CRS_TYPE_MAP ||
         type->kind == CRS_TYPE_OPTION || type->kind == CRS_TYPE_RESULT ||
-        type->kind == CRS_TYPE_ITERATOR) {
+        type->kind == CRS_TYPE_ITERATOR || type->kind == CRS_TYPE_RANGE) {
         size_t used = 0;
         append_str(out, cap, &used, crs_type_name(type->kind));
         append_str(out, cap, &used, "<");

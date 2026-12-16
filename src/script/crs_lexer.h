@@ -33,6 +33,8 @@ enum crs_token_kind {
     CRS_TOK_COLONCOLON,
     CRS_TOK_COMMA,
     CRS_TOK_DOT,
+    CRS_TOK_DOTDOT,
+    CRS_TOK_DOTDOTEQ,
     CRS_TOK_PLUS,
     CRS_TOK_MINUS,
     CRS_TOK_STAR,

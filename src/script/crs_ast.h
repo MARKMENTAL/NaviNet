@@ -98,6 +98,7 @@ enum crs_expr_kind {
     CRS_EXPR_TUPLE_FIELD,
     CRS_EXPR_CONSTRUCTOR,
     CRS_EXPR_STATIC_CALL,
+    CRS_EXPR_RANGE,
     CRS_EXPR_MATCH,
 };
 
@@ -211,6 +212,11 @@ struct crs_expr {
             int nargs;
             int builtin_id;
         } static_call;
+        struct {
+            struct crs_expr *start;
+            struct crs_expr *end;
+            bool inclusive;
+        } range;
         struct {
             struct crs_expr *scrutinee;
             struct crs_match_arm *arms;

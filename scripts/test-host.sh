@@ -55,3 +55,4 @@ PY
 ./build/host/test_image_view
 ./build/host/test_offline_pages
 ./build/host/test_crs4
+./build/host/test_crs5

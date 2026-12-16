@@ -585,6 +585,11 @@ static void compile_expr(struct compiler *c, struct compile_fn_ctx *ctx,
              elem_kind, e->line, e->col);
         break;
     }
+    case CRS_EXPR_RANGE:
+        compile_expr(c, ctx, e->as.range.start);
+        compile_expr(c, ctx, e->as.range.end);
+        emit(c, CRS_OP_MAKE_RANGE, e->as.range.inclusive ? 1 : 0, 0, e->line, e->col);
+        break;
     case CRS_EXPR_MATCH:
         compile_match_expr(c, ctx, e);
         break;

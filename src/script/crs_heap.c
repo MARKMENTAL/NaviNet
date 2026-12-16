@@ -82,6 +82,58 @@ static bool map_add(struct promote_ctx *ctx, const void *old_ptr, void *new_ptr)
     return true;
 }
 
+static bool promote_rng(struct promote_ctx *ctx, struct crs_rng *old,
+                        struct crs_rng **out)
+{
+    if (old->persistent) {
+        *out = old;
+        return true;
+    }
+    struct crs_rng *mapped = (struct crs_rng *)mapped_ptr(ctx, old);
+    if (mapped != NULL) {
+        *out = mapped;
+        return true;
+    }
+    struct crs_rng *nr = dmfm_arena_calloc(ctx->page, 1, sizeof(*nr));
+    if (nr == NULL) {
+        promote_fail(ctx);
+        return false;
+    }
+    nr->state = old->state;
+    nr->persistent = true;
+    if (!map_add(ctx, old, nr)) {
+        return false;
+    }
+    *out = nr;
+    return true;
+}
+
+static bool promote_range(struct promote_ctx *ctx, struct crs_range *old,
+                          struct crs_range **out)
+{
+    if (old->persistent) {
+        *out = old;
+        return true;
+    }
+    struct crs_range *mapped = (struct crs_range *)mapped_ptr(ctx, old);
+    if (mapped != NULL) {
+        *out = mapped;
+        return true;
+    }
+    struct crs_range *nr = dmfm_arena_calloc(ctx->page, 1, sizeof(*nr));
+    if (nr == NULL) {
+        promote_fail(ctx);
+        return false;
+    }
+    *nr = *old;
+    nr->persistent = true;
+    if (!map_add(ctx, old, nr)) {
+        return false;
+    }
+    *out = nr;
+    return true;
+}
+
 static bool promote_value(struct promote_ctx *ctx, const struct crs_value *in,
                           struct crs_value *out);
 
@@ -444,6 +496,30 @@ static bool promote_value(struct promote_ctx *ctx, const struct crs_value *in,
             return false;
         }
         *out = crs_value_iterator(ni);
+        return true;
+    }
+    case CRS_VAL_RNG: {
+        if (in->as.rng == NULL) {
+            *out = *in;
+            return true;
+        }
+        struct crs_rng *nr = NULL;
+        if (!promote_rng(ctx, in->as.rng, &nr)) {
+            return false;
+        }
+        *out = crs_value_rng(nr);
+        return true;
+    }
+    case CRS_VAL_RANGE: {
+        if (in->as.range == NULL) {
+            *out = *in;
+            return true;
+        }
+        struct crs_range *nr = NULL;
+        if (!promote_range(ctx, in->as.range, &nr)) {
+            return false;
+        }
+        *out = crs_value_range(nr);
         return true;
     }
     default:

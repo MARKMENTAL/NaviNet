@@ -141,6 +141,17 @@ static const struct crs_sample g_samples[] = {
         "    document.write(\"interval cleared\");\n"
         "});\n",
     },
+    {
+        "random",
+        "Random numbers",
+        "let mut rng = rand::rng();\n"
+        "let n = rng.random_range(1..=100);\n"
+        "let f = rng.random();\n"
+        "let coin = rng.random_bool(0.5);\n"
+        "document.write(\"range 1..=100 = \" + str(n));\n"
+        "document.write(\"float = \" + str(f));\n"
+        "document.write(\"coin = \" + str(coin));\n",
+    },
 };
 
 static const struct crs_sample *find_sample(const char *name)

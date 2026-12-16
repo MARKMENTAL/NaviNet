@@ -4,6 +4,7 @@
 enum crs_builtin_method {
     CRS_BM_STATIC_VEC_NEW = 0,
     CRS_BM_STATIC_MAP_NEW,
+    CRS_BM_STATIC_RAND_RNG,
 
     CRS_BM_LEN,
     CRS_BM_IS_EMPTY,
@@ -30,6 +31,9 @@ enum crs_builtin_method {
     CRS_BM_ITER_SUM,
     CRS_BM_ITER_COLLECT,
     CRS_BM_ITER_FOR_EACH,
+    CRS_BM_RNG_RANDOM_RANGE,
+    CRS_BM_RNG_RANDOM,
+    CRS_BM_RNG_RANDOM_BOOL,
 };
 
 #endif

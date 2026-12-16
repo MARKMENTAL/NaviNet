@@ -35,6 +35,10 @@ const char *crs_value_type_name(enum crs_value_type type)
         return "enum";
     case CRS_VAL_ITERATOR:
         return "Iterator";
+    case CRS_VAL_RNG:
+        return "Rng";
+    case CRS_VAL_RANGE:
+        return "Range";
     }
     return "?";
 }
@@ -111,6 +115,12 @@ char *crs_value_format(const struct crs_value *value, char *out, size_t cap)
     case CRS_VAL_ITERATOR:
         snprintf(out, cap, "<iterator>");
         break;
+    case CRS_VAL_RNG:
+        snprintf(out, cap, "<rng>");
+        break;
+    case CRS_VAL_RANGE:
+        snprintf(out, cap, "<range>");
+        break;
     }
     return out;
 }
@@ -165,6 +175,10 @@ bool crs_value_equal(const struct crs_value *a, const struct crs_value *b)
         return a->as.enum_val == b->as.enum_val;
     case CRS_VAL_ITERATOR:
         return a->as.iter == b->as.iter;
+    case CRS_VAL_RNG:
+        return a->as.rng == b->as.rng;
+    case CRS_VAL_RANGE:
+        return a->as.range == b->as.range;
     }
     return false;
 }

@@ -63,7 +63,7 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 26 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, image_view, offline_pages, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, crs4, http, input, 180° blit)
+make test-host         # native tests: 27 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, image_view, offline_pages, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, crs4, crs5, http, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1 (all BMP glyphs)
 make nerd-fonts        # regenerate src/text/nerd_fonts_data.c from nerd-fonts/ (Pillow)
@@ -636,13 +636,36 @@ dynamically; vendor everything else statically.
   plus a 13 s stop timeout to simulate a Gran Turismo-style race. It exercises
   functions (`fmt_time`/`two_digit`), mutable arrays for lap/progress/best
   state, `Vec<i32>` bubble-sorted standings, `Vec<String>` rolling event log,
-  `Option<i32>` fastest-car tracking, deterministic LCG pace variation,
-  lap/fastest/lead-change/finish events, and `get_element_by_id().set_text()`
-  updates to status/clock/standings/fastest/log blocks. Tuned for a ~9 s
-  finish; deterministic results (Supra RZ wins, RX-7 Spirit fastest lap
-  0:08.5) verified on host normal/`NAVINET_DMFM_GUARD=1` and on device
-  (`/mnt/SDCARD/NaviNetPages/gt_text_race.html`, mid-race and final screenshots
-  in `docs/DEVICE.md`).
+  `Option<i32>` fastest-car tracking, lap/fastest/lead-change/finish events,
+  and `get_element_by_id().set_text()` updates to
+  status/clock/standings/fastest/log blocks. Originally deterministic with an
+  LCG; CRS5 rewrote it to use `rand::rng()` (`random_range`, `random_bool`,
+  `random`) so every page load produces a different race outcome. Verified on
+  host normal/`NAVINET_DMFM_GUARD=1` and on device
+  (`/mnt/SDCARD/NaviNetPages/gt_text_race.html`).
+- CRS5 CRustScript native `rand`: `src/script/crs_rand.{c,h}` implements a
+  non-cryptographic SplitMix64 generator seeded from monotonic clock + PID +
+  process counter, with unbiased rejection sampling for integer ranges,
+  `[0.0,1.0)` float draws, probability validation, and integer/float range
+  validation. New `Rng` and `Range<T>` types/values (`CRS_VAL_RNG`,
+  `CRS_VAL_RANGE`) support page-arena promotion so captured RNG state persists
+  across timer/event callbacks. Lexer/parser add `..`/`..=` tokens, range
+  expressions, `Rng`/`Range<T>` type names, and `let mut` declaration syntax
+  (alongside existing `mut`). Checker supports `rand::rng() -> Rng`,
+  mutating `Rng` methods `random_range(Range<i32>|Range<f64>)`,
+  `random() -> f64`, and `random_bool(f64) -> bool`, with diagnostics for
+  immutable bindings, mixed/non-numeric range bounds, wrong args/types and
+  invalid ranges/probabilities at runtime. Compiler/VM add
+  `CRS_OP_MAKE_RANGE` and RNG static/builtin method IDs; `crs_heap` promotes
+  RNG/range values. Playground adds a Random sample. `tests/test_crs5.c`
+  (27th suite) covers diagnostics/type annotations, inclusive/exclusive/negative
+  and float ranges, `random()`/`random_bool` invariant and distribution checks,
+  empty-range/probability errors, independent `rand::rng()` instances, RNG
+  state persistence in timer callbacks with DMFM cleanup, randomized race
+  fixture repeat-load differences, and playground sample; passes normal,
+  `NAVINET_DMFM_GUARD=1`, and on-device. `tests/fixtures/gt_text_race.html`
+  now uses `rand::rng()` for pace rolls, 5% slipstream boosts and start flavor
+  messages, producing a different race each load.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 180 s default per-hop deadline (NNTT1;
