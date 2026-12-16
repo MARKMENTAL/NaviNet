@@ -10,6 +10,11 @@
 struct crs_program;
 struct crs_closure;
 struct crs_cell;
+struct crs_seq;
+struct crs_tuple;
+struct crs_map;
+struct crs_enum;
+struct crs_iterator;
 
 enum crs_value_type {
     CRS_VAL_UNIT = 0,
@@ -20,6 +25,12 @@ enum crs_value_type {
     CRS_VAL_CHAR,
     CRS_VAL_ELEMENT,
     CRS_VAL_FUNCTION,
+    CRS_VAL_VEC,
+    CRS_VAL_ARRAY,
+    CRS_VAL_TUPLE,
+    CRS_VAL_MAP,
+    CRS_VAL_ENUM,
+    CRS_VAL_ITERATOR,
 };
 
 struct crs_value {
@@ -32,6 +43,11 @@ struct crs_value {
         uint32_t character;
         uint32_t element_id;
         struct crs_closure *closure;
+        struct crs_seq *seq;
+        struct crs_tuple *tuple;
+        struct crs_map *map;
+        struct crs_enum *enum_val;
+        struct crs_iterator *iter;
     } as;
 };
 
@@ -45,6 +61,62 @@ struct crs_closure {
     int function_index;
     int nupvalues;
     struct crs_cell **upvalues;
+    bool persistent;
+};
+
+struct crs_seq {
+    struct crs_value *items;
+    int len;
+    int cap;
+    int elem_kind;
+    bool fixed;
+    bool persistent;
+};
+
+struct crs_tuple {
+    struct crs_value *items;
+    int len;
+    bool persistent;
+};
+
+struct crs_map_entry {
+    struct crs_value key;
+    struct crs_value value;
+};
+
+struct crs_map {
+    struct crs_map_entry *entries;
+    int len;
+    int cap;
+    bool persistent;
+};
+
+struct crs_enum {
+    int tag;
+    bool has_payload;
+    bool persistent;
+    struct crs_value payload;
+};
+
+enum crs_iter_kind {
+    CRS_ITER_SOURCE_SEQ = 0,
+    CRS_ITER_SOURCE_MAP,
+    CRS_ITER_MAP,
+    CRS_ITER_FILTER,
+    CRS_ITER_TAKE,
+    CRS_ITER_SKIP,
+};
+
+struct crs_iterator {
+    enum crs_iter_kind kind;
+    struct crs_seq *seq;
+    struct crs_map *map;
+    int index;
+    int remaining;
+    int elem_kind;
+    struct crs_iterator *upstream;
+    struct crs_value closure;
+    bool has_closure;
     bool persistent;
 };
 
@@ -109,6 +181,54 @@ static inline struct crs_value crs_value_function(struct crs_closure *closure)
     struct crs_value v;
     v.type = CRS_VAL_FUNCTION;
     v.as.closure = closure;
+    return v;
+}
+
+static inline struct crs_value crs_value_vec(struct crs_seq *seq)
+{
+    struct crs_value v;
+    v.type = CRS_VAL_VEC;
+    v.as.seq = seq;
+    return v;
+}
+
+static inline struct crs_value crs_value_array(struct crs_seq *seq)
+{
+    struct crs_value v;
+    v.type = CRS_VAL_ARRAY;
+    v.as.seq = seq;
+    return v;
+}
+
+static inline struct crs_value crs_value_tuple(struct crs_tuple *tuple)
+{
+    struct crs_value v;
+    v.type = CRS_VAL_TUPLE;
+    v.as.tuple = tuple;
+    return v;
+}
+
+static inline struct crs_value crs_value_map(struct crs_map *map)
+{
+    struct crs_value v;
+    v.type = CRS_VAL_MAP;
+    v.as.map = map;
+    return v;
+}
+
+static inline struct crs_value crs_value_enum(struct crs_enum *enum_val)
+{
+    struct crs_value v;
+    v.type = CRS_VAL_ENUM;
+    v.as.enum_val = enum_val;
+    return v;
+}
+
+static inline struct crs_value crs_value_iterator(struct crs_iterator *iter)
+{
+    struct crs_value v;
+    v.type = CRS_VAL_ITERATOR;
+    v.as.iter = iter;
     return v;
 }
 

@@ -83,6 +83,45 @@ static const struct crs_sample g_samples[] = {
         "});\n"
         "document.write(\"Handler ready. Press A over the DOM target.\");\n",
     },
+    {
+        "collections",
+        "Vec & iterators",
+        "let nums: Vec<i32> = vec![1, 2, 3, 4, 5, 6];\n"
+        "let evens = nums.iter().filter(|x| x % 2 == 0).map(|x| x * 10).collect();\n"
+        "document.write(\"evens=\" + str(evens.len()) + \" first=\" + str(evens[0]));\n"
+        "document.write(\"sum=\" + str(evens.iter().sum()));\n"
+        "let found = match evens.iter().find(|x| x > 25) { Some(x) => x, None => -1 };\n"
+        "document.write(\"found=\" + str(found));\n",
+    },
+    {
+        "map",
+        "Map lookup",
+        "mut scores: Map<String, i32> = Map::new();\n"
+        "scores.insert(\"ada\", 10);\n"
+        "scores.insert(\"bob\", 7);\n"
+        "scores.insert(\"ada\", 12);\n"
+        "let ada = match scores.get(\"ada\") { Some(v) => str(v), None => \"missing\" };\n"
+        "let zed = match scores.get(\"zed\") { Some(v) => str(v), None => \"missing\" };\n"
+        "document.write(\"entries=\" + str(scores.len()));\n"
+        "document.write(\"ada=\" + ada + \" zed=\" + zed);\n"
+        "let pairs = scores.iter().map(|p| p.0 + \":\" + str(p.1)).collect();\n"
+        "document.write(pairs[0] + \" \" + pairs[1]);\n",
+    },
+    {
+        "match",
+        "Option, Result & match",
+        "fn describe(x: i32) -> String {\n"
+        "    match x {\n"
+        "        0 => \"zero\",\n"
+        "        _ => match x % 2 { 0 => \"even\", _ => \"odd\" }\n"
+        "    }\n"
+        "}\n"
+        "let ok: Result<i32, String> = Ok(5);\n"
+        "let bad: Result<i32, String> = Err(\"nope\");\n"
+        "document.write(describe(0) + \",\" + describe(4) + \",\" + describe(3));\n"
+        "document.write(match ok { Ok(v) => \"ok=\" + str(v), Err(e) => e });\n"
+        "document.write(match bad { Ok(v) => str(v), Err(e) => \"err=\" + e });\n",
+    },
 };
 
 static const struct crs_sample *find_sample(const char *name)

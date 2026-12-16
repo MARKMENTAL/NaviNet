@@ -72,6 +72,8 @@ void crs_host_free(struct crs_host *host)
     if (host == NULL) {
         return;
     }
+    crs_promote_state_free(host->promote_state);
+    host->promote_state = NULL;
     struct crs_event_handler *ev = host->events;
     while (ev != NULL) {
         struct crs_event_handler *next = ev->next;
@@ -107,6 +109,28 @@ const char *crs_host_output(const struct crs_host *host)
         return "";
     }
     return host->output;
+}
+
+bool crs_host_promote(struct crs_host *host, const struct crs_value *in,
+                      struct crs_value *out)
+{
+    if (host == NULL || host->page_arena == NULL || in == NULL || out == NULL) {
+        return false;
+    }
+    if (host->promote_state == NULL) {
+        host->promote_state = crs_promote_state_new();
+        if (host->promote_state == NULL) {
+            return false;
+        }
+    }
+    return crs_value_promote_state(host->promote_state, host->page_arena, in, out);
+}
+
+void crs_host_clear_promotions(struct crs_host *host)
+{
+    if (host != NULL && host->promote_state != NULL) {
+        crs_promote_state_clear(host->promote_state);
+    }
 }
 
 static bool host_append_output(struct crs_host *host, const char *text)
@@ -456,7 +480,7 @@ int crs_host_call(struct crs_host *host, struct dmfm_arena *scratch,
         }
         struct crs_value promoted;
         dmfm_memset(&promoted, 0, sizeof(promoted));
-        if (!crs_value_promote(host->page_arena, &args[2], &promoted)) {
+        if (!crs_host_promote(host, &args[2], &promoted)) {
             return host_error(err, errlen, "out of script page memory");
         }
         struct crs_event_handler *handler = dmfm_calloc(1, sizeof(*handler));

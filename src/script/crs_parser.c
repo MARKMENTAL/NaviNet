@@ -83,6 +83,9 @@ static void parser_expect(struct parser *p, enum crs_token_kind kind, const char
     parser_advance(p);
 }
 
+static int parse_int_token(struct parser *p, const struct crs_token *tok);
+static double parse_float_token(struct parser *p, const struct crs_token *tok);
+
 static const struct crs_type *parse_type(struct parser *p)
 {
     if (p->failed) {
@@ -90,8 +93,54 @@ static const struct crs_type *parse_type(struct parser *p)
     }
     if (p->tok.kind == CRS_TOK_LPAREN) {
         parser_advance(p);
-        parser_expect(p, CRS_TOK_RPAREN, "')' in unit type");
-        return crs_type_of(CRS_TYPE_UNIT);
+        if (token_is(p, CRS_TOK_RPAREN)) {
+            parser_advance(p);
+            return crs_type_of(CRS_TYPE_UNIT);
+        }
+        const struct crs_type *first = parse_type(p);
+        if (p->failed) {
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        if (!token_is(p, CRS_TOK_COMMA)) {
+            parser_expect(p, CRS_TOK_RPAREN, "')' in tuple type");
+            return first;
+        }
+        const struct crs_type *args[CRS_MAX_TYPE_ARGS];
+        int nargs = 0;
+        args[nargs++] = first;
+        while (token_is(p, CRS_TOK_COMMA)) {
+            parser_advance(p);
+            if (nargs >= CRS_MAX_TYPE_ARGS) {
+                parser_fail_at(p, p->tok.line, p->tok.col, "too many tuple type elements");
+                return crs_type_of(CRS_TYPE_ERROR);
+            }
+            args[nargs++] = parse_type(p);
+            if (p->failed) {
+                return crs_type_of(CRS_TYPE_ERROR);
+            }
+        }
+        parser_expect(p, CRS_TOK_RPAREN, "')' in tuple type");
+        return crs_type_ctor(p->arena, CRS_TYPE_TUPLE, args, nargs);
+    }
+    if (p->tok.kind == CRS_TOK_LBRACKET) {
+        parser_advance(p);
+        const struct crs_type *elem = parse_type(p);
+        if (p->failed) {
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        parser_expect(p, CRS_TOK_SEMI, "';' in array type");
+        if (!token_is(p, CRS_TOK_INT)) {
+            parser_fail_at(p, p->tok.line, p->tok.col, "expected array length");
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        int len = parse_int_token(p, &p->tok);
+        parser_advance(p);
+        parser_expect(p, CRS_TOK_RBRACKET, "']' in array type");
+        if (len <= 0) {
+            parser_fail_at(p, p->tok.line, p->tok.col, "array length must be positive");
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        return crs_type_array_of(p->arena, elem, len);
     }
     if (p->tok.kind == CRS_TOK_FN) {
         parser_advance(p);
@@ -101,7 +150,8 @@ static const struct crs_type *parse_type(struct parser *p)
         if (!token_is(p, CRS_TOK_RPAREN)) {
             while (!p->failed) {
                 if (nparams >= CRS_MAX_FN_PARAMS) {
-                    parser_fail_at(p, p->tok.line, p->tok.col, "too many function type parameters");
+                    parser_fail_at(p, p->tok.line, p->tok.col,
+                                   "too many function type parameters");
                     return crs_type_of(CRS_TYPE_ERROR);
                 }
                 params[nparams] = parse_type(p);
@@ -131,6 +181,8 @@ static const struct crs_type *parse_type(struct parser *p)
     const char *s = p->tok.start;
     size_t len = p->tok.len;
     enum crs_type_kind type = CRS_TYPE_ERROR;
+    enum crs_type_kind generic = CRS_TYPE_ERROR;
+    int generic_nargs = 0;
     if (len == 4 && memcmp(s, "bool", 4) == 0) {
         type = CRS_TYPE_BOOL;
     } else if (len == 3 && memcmp(s, "i32", 3) == 0) {
@@ -143,6 +195,26 @@ static const struct crs_type *parse_type(struct parser *p)
         type = CRS_TYPE_CHAR;
     } else if (len == 7 && memcmp(s, "Element", 7) == 0) {
         type = CRS_TYPE_ELEMENT;
+    } else if (len == 3 && memcmp(s, "Vec", 3) == 0) {
+        type = CRS_TYPE_VEC;
+        generic = CRS_TYPE_VEC;
+        generic_nargs = 1;
+    } else if (len == 3 && memcmp(s, "Map", 3) == 0) {
+        type = CRS_TYPE_MAP;
+        generic = CRS_TYPE_MAP;
+        generic_nargs = 2;
+    } else if (len == 6 && memcmp(s, "Option", 6) == 0) {
+        type = CRS_TYPE_OPTION;
+        generic = CRS_TYPE_OPTION;
+        generic_nargs = 1;
+    } else if (len == 6 && memcmp(s, "Result", 6) == 0) {
+        type = CRS_TYPE_RESULT;
+        generic = CRS_TYPE_RESULT;
+        generic_nargs = 2;
+    } else if (len == 8 && memcmp(s, "Iterator", 8) == 0) {
+        type = CRS_TYPE_ITERATOR;
+        generic = CRS_TYPE_ITERATOR;
+        generic_nargs = 1;
     } else {
         char name[40];
         size_t n = len < sizeof(name) - 1 ? len : sizeof(name) - 1;
@@ -152,9 +224,43 @@ static const struct crs_type *parse_type(struct parser *p)
         return crs_type_of(CRS_TYPE_ERROR);
     }
     parser_advance(p);
+    if (generic != CRS_TYPE_ERROR) {
+        const struct crs_type *args[CRS_MAX_TYPE_ARGS];
+        int nargs = 0;
+        if (token_is(p, CRS_TOK_LT)) {
+            parser_advance(p);
+            while (!p->failed) {
+                if (nargs >= CRS_MAX_TYPE_ARGS) {
+                    parser_fail_at(p, p->tok.line, p->tok.col, "too many type arguments");
+                    return crs_type_of(CRS_TYPE_ERROR);
+                }
+                args[nargs++] = parse_type(p);
+                if (p->failed) {
+                    return crs_type_of(CRS_TYPE_ERROR);
+                }
+                if (token_is(p, CRS_TOK_COMMA)) {
+                    parser_advance(p);
+                    continue;
+                }
+                break;
+            }
+            parser_expect(p, CRS_TOK_GT, "'>' in generic type");
+            if (p->failed) {
+                return crs_type_of(CRS_TYPE_ERROR);
+            }
+        }
+        if (nargs != generic_nargs) {
+            char name[40];
+            snprintf(name, sizeof(name), "%s", crs_type_name(generic));
+            parser_fail_at(p, p->tok.line, p->tok.col,
+                           "type '%s' expects %d type argument%s", name,
+                           generic_nargs, generic_nargs == 1 ? "" : "s");
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        return crs_type_ctor(p->arena, generic, args, nargs);
+    }
     return crs_type_of(type);
 }
-
 static char *decode_string(struct parser *p, const struct crs_token *tok, size_t *out_len)
 {
     char *buf = dmfm_arena_alloc(p->arena, tok->len + 1);
@@ -330,6 +436,8 @@ static struct crs_expr *parse_expr(struct parser *p, int min_prec);
 static struct crs_block *parse_block(struct parser *p);
 static struct crs_stmt *parse_statement(struct parser *p);
 static struct crs_expr *parse_closure(struct parser *p);
+static struct crs_pattern *parse_pattern(struct parser *p);
+static struct crs_expr *parse_match_expression(struct parser *p);
 
 static void append_expr(struct parser *p, struct crs_expr_list **head,
                         struct crs_expr_list **tail, struct crs_expr *expr)
@@ -496,15 +604,158 @@ static struct crs_expr *parse_primary(struct parser *p)
             e->col = col;
             return e;
         }
-        struct crs_expr *e = parse_expr(p, 0);
+        struct crs_expr *first = parse_expr(p, 0);
+        if (p->failed) {
+            return NULL;
+        }
+        if (token_is(p, CRS_TOK_COMMA)) {
+            struct crs_expr_list *items = NULL;
+            struct crs_expr_list *tail = NULL;
+            int nitems = 0;
+            append_expr(p, &items, &tail, first);
+            nitems++;
+            while (token_is(p, CRS_TOK_COMMA)) {
+                parser_advance(p);
+                if (token_is(p, CRS_TOK_RPAREN)) {
+                    break;
+                }
+                struct crs_expr *item = parse_expr(p, 0);
+                if (p->failed) {
+                    return NULL;
+                }
+                append_expr(p, &items, &tail, item);
+                nitems++;
+            }
+            parser_expect(p, CRS_TOK_RPAREN, "')'");
+            struct crs_expr *e = ast_alloc(p, sizeof(*e));
+            if (e == NULL) {
+                return NULL;
+            }
+            e->kind = CRS_EXPR_TUPLE;
+            e->line = line;
+            e->col = col;
+            e->as.sequence.items = items;
+            e->as.sequence.nitems = nitems;
+            return e;
+        }
         parser_expect(p, CRS_TOK_RPAREN, "')'");
+        return first;
+    }
+    case CRS_TOK_LBRACKET: {
+        parser_advance(p);
+        struct crs_expr_list *items = NULL;
+        struct crs_expr_list *tail = NULL;
+        int nitems = 0;
+        if (!token_is(p, CRS_TOK_RBRACKET)) {
+            while (!p->failed) {
+                struct crs_expr *item = parse_expr(p, 0);
+                if (p->failed) {
+                    return NULL;
+                }
+                append_expr(p, &items, &tail, item);
+                nitems++;
+                if (token_is(p, CRS_TOK_COMMA)) {
+                    parser_advance(p);
+                    if (token_is(p, CRS_TOK_RBRACKET)) {
+                        break;
+                    }
+                    continue;
+                }
+                break;
+            }
+        }
+        parser_expect(p, CRS_TOK_RBRACKET, "']'");
+        struct crs_expr *e = ast_alloc(p, sizeof(*e));
+        if (e == NULL) {
+            return NULL;
+        }
+        e->kind = CRS_EXPR_ARRAY_LITERAL;
+        e->line = line;
+        e->col = col;
+        e->as.sequence.items = items;
+        e->as.sequence.nitems = nitems;
         return e;
     }
+    case CRS_TOK_MATCH:
+        return parse_match_expression(p);
     case CRS_TOK_IDENT: {
         char *name = ast_strdup_len(p, p->tok.start, p->tok.len);
         parser_advance(p);
         if (p->failed) {
             return NULL;
+        }
+        if (strcmp(name, "vec") == 0 && token_is(p, CRS_TOK_BANG)) {
+            parser_advance(p);
+            parser_expect(p, CRS_TOK_LBRACKET, "'[' after vec!");
+            struct crs_expr_list *items = NULL;
+            struct crs_expr_list *tail = NULL;
+            int nitems = 0;
+            if (!token_is(p, CRS_TOK_RBRACKET)) {
+                while (!p->failed) {
+                    struct crs_expr *item = parse_expr(p, 0);
+                    if (p->failed) {
+                        return NULL;
+                    }
+                    append_expr(p, &items, &tail, item);
+                    nitems++;
+                    if (token_is(p, CRS_TOK_COMMA)) {
+                        parser_advance(p);
+                        if (token_is(p, CRS_TOK_RBRACKET)) {
+                            break;
+                        }
+                        continue;
+                    }
+                    break;
+                }
+            }
+            parser_expect(p, CRS_TOK_RBRACKET, "']' after vec! items");
+            struct crs_expr *e = ast_alloc(p, sizeof(*e));
+            if (e == NULL) {
+                return NULL;
+            }
+            e->kind = CRS_EXPR_VEC_LITERAL;
+            e->line = line;
+            e->col = col;
+            e->as.sequence.items = items;
+            e->as.sequence.nitems = nitems;
+            return e;
+        }
+        bool is_some = strcmp(name, "Some") == 0;
+        bool is_ok = strcmp(name, "Ok") == 0;
+        bool is_err = strcmp(name, "Err") == 0;
+        bool is_none = strcmp(name, "None") == 0;
+        if ((is_some || is_ok || is_err) && token_is(p, CRS_TOK_LPAREN)) {
+            parser_advance(p);
+            struct crs_expr *payload = parse_expr(p, 0);
+            if (p->failed) {
+                return NULL;
+            }
+            parser_expect(p, CRS_TOK_RPAREN, "')' in constructor");
+            if (p->failed) {
+                return NULL;
+            }
+            struct crs_expr *e = ast_alloc(p, sizeof(*e));
+            if (e == NULL) {
+                return NULL;
+            }
+            e->kind = CRS_EXPR_CONSTRUCTOR;
+            e->line = line;
+            e->col = col;
+            e->as.constructor.kind = is_some ? CRS_CTOR_SOME : (is_ok ? CRS_CTOR_OK : CRS_CTOR_ERR);
+            e->as.constructor.payload = payload;
+            return e;
+        }
+        if (is_none && !token_is(p, CRS_TOK_LPAREN) && !token_is(p, CRS_TOK_COLONCOLON)) {
+            struct crs_expr *e = ast_alloc(p, sizeof(*e));
+            if (e == NULL) {
+                return NULL;
+            }
+            e->kind = CRS_EXPR_CONSTRUCTOR;
+            e->line = line;
+            e->col = col;
+            e->as.constructor.kind = CRS_CTOR_NONE;
+            e->as.constructor.payload = NULL;
+            return e;
         }
         struct crs_expr *e = ast_alloc(p, sizeof(*e));
         if (e == NULL) {
@@ -550,6 +801,11 @@ static struct crs_expr *parse_closure(struct parser *p)
                     parser_fail_at(p, p->tok.line, p->tok.col, "too many closure parameters");
                     return NULL;
                 }
+                bool is_mut = false;
+                if (token_is(p, CRS_TOK_MUT)) {
+                    is_mut = true;
+                    parser_advance(p);
+                }
                 if (!token_is(p, CRS_TOK_IDENT)) {
                     parser_fail_at(p, p->tok.line, p->tok.col, "expected closure parameter name");
                     return NULL;
@@ -563,6 +819,7 @@ static struct crs_expr *parse_closure(struct parser *p)
                 param->name = ast_strdup_len(p, p->tok.start, p->tok.len);
                 param->type = NULL;
                 param->has_type = false;
+                param->is_mut = is_mut;
                 parser_advance(p);
                 if (token_is(p, CRS_TOK_COLON)) {
                     parser_advance(p);
@@ -647,10 +904,87 @@ static struct crs_expr *parse_postfix(struct parser *p)
             e = call;
             continue;
         }
+        if (token_is(p, CRS_TOK_LBRACKET)) {
+            int line = p->tok.line;
+            int col = p->tok.col;
+            parser_advance(p);
+            struct crs_expr *idx = parse_expr(p, 0);
+            if (p->failed) {
+                return NULL;
+            }
+            parser_expect(p, CRS_TOK_RBRACKET, "']'");
+            if (p->failed) {
+                return NULL;
+            }
+            struct crs_expr *index = ast_alloc(p, sizeof(*index));
+            if (index == NULL) {
+                return NULL;
+            }
+            index->kind = CRS_EXPR_INDEX;
+            index->line = line;
+            index->col = col;
+            index->as.index.base = e;
+            index->as.index.index = idx;
+            e = index;
+            continue;
+        }
+        if (token_is(p, CRS_TOK_COLONCOLON)) {
+            int line = p->tok.line;
+            int col = p->tok.col;
+            if (e == NULL || e->kind != CRS_EXPR_IDENT) {
+                parser_fail_at(p, line, col, "expected type name before '::'");
+                return NULL;
+            }
+            parser_advance(p);
+            if (!token_is(p, CRS_TOK_IDENT)) {
+                parser_fail_at(p, p->tok.line, p->tok.col, "expected static method name after '::'");
+                return NULL;
+            }
+            char *method_name = ast_strdup_len(p, p->tok.start, p->tok.len);
+            parser_advance(p);
+            struct crs_expr_list *args = NULL;
+            int nargs = 0;
+            parse_args(p, &args, &nargs);
+            if (p->failed) {
+                return NULL;
+            }
+            struct crs_expr *static_call = ast_alloc(p, sizeof(*static_call));
+            if (static_call == NULL) {
+                return NULL;
+            }
+            static_call->kind = CRS_EXPR_STATIC_CALL;
+            static_call->line = line;
+            static_call->col = col;
+            static_call->as.static_call.type_name = e->as.ident.name;
+            static_call->as.static_call.name = method_name;
+            static_call->as.static_call.args = args;
+            static_call->as.static_call.nargs = nargs;
+            static_call->as.static_call.builtin_id = -1;
+            e = static_call;
+            continue;
+        }
         if (token_is(p, CRS_TOK_DOT)) {
             int line = p->tok.line;
             int col = p->tok.col;
             parser_advance(p);
+            if (token_is(p, CRS_TOK_INT)) {
+                int idx = parse_int_token(p, &p->tok);
+                parser_advance(p);
+                if (p->failed) {
+                    return NULL;
+                }
+                struct crs_expr *field = ast_alloc(p, sizeof(*field));
+                if (field == NULL) {
+                    return NULL;
+                }
+                field->kind = CRS_EXPR_TUPLE_FIELD;
+                field->line = line;
+                field->col = col;
+                field->as.tuple_field.base = e;
+                field->as.tuple_field.index = idx;
+                e = field;
+                continue;
+            }
             if (!token_is(p, CRS_TOK_IDENT)) {
                 parser_fail_at(p, p->tok.line, p->tok.col, "expected method name after '.'");
                 return NULL;
@@ -676,6 +1010,7 @@ static struct crs_expr *parse_postfix(struct parser *p)
             m->as.method.nargs = nargs;
             m->as.method.host_method = -1;
             m->as.method.document_receiver = false;
+            m->as.method.is_builtin = false;
             e = m;
             continue;
         }
@@ -807,6 +1142,214 @@ static struct crs_expr *parse_expr(struct parser *p, int min_prec)
     return left;
 }
 
+static void append_pattern(struct parser *p, struct crs_pattern_list **head,
+                           struct crs_pattern_list **tail,
+                           struct crs_pattern *pattern)
+{
+    struct crs_pattern_list *node = ast_alloc(p, sizeof(*node));
+    if (node == NULL) {
+        return;
+    }
+    node->pattern = pattern;
+    node->next = NULL;
+    if (*tail != NULL) {
+        (*tail)->next = node;
+    } else {
+        *head = node;
+    }
+    *tail = node;
+}
+
+static struct crs_pattern *parse_pattern(struct parser *p)
+{
+    if (p->failed) {
+        return NULL;
+    }
+    int line = p->tok.line;
+    int col = p->tok.col;
+    struct crs_pattern *pat = ast_alloc(p, sizeof(*pat));
+    if (pat == NULL) {
+        return NULL;
+    }
+    pat->line = line;
+    pat->col = col;
+    switch (p->tok.kind) {
+    case CRS_TOK_TRUE:
+    case CRS_TOK_FALSE:
+        pat->kind = CRS_PAT_BOOL;
+        pat->bool_value = p->tok.kind == CRS_TOK_TRUE;
+        parser_advance(p);
+        return pat;
+    case CRS_TOK_INT:
+        pat->kind = CRS_PAT_INT;
+        pat->int_value = (int32_t)parse_int_token(p, &p->tok);
+        parser_advance(p);
+        return p->failed ? NULL : pat;
+    case CRS_TOK_FLOAT:
+        pat->kind = CRS_PAT_FLOAT;
+        pat->float_value = parse_float_token(p, &p->tok);
+        parser_advance(p);
+        return p->failed ? NULL : pat;
+    case CRS_TOK_STRING:
+        pat->kind = CRS_PAT_STRING;
+        pat->string_value = decode_string(p, &p->tok, NULL);
+        parser_advance(p);
+        return p->failed ? NULL : pat;
+    case CRS_TOK_CHAR:
+        pat->kind = CRS_PAT_CHAR;
+        pat->char_value = decode_char(p, &p->tok);
+        parser_advance(p);
+        return p->failed ? NULL : pat;
+    case CRS_TOK_MINUS: {
+        parser_advance(p);
+        if (token_is(p, CRS_TOK_INT)) {
+            pat->kind = CRS_PAT_INT;
+            pat->int_value = -(int32_t)parse_int_token(p, &p->tok);
+            parser_advance(p);
+            return p->failed ? NULL : pat;
+        }
+        if (token_is(p, CRS_TOK_FLOAT)) {
+            pat->kind = CRS_PAT_FLOAT;
+            pat->float_value = -parse_float_token(p, &p->tok);
+            parser_advance(p);
+            return p->failed ? NULL : pat;
+        }
+        parser_fail_at(p, p->tok.line, p->tok.col, "expected numeric pattern after '-'");
+        return NULL;
+    }
+    case CRS_TOK_LPAREN: {
+        parser_advance(p);
+        struct crs_pattern *first = parse_pattern(p);
+        if (p->failed) {
+            return NULL;
+        }
+        if (!token_is(p, CRS_TOK_COMMA)) {
+            parser_expect(p, CRS_TOK_RPAREN, "')' in pattern");
+            return first;
+        }
+        pat->kind = CRS_PAT_TUPLE;
+        struct crs_pattern_list *tail = NULL;
+        append_pattern(p, &pat->subs, &tail, first);
+        pat->nsub++;
+        while (token_is(p, CRS_TOK_COMMA)) {
+            parser_advance(p);
+            if (token_is(p, CRS_TOK_RPAREN)) {
+                break;
+            }
+            struct crs_pattern *sub = parse_pattern(p);
+            if (p->failed) {
+                return NULL;
+            }
+            append_pattern(p, &pat->subs, &tail, sub);
+            pat->nsub++;
+        }
+        parser_expect(p, CRS_TOK_RPAREN, "')' in tuple pattern");
+        return p->failed ? NULL : pat;
+    }
+    case CRS_TOK_IDENT: {
+        char *name = ast_strdup_len(p, p->tok.start, p->tok.len);
+        parser_advance(p);
+        if (p->failed) {
+            return NULL;
+        }
+        if (strcmp(name, "_") == 0) {
+            pat->kind = CRS_PAT_WILDCARD;
+            return pat;
+        }
+        if (strcmp(name, "None") == 0) {
+            pat->kind = CRS_PAT_OPTION_NONE;
+            return pat;
+        }
+        bool some = strcmp(name, "Some") == 0;
+        bool ok = strcmp(name, "Ok") == 0;
+        bool err = strcmp(name, "Err") == 0;
+        if (some || ok || err) {
+            parser_expect(p, CRS_TOK_LPAREN, "'(' in pattern");
+            struct crs_pattern *sub = parse_pattern(p);
+            if (p->failed) {
+                return NULL;
+            }
+            parser_expect(p, CRS_TOK_RPAREN, "')' in pattern");
+            pat->kind = some ? CRS_PAT_OPTION_SOME : (ok ? CRS_PAT_RESULT_OK : CRS_PAT_RESULT_ERR);
+            struct crs_pattern_list *tail = NULL;
+            append_pattern(p, &pat->subs, &tail, sub);
+            pat->nsub = 1;
+            return p->failed ? NULL : pat;
+        }
+        pat->kind = CRS_PAT_BIND;
+        pat->name = name;
+        return pat;
+    }
+    default:
+        parser_fail_at(p, line, col, "expected pattern");
+        return NULL;
+    }
+}
+
+static struct crs_expr *parse_match_expression(struct parser *p)
+{
+    int line = p->tok.line;
+    int col = p->tok.col;
+    parser_advance(p);
+    struct crs_expr *scrutinee = parse_expr(p, 0);
+    if (p->failed) {
+        return NULL;
+    }
+    parser_expect(p, CRS_TOK_LBRACE, "'{' in match");
+    struct crs_match_arm *arms = NULL;
+    struct crs_match_arm *tail = NULL;
+    int narms = 0;
+    while (!p->failed && !token_is(p, CRS_TOK_RBRACE) && !token_is(p, CRS_TOK_EOF)) {
+        struct crs_match_arm *arm = ast_alloc(p, sizeof(*arm));
+        if (arm == NULL) {
+            return NULL;
+        }
+        arm->line = p->tok.line;
+        arm->col = p->tok.col;
+        arm->pattern = parse_pattern(p);
+        if (p->failed) {
+            return NULL;
+        }
+        parser_expect(p, CRS_TOK_FATARROW, "'=>' in match arm");
+        if (p->failed) {
+            return NULL;
+        }
+        if (token_is(p, CRS_TOK_LBRACE)) {
+            arm->block = parse_block(p);
+        } else {
+            arm->expr = parse_expr(p, 0);
+        }
+        if (p->failed) {
+            return NULL;
+        }
+        if (token_is(p, CRS_TOK_COMMA)) {
+            parser_advance(p);
+        }
+        if (tail != NULL) {
+            tail->next = arm;
+        } else {
+            arms = arm;
+        }
+        tail = arm;
+        narms++;
+    }
+    parser_expect(p, CRS_TOK_RBRACE, "'}' in match");
+    if (p->failed) {
+        return NULL;
+    }
+    struct crs_expr *e = ast_alloc(p, sizeof(*e));
+    if (e == NULL) {
+        return NULL;
+    }
+    e->kind = CRS_EXPR_MATCH;
+    e->line = line;
+    e->col = col;
+    e->as.match.scrutinee = scrutinee;
+    e->as.match.arms = arms;
+    e->as.match.narms = narms;
+    return e;
+}
+
 static struct crs_block *parse_block(struct parser *p)
 {
     struct crs_block *block = ast_alloc(p, sizeof(*block));
@@ -833,8 +1376,8 @@ static struct crs_block *parse_block(struct parser *p)
             return NULL;
         }
         if (token_is(p, CRS_TOK_ASSIGN)) {
-            if (expr->kind != CRS_EXPR_IDENT) {
-                parser_fail_at(p, line, col, "assignment target must be a variable");
+            if (expr->kind != CRS_EXPR_IDENT && expr->kind != CRS_EXPR_INDEX) {
+                parser_fail_at(p, line, col, "assignment target must be a variable or index");
                 return NULL;
             }
             parser_advance(p);
@@ -853,7 +1396,7 @@ static struct crs_block *parse_block(struct parser *p)
             stmt->kind = CRS_STMT_ASSIGN;
             stmt->line = line;
             stmt->col = col;
-            stmt->as.assign.name = expr->as.ident.name;
+            stmt->as.assign.target = expr;
             stmt->as.assign.value = value;
             stmt->as.assign.slot = -1;
             stmt->as.assign.type = crs_type_of(CRS_TYPE_ERROR);
@@ -1033,8 +1576,8 @@ static struct crs_stmt *parse_statement(struct parser *p)
         return NULL;
     }
     if (token_is(p, CRS_TOK_ASSIGN)) {
-        if (expr->kind != CRS_EXPR_IDENT) {
-            parser_fail_at(p, line, col, "assignment target must be a variable");
+        if (expr->kind != CRS_EXPR_IDENT && expr->kind != CRS_EXPR_INDEX) {
+            parser_fail_at(p, line, col, "assignment target must be a variable or index");
             return NULL;
         }
         parser_advance(p);
@@ -1053,7 +1596,7 @@ static struct crs_stmt *parse_statement(struct parser *p)
         stmt->kind = CRS_STMT_ASSIGN;
         stmt->line = line;
         stmt->col = col;
-        stmt->as.assign.name = expr->as.ident.name;
+        stmt->as.assign.target = expr;
         stmt->as.assign.value = value;
         stmt->as.assign.slot = -1;
         stmt->as.assign.type = crs_type_of(CRS_TYPE_ERROR);
@@ -1095,6 +1638,11 @@ static struct crs_fn *parse_function(struct parser *p)
                 parser_fail_at(p, p->tok.line, p->tok.col, "too many parameters");
                 return NULL;
             }
+            bool is_mut = false;
+            if (token_is(p, CRS_TOK_MUT)) {
+                is_mut = true;
+                parser_advance(p);
+            }
             if (!token_is(p, CRS_TOK_IDENT)) {
                 parser_fail_at(p, p->tok.line, p->tok.col, "expected parameter name");
                 return NULL;
@@ -1109,6 +1657,7 @@ static struct crs_fn *parse_function(struct parser *p)
             param->slot = nparams;
             param->type = NULL;
             param->has_type = false;
+            param->is_mut = is_mut;
             parser_advance(p);
             parser_expect(p, CRS_TOK_COLON, "':'");
             param->type = parse_type(p);

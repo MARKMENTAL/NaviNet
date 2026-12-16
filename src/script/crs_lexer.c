@@ -122,6 +122,9 @@ static enum crs_token_kind keyword_kind(const char *s, size_t len)
     if (len == 5 && memcmp(s, "while", 5) == 0) {
         return CRS_TOK_WHILE;
     }
+    if (len == 5 && memcmp(s, "match", 5) == 0) {
+        return CRS_TOK_MATCH;
+    }
     if (len == 4 && memcmp(s, "true", 4) == 0) {
         return CRS_TOK_TRUE;
     }
@@ -138,6 +141,14 @@ static enum crs_token_kind punct_kind(const char *s, size_t len, size_t *used)
         if (s[0] == '-' && s[1] == '>') {
             *used = 2;
             return CRS_TOK_ARROW;
+        }
+        if (s[0] == ':' && s[1] == ':') {
+            *used = 2;
+            return CRS_TOK_COLONCOLON;
+        }
+        if (s[0] == '=' && s[1] == '>') {
+            *used = 2;
+            return CRS_TOK_FATARROW;
         }
         if (s[0] == '=' && s[1] == '=') {
             *used = 2;
@@ -173,6 +184,10 @@ static enum crs_token_kind punct_kind(const char *s, size_t len, size_t *used)
         return CRS_TOK_LBRACE;
     case '}':
         return CRS_TOK_RBRACE;
+    case '[':
+        return CRS_TOK_LBRACKET;
+    case ']':
+        return CRS_TOK_RBRACKET;
     case ';':
         return CRS_TOK_SEMI;
     case ':':

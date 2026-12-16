@@ -205,6 +205,15 @@ statically linked; only libc/libm/libpthread should be dynamic.
   CRustScript event!”, console output included “click event fired!”, and status
   read “Event click - 9 steps”. Host `test_crs2` and all 21 suites pass
   (including `NAVINET_DMFM_GUARD=1`).
+- CRS3 device test: ARM package deployed (~4.05 MB stripped). A local HTTP
+  fixture ran Vec literals with `filter`/`map`/`collect` and iterator `sum`, a
+  Map with insert/update/get, `Result`/tuple `match` and DOM `set_text`; the
+  device autoshot showed “CRS3 Device OK” with
+  `evens=3 sum=120 ada=12 zed=missing ok=42`. A cross-compiled `test_crs3`
+  binary also passed on-device (all language/diagnostics checks, persistent
+  event callbacks capturing Vec/Map/Option state, shared captures across two
+  handlers, and playground samples). Host `test_crs3` and all 22 suites pass
+  (including `NAVINET_DMFM_GUARD=1`).
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
   mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,

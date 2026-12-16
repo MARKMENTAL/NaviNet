@@ -112,6 +112,7 @@ int crs_runtime_compile(struct crs_runtime *runtime, const char *source,
 void crs_runtime_reset_scratch(struct crs_runtime *runtime)
 {
     if (runtime != NULL) {
+        crs_host_clear_promotions(&runtime->host);
         update_peaks(runtime);
         dmfm_arena_reset(&runtime->scratch_arena);
     }
@@ -134,12 +135,14 @@ int crs_runtime_run_program(struct crs_runtime *runtime, int program_index,
         snprintf(result->error, sizeof(result->error), "no compiled script");
         return -1;
     }
+    crs_host_clear_promotions(&runtime->host);
     update_peaks(runtime);
     dmfm_arena_reset(&runtime->scratch_arena);
     runtime->host.mutated = false;
     int rc = crs_vm_execute(runtime->programs[program_index], &runtime->host,
                             &runtime->scratch_arena, &runtime->page_arena,
                             runtime->max_steps, result);
+    crs_host_clear_promotions(&runtime->host);
     update_peaks(runtime);
     dmfm_arena_reset(&runtime->scratch_arena);
     runtime->last_steps = result->steps;
@@ -189,6 +192,7 @@ static int dispatch_handler(struct crs_runtime *runtime,
                             const struct crs_event_handler *handler,
                             struct crs_vm_result *result)
 {
+    crs_host_clear_promotions(&runtime->host);
     update_peaks(runtime);
     dmfm_arena_reset(&runtime->scratch_arena);
     struct crs_vm_result res;
@@ -202,6 +206,7 @@ static int dispatch_handler(struct crs_runtime *runtime,
     int rc = crs_vm_call_closure(handler->callback.as.closure, &runtime->host,
                                  &runtime->scratch_arena, &runtime->page_arena,
                                  runtime->max_steps, &res);
+    crs_host_clear_promotions(&runtime->host);
     update_peaks(runtime);
     dmfm_arena_reset(&runtime->scratch_arena);
     runtime->last_steps = res.steps;

@@ -50,7 +50,7 @@ third_party/stb/       vendored stb_image.h v2.34 + LICENSE
 src/net/               url, charset, HTTP/1.1, mbedTLS TLS/config, fetch-to-document loader
 src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names
 src/ui/                browser chrome/state, OSK, start page, playground, themes, bookmarks, settings, storage, pointer, test pattern
-src/script/            CRustScript v0.1: value model, lexer, AST/parser, type checker, bytecode compiler, VM, DOM host, runtime arenas
+src/script/            CRustScript: value model, lexer, AST/parser, type checker, bytecode compiler, VM/builtins, DOM host, runtime arenas
 third_party/gumbo/     vendored Gumbo 0.10.1 (src/, COPYING)
 third_party/mbedtls/   vendored mbedTLS 3.6.2 (library/, include/, LICENSE)
 nerd-fonts/           source TTF/OTF for selectable Nerd Font families
@@ -65,7 +65,7 @@ docs/                  device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 21 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, input, 180° blit)
+make test-host         # native tests: 22 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1 (all BMP glyphs)
 make nerd-fonts        # regenerate src/text/nerd_fonts_data.c from nerd-fonts/ (Pillow)
@@ -371,8 +371,9 @@ dynamically; vendor everything else statically.
   control flow/overflow/limits, DOM host operations, inline HTML scripts,
   playground samples/errors/run-form path and DMFM cleanup; also passes under
   `NAVINET_DMFM_GUARD=1`. Device verified playground console, DOM update
-  sample and a local inline-script page. Collections, structs/enums,
-  Option/Result/matching, generics, traits and timers remain deferred (CRS3+).
+  sample and a local inline-script page. Collections and Option/Result/match
+  landed in CRS3; structs/enums, generics, traits and timers remain deferred
+  (CRS4+).
 - CRS2 interactivity pass: CRustScript now supports function types
   (`fn(T...) -> R`), closures with optional typed params, inferred closure
   return types/default i32 for unconstrained params, first-class function
@@ -404,6 +405,38 @@ dynamically; vendor everything else statically.
   external parsing/order/errors, and playground event sample; passes under
   `NAVINET_DMFM_GUARD=1`. Device verified external `.crs` fetch/execution and
   playground event click updating target/console/status.
+- CRS3 collections/iterators/match pass: types now include parameterized
+  `Vec<T>`, `[T; N]` arrays, tuples, `Map<K, V>`, `Option<T>`, `Result<T, E>`
+  and `Iterator<T>` (`crs_types`), plus `mut` parameters and generalized
+  assignment targets (variables/indexes). Syntax adds `vec![...]`, array and
+  tuple literals, `Type::method()` static calls (`Vec::new`, `Map::new`),
+  `v[i]` indexing/assignment, tuple `.0` access, `Some`/`None`/`Ok`/`Err`
+  constructors and `match`/patterns (wildcards/bindings, bool/int/float/string/
+  char literals, `Some`/`None`, `Ok`/`Err`, tuples). Checker does lightweight
+  contextual inference (annotations/expected types for ambiguous constructors,
+  empty `vec![]`, `Map::new`, `Ok`/`Err`), validates builtin method/static call
+  signatures and callback types (`.map` infers closure return), enforces
+  mutable bindings for mutating methods/index assignment, and checks match
+  exhaustiveness over bool/Option/Result/tuple matrices. Runtime values add
+  heap objects `crs_seq` (Vec/array), `crs_tuple`, `crs_map`, `crs_enum`, and
+  `crs_iterator`; `crs_builtins.h` IDs cover Vec/array `len/is_empty/push/pop/
+  get/set/insert/remove/iter`, Map `insert/get/contains_key/remove/iter/len/
+  is_empty`, iterator adapters `map/filter/take/skip` and terminals `find/any/
+  all/count/sum/collect/for_each`. VM adds opcodes for collection/tuple/enum
+  creation, enum tag/payload, index get/set, tuple field get, builtin calls and
+  match-failure; builtin callbacks invoke closures reentrantly sharing the
+  same frame stack, step budget and scratch arena. `crs_heap` deep-promotes
+  collection/enum/iterator/tuple/closure/cell graphs with alias/cycle maps;
+  persistent collection mutation reserves/copies into the page arena and
+  promotes inserted values. `crs_host`/`crs_runtime` keep a per-run promotion
+  state cleared before scratch resets so multiple `Element.on` callbacks
+  capturing the same vec/map/scalar share persistent cells/collections.
+  Playground samples add Vec filter/map/collect iterators, Map lookup and
+  Option/Result/match, and `tests/test_crs3.c` (22nd suite) covers language/VM
+  feature chains, compile/runtime diagnostics, persistent event collections and
+  shared captures, playground samples and DMFM cleanup; passes under
+  `NAVINET_DMFM_GUARD=1` and on device (cross-compiled suite + local HTTP CRS3
+  fixture autoshot).
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body

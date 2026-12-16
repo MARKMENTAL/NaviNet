@@ -48,9 +48,12 @@ struct crs_event_handler {
     struct crs_event_handler *next;
 };
 
+struct crs_promote_state;
+
 struct crs_host {
     struct document *doc;
     struct dmfm_arena *page_arena;
+    struct crs_promote_state *promote_state;
     bool capture_writes;
     bool mutated;
     char *output;
@@ -65,6 +68,9 @@ void crs_host_free(struct crs_host *host);
 void crs_host_set_capture(struct crs_host *host, bool capture);
 void crs_host_clear_capture(struct crs_host *host);
 const char *crs_host_output(const struct crs_host *host);
+bool crs_host_promote(struct crs_host *host, const struct crs_value *in,
+                      struct crs_value *out);
+void crs_host_clear_promotions(struct crs_host *host);
 
 int crs_host_call(struct crs_host *host, struct dmfm_arena *scratch,
                   enum crs_host_method method, const struct crs_value *args,

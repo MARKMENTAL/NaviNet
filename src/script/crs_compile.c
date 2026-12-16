@@ -7,6 +7,7 @@
 
 #define CRS_MAX_LOCALS 128
 #define CRS_MAX_BINDING_DEPTH 128
+#define CRS_MAX_MATCH_PATTERNS 64
 
 struct compile_binding {
     const char *name;
@@ -227,8 +228,14 @@ static bool add_binding(struct compiler *c, struct compile_fn_ctx *ctx,
 
 static void compile_expr(struct compiler *c, struct compile_fn_ctx *ctx,
                          const struct crs_expr *e);
+static void compile_stmt(struct compiler *c, struct compile_fn_ctx *ctx,
+                         const struct crs_stmt *s);
 static void compile_block_body(struct compiler *c, struct compile_fn_ctx *ctx,
                                const struct crs_block *block, bool function_body);
+static void compile_block_expr(struct compiler *c, struct compile_fn_ctx *ctx,
+                               const struct crs_block *block);
+static int alloc_temp_slot(struct compiler *c, struct compile_fn_ctx *ctx,
+                           int line, int col);
 
 static enum crs_type_kind function_return_kind(const struct crs_expr *e)
 {
@@ -278,6 +285,190 @@ static void compile_closure_expr(struct compiler *c, struct compile_fn_ctx *pare
     }
     ((struct crs_expr *)e)->as.closure.function_index = idx;
     emit(c, CRS_OP_CLOSURE, idx, 0, e->line, e->col);
+}
+
+static int alloc_temp_slot(struct compiler *c, struct compile_fn_ctx *ctx,
+                           int line, int col)
+{
+    if (ctx->next_slot >= CRS_MAX_LOCALS) {
+        compile_fail(c, line, col, "too many local variables");
+        return 0;
+    }
+    return ctx->next_slot++;
+}
+
+static bool add_fail_jump(int *fails, int *nfails, int cap, int jump)
+{
+    if (*nfails >= cap) {
+        return false;
+    }
+    fails[(*nfails)++] = jump;
+    return true;
+}
+
+static void compile_pattern_test(struct compiler *c, struct compile_fn_ctx *ctx,
+                                 const struct crs_pattern *pat, int value_slot,
+                                 int *fails, int *nfails, int fail_cap)
+{
+    if (c->failed || pat == NULL) {
+        return;
+    }
+    switch (pat->kind) {
+    case CRS_PAT_WILDCARD:
+        break;
+    case CRS_PAT_BIND: {
+        int slot = 0;
+        if (!add_binding(c, ctx, pat->name, pat->line, pat->col, &slot)) {
+            return;
+        }
+        emit(c, CRS_OP_LOAD_LOCAL, value_slot, 0, pat->line, pat->col);
+        emit(c, CRS_OP_STORE_LOCAL, slot, 0, pat->line, pat->col);
+        break;
+    }
+    case CRS_PAT_BOOL: {
+        emit(c, CRS_OP_LOAD_LOCAL, value_slot, 0, pat->line, pat->col);
+        int ci = add_const(c, crs_value_bool(pat->bool_value), pat->line, pat->col);
+        emit(c, CRS_OP_CONST, ci, 0, pat->line, pat->col);
+        emit(c, CRS_OP_EQ, 0, 0, pat->line, pat->col);
+        int j = emit(c, CRS_OP_JUMP_IF_FALSE, 0, 0, pat->line, pat->col);
+        add_fail_jump(fails, nfails, fail_cap, j);
+        break;
+    }
+    case CRS_PAT_INT: {
+        emit(c, CRS_OP_LOAD_LOCAL, value_slot, 0, pat->line, pat->col);
+        int ci = add_const(c, crs_value_i32(pat->int_value), pat->line, pat->col);
+        emit(c, CRS_OP_CONST, ci, 0, pat->line, pat->col);
+        emit(c, CRS_OP_EQ, 0, 0, pat->line, pat->col);
+        int j = emit(c, CRS_OP_JUMP_IF_FALSE, 0, 0, pat->line, pat->col);
+        add_fail_jump(fails, nfails, fail_cap, j);
+        break;
+    }
+    case CRS_PAT_FLOAT: {
+        emit(c, CRS_OP_LOAD_LOCAL, value_slot, 0, pat->line, pat->col);
+        int ci = add_const(c, crs_value_f64(pat->float_value), pat->line, pat->col);
+        emit(c, CRS_OP_CONST, ci, 0, pat->line, pat->col);
+        emit(c, CRS_OP_EQ, 0, 0, pat->line, pat->col);
+        int j = emit(c, CRS_OP_JUMP_IF_FALSE, 0, 0, pat->line, pat->col);
+        add_fail_jump(fails, nfails, fail_cap, j);
+        break;
+    }
+    case CRS_PAT_STRING: {
+        emit(c, CRS_OP_LOAD_LOCAL, value_slot, 0, pat->line, pat->col);
+        int ci = add_string_const(c, pat->string_value, pat->line, pat->col);
+        emit(c, CRS_OP_CONST, ci, 0, pat->line, pat->col);
+        emit(c, CRS_OP_EQ, 0, 0, pat->line, pat->col);
+        int j = emit(c, CRS_OP_JUMP_IF_FALSE, 0, 0, pat->line, pat->col);
+        add_fail_jump(fails, nfails, fail_cap, j);
+        break;
+    }
+    case CRS_PAT_CHAR: {
+        emit(c, CRS_OP_LOAD_LOCAL, value_slot, 0, pat->line, pat->col);
+        int ci = add_const(c, crs_value_char(pat->char_value), pat->line, pat->col);
+        emit(c, CRS_OP_CONST, ci, 0, pat->line, pat->col);
+        emit(c, CRS_OP_EQ, 0, 0, pat->line, pat->col);
+        int j = emit(c, CRS_OP_JUMP_IF_FALSE, 0, 0, pat->line, pat->col);
+        add_fail_jump(fails, nfails, fail_cap, j);
+        break;
+    }
+    case CRS_PAT_OPTION_NONE:
+    case CRS_PAT_OPTION_SOME:
+    case CRS_PAT_RESULT_OK:
+    case CRS_PAT_RESULT_ERR: {
+        int tag = (pat->kind == CRS_PAT_OPTION_SOME || pat->kind == CRS_PAT_RESULT_OK) ? 0 : 1;
+        emit(c, CRS_OP_LOAD_LOCAL, value_slot, 0, pat->line, pat->col);
+        emit(c, CRS_OP_ENUM_TAG, 0, 0, pat->line, pat->col);
+        int ci = add_const(c, crs_value_i32(tag), pat->line, pat->col);
+        emit(c, CRS_OP_CONST, ci, 0, pat->line, pat->col);
+        emit(c, CRS_OP_EQ, 0, 0, pat->line, pat->col);
+        int j = emit(c, CRS_OP_JUMP_IF_FALSE, 0, 0, pat->line, pat->col);
+        add_fail_jump(fails, nfails, fail_cap, j);
+        if (pat->nsub == 1 && pat->subs != NULL) {
+            int tmp = alloc_temp_slot(c, ctx, pat->line, pat->col);
+            emit(c, CRS_OP_LOAD_LOCAL, value_slot, 0, pat->line, pat->col);
+            emit(c, CRS_OP_ENUM_PAYLOAD, 0, 0, pat->line, pat->col);
+            emit(c, CRS_OP_STORE_LOCAL, tmp, 0, pat->line, pat->col);
+            compile_pattern_test(c, ctx, pat->subs->pattern, tmp, fails, nfails,
+                                 fail_cap);
+        }
+        break;
+    }
+    case CRS_PAT_TUPLE: {
+        int idx = 0;
+        for (const struct crs_pattern_list *sub = pat->subs; sub != NULL;
+             sub = sub->next, idx++) {
+            int tmp = alloc_temp_slot(c, ctx, pat->line, pat->col);
+            emit(c, CRS_OP_LOAD_LOCAL, value_slot, 0, pat->line, pat->col);
+            emit(c, CRS_OP_TUPLE_GET, idx, 0, pat->line, pat->col);
+            emit(c, CRS_OP_STORE_LOCAL, tmp, 0, pat->line, pat->col);
+            compile_pattern_test(c, ctx, sub->pattern, tmp, fails, nfails, fail_cap);
+        }
+        break;
+    }
+    }
+}
+
+static void compile_match_expr(struct compiler *c, struct compile_fn_ctx *ctx,
+                               const struct crs_expr *e)
+{
+    int temp = alloc_temp_slot(c, ctx, e->line, e->col);
+    if (c->failed) {
+        return;
+    }
+    compile_expr(c, ctx, e->as.match.scrutinee);
+    emit(c, CRS_OP_STORE_LOCAL, temp, 0, e->line, e->col);
+    int end_jumps[CRS_MAX_MATCH_PATTERNS];
+    int nend = 0;
+    for (const struct crs_match_arm *arm = e->as.match.arms; arm != NULL; arm = arm->next) {
+        int saved_bindings = ctx->nbindings;
+        int fails[CRS_MAX_MATCH_PATTERNS];
+        int nfails = 0;
+        compile_pattern_test(c, ctx, arm->pattern, temp, fails, &nfails,
+                             CRS_MAX_MATCH_PATTERNS);
+        if (c->failed) {
+            return;
+        }
+        if (arm->block != NULL) {
+            compile_block_expr(c, ctx, arm->block);
+        } else {
+            compile_expr(c, ctx, arm->expr);
+        }
+        int end_jump = emit(c, CRS_OP_JUMP, 0, 0, arm->line, arm->col);
+        if (nend < CRS_MAX_MATCH_PATTERNS) {
+            end_jumps[nend++] = end_jump;
+        }
+        int next_arm = current_fn(c) != NULL ? current_fn(c)->code_len : 0;
+        for (int i = 0; i < nfails; i++) {
+            patch_jump(c, fails[i], next_arm);
+        }
+        ctx->nbindings = saved_bindings;
+    }
+    emit(c, CRS_OP_MATCH_FAIL, 0, 0, e->line, e->col);
+    int end_pc = current_fn(c) != NULL ? current_fn(c)->code_len : 0;
+    for (int i = 0; i < nend; i++) {
+        patch_jump(c, end_jumps[i], end_pc);
+    }
+}
+
+static void compile_block_expr(struct compiler *c, struct compile_fn_ctx *ctx,
+                               const struct crs_block *block)
+{
+    if (c->failed || block == NULL) {
+        return;
+    }
+    int saved_bindings = ctx->nbindings;
+    for (const struct crs_stmt_list *node = block->stmts; node != NULL;
+         node = node->next) {
+        compile_stmt(c, ctx, node->stmt);
+        if (c->failed) {
+            return;
+        }
+    }
+    if (block->tail != NULL) {
+        compile_expr(c, ctx, block->tail);
+    } else {
+        emit(c, CRS_OP_UNIT, 0, 0, 0, 0);
+    }
+    ctx->nbindings = saved_bindings;
 }
 
 static void compile_expr(struct compiler *c, struct compile_fn_ctx *ctx,
@@ -341,6 +532,61 @@ static void compile_expr(struct compiler *c, struct compile_fn_ctx *ctx,
     case CRS_EXPR_CLOSURE:
         compile_closure_expr(c, ctx, e);
         break;
+    case CRS_EXPR_VEC_LITERAL:
+    case CRS_EXPR_ARRAY_LITERAL:
+    case CRS_EXPR_TUPLE: {
+        for (const struct crs_expr_list *item = e->as.sequence.items; item != NULL;
+             item = item->next) {
+            compile_expr(c, ctx, item->expr);
+        }
+        enum crs_opcode op = e->kind == CRS_EXPR_VEC_LITERAL
+                                 ? CRS_OP_MAKE_VEC
+                                 : (e->kind == CRS_EXPR_ARRAY_LITERAL ? CRS_OP_MAKE_ARRAY
+                                                                      : CRS_OP_MAKE_TUPLE);
+        int elem_kind = 0;
+        if (e->type != NULL && e->type->nargs > 0 && e->type->args[0] != NULL) {
+            elem_kind = (int)e->type->args[0]->kind;
+        }
+        emit(c, op, e->as.sequence.nitems, elem_kind, e->line, e->col);
+        break;
+    }
+    case CRS_EXPR_INDEX:
+        compile_expr(c, ctx, e->as.index.base);
+        compile_expr(c, ctx, e->as.index.index);
+        emit(c, CRS_OP_INDEX_GET, 0, 0, e->line, e->col);
+        break;
+    case CRS_EXPR_TUPLE_FIELD:
+        compile_expr(c, ctx, e->as.tuple_field.base);
+        emit(c, CRS_OP_TUPLE_GET, e->as.tuple_field.index, 0, e->line, e->col);
+        break;
+    case CRS_EXPR_CONSTRUCTOR: {
+        int tag = (e->as.constructor.kind == CRS_CTOR_SOME ||
+                   e->as.constructor.kind == CRS_CTOR_OK)
+                      ? 0
+                      : 1;
+        int has_payload = e->as.constructor.payload != NULL ? 1 : 0;
+        if (has_payload && e->as.constructor.payload != NULL) {
+            compile_expr(c, ctx, e->as.constructor.payload);
+        }
+        emit(c, CRS_OP_MAKE_ENUM, tag, has_payload, e->line, e->col);
+        break;
+    }
+    case CRS_EXPR_STATIC_CALL: {
+        for (const struct crs_expr_list *arg = e->as.static_call.args; arg != NULL;
+             arg = arg->next) {
+            compile_expr(c, ctx, arg->expr);
+        }
+        int elem_kind = 0;
+        if (e->type != NULL && e->type->nargs > 0 && e->type->args[0] != NULL) {
+            elem_kind = (int)e->type->args[0]->kind;
+        }
+        emit(c, CRS_OP_BUILTIN_STATIC, e->as.static_call.builtin_id,
+             elem_kind, e->line, e->col);
+        break;
+    }
+    case CRS_EXPR_MATCH:
+        compile_match_expr(c, ctx, e);
+        break;
     case CRS_EXPR_CALL: {
         struct crs_expr *callee = e->as.call.callee;
         if (callee != NULL && callee->kind == CRS_EXPR_IDENT &&
@@ -385,7 +631,8 @@ static void compile_expr(struct compiler *c, struct compile_fn_ctx *ctx,
             compile_expr(c, ctx, arg->expr);
         }
         int total_args = e->as.method.nargs + (e->as.method.document_receiver ? 0 : 1);
-        emit(c, CRS_OP_HOST_CALL, e->as.method.host_method, total_args, e->line, e->col);
+        emit(c, e->as.method.is_builtin ? CRS_OP_BUILTIN_CALL : CRS_OP_HOST_CALL,
+             e->as.method.host_method, total_args, e->line, e->col);
         break;
     }
     case CRS_EXPR_UNARY:
@@ -472,17 +719,27 @@ static void compile_stmt(struct compiler *c, struct compile_fn_ctx *ctx,
         break;
     }
     case CRS_STMT_ASSIGN: {
-        compile_expr(c, ctx, s->as.assign.value);
-        int slot = find_local(ctx, s->as.assign.name);
-        if (slot >= 0) {
-            emit(c, CRS_OP_STORE_LOCAL, slot, 0, s->line, s->col);
-        } else {
-            int up = resolve_upvalue(c, ctx, s->as.assign.name, s->line, s->col);
-            if (up < 0) {
-                compile_fail(c, s->line, s->col, "unresolved assignment target");
-                break;
+        const struct crs_expr *target = s->as.assign.target;
+        if (target->kind == CRS_EXPR_IDENT) {
+            compile_expr(c, ctx, s->as.assign.value);
+            int slot = find_local(ctx, target->as.ident.name);
+            if (slot >= 0) {
+                emit(c, CRS_OP_STORE_LOCAL, slot, 0, s->line, s->col);
+            } else {
+                int up = resolve_upvalue(c, ctx, target->as.ident.name, s->line, s->col);
+                if (up < 0) {
+                    compile_fail(c, s->line, s->col, "unresolved assignment target");
+                    break;
+                }
+                emit(c, CRS_OP_STORE_UPVALUE, up, 0, s->line, s->col);
             }
-            emit(c, CRS_OP_STORE_UPVALUE, up, 0, s->line, s->col);
+        } else if (target->kind == CRS_EXPR_INDEX) {
+            compile_expr(c, ctx, target->as.index.base);
+            compile_expr(c, ctx, target->as.index.index);
+            compile_expr(c, ctx, s->as.assign.value);
+            emit(c, CRS_OP_INDEX_SET, 0, 0, s->line, s->col);
+        } else {
+            compile_fail(c, s->line, s->col, "invalid assignment target");
         }
         break;
     }

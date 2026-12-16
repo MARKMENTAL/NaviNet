@@ -1,5 +1,6 @@
 #include "script/crs_check.h"
 
+#include "script/crs_builtins.h"
 #include "script/crs_host.h"
 
 #include <stdarg.h>
@@ -7,6 +8,7 @@
 #include <string.h>
 
 #define CRS_MAX_SYMBOLS 256
+#define CRS_MAX_MATCH_PATTERNS 64
 
 struct crs_symbol {
     const char *name;
@@ -26,6 +28,8 @@ struct checker {
     bool in_function;
     bool infer_return;
     const struct crs_type *return_type;
+    const struct crs_type *block_expected;
+    const struct crs_type *block_result_type;
 };
 
 static void checker_fail(struct checker *c, int line, int col, const char *fmt, ...)
@@ -100,6 +104,31 @@ static int alloc_slot(struct checker *c, int line, int col)
     return c->next_slot++;
 }
 
+static const struct crs_type *type_vec(struct checker *c, const struct crs_type *elem)
+{
+    const struct crs_type *args[1] = { elem };
+    return crs_type_ctor(c->arena, CRS_TYPE_VEC, args, 1);
+}
+
+static const struct crs_type *type_option(struct checker *c, const struct crs_type *elem)
+{
+    const struct crs_type *args[1] = { elem };
+    return crs_type_ctor(c->arena, CRS_TYPE_OPTION, args, 1);
+}
+
+static const struct crs_type *type_iterator(struct checker *c, const struct crs_type *elem)
+{
+    const struct crs_type *args[1] = { elem };
+    return crs_type_ctor(c->arena, CRS_TYPE_ITERATOR, args, 1);
+}
+
+static const struct crs_type *type_tuple2(struct checker *c, const struct crs_type *a,
+                                          const struct crs_type *b)
+{
+    const struct crs_type *args[2] = { a, b };
+    return crs_type_ctor(c->arena, CRS_TYPE_TUPLE, args, 2);
+}
+
 static const struct crs_type *function_type_of(struct checker *c,
                                                const struct crs_fn *fn)
 {
@@ -140,12 +169,350 @@ static bool check_same_type(struct checker *c, int line, int col,
     return true;
 }
 
+static bool expr_root_mutable(struct checker *c, const struct crs_expr *e)
+{
+    if (e == NULL) {
+        return false;
+    }
+    if (e->kind == CRS_EXPR_IDENT) {
+        int si = find_symbol(c, e->as.ident.name);
+        return si >= 0 && c->syms[si].is_mut;
+    }
+    if (e->kind == CRS_EXPR_INDEX) {
+        return expr_root_mutable(c, e->as.index.base);
+    }
+    if (e->kind == CRS_EXPR_TUPLE_FIELD) {
+        return expr_root_mutable(c, e->as.tuple_field.base);
+    }
+    return false;
+}
+
+static bool map_key_type_ok(const struct crs_type *t)
+{
+    return crs_type_is(t, CRS_TYPE_BOOL) || crs_type_is(t, CRS_TYPE_I32) ||
+           crs_type_is(t, CRS_TYPE_F64) || crs_type_is(t, CRS_TYPE_STRING) ||
+           crs_type_is(t, CRS_TYPE_CHAR);
+}
+
+static bool check_arg(struct checker *c, struct crs_expr *arg,
+                      const struct crs_type *expected, const char *context)
+{
+    const struct crs_type *at = check_expr_expected(c, arg, expected);
+    if (c->failed) {
+        return false;
+    }
+    return check_same_type(c, arg->line, arg->col, at, expected, context);
+}
+
+static const struct crs_type *check_callback_arg(struct checker *c,
+                                                  struct crs_expr *arg,
+                                                  const struct crs_type *param_type,
+                                                  const struct crs_type *ret_expected,
+                                                  bool *ok)
+{
+    const struct crs_type *params[1] = { param_type };
+    const struct crs_type *expected =
+        ret_expected != NULL ? crs_type_fn(c->arena, params, 1, ret_expected)
+                             : crs_type_fn_infer(c->arena, params, 1);
+    const struct crs_type *at = check_expr_expected(c, arg, expected);
+    if (c->failed) {
+        *ok = false;
+        return crs_type_of(CRS_TYPE_ERROR);
+    }
+    if (!crs_type_is(at, CRS_TYPE_FUNCTION)) {
+        char buf[96];
+        checker_fail(c, arg->line, arg->col, "expected function callback, found %s",
+                     crs_type_describe(at, buf, sizeof(buf)));
+        *ok = false;
+        return crs_type_of(CRS_TYPE_ERROR);
+    }
+    if (at->nparams != 1) {
+        checker_fail(c, arg->line, arg->col, "callback must take 1 parameter");
+        *ok = false;
+        return crs_type_of(CRS_TYPE_ERROR);
+    }
+    if (!check_same_type(c, arg->line, arg->col, at->params[0], param_type,
+                         "callback parameter")) {
+        *ok = false;
+        return crs_type_of(CRS_TYPE_ERROR);
+    }
+    const struct crs_type *ret = at->return_type != NULL ? at->return_type
+                                                         : crs_type_of(CRS_TYPE_UNIT);
+    if (ret_expected != NULL &&
+        !check_same_type(c, arg->line, arg->col, ret, ret_expected, "callback return")) {
+        *ok = false;
+        return crs_type_of(CRS_TYPE_ERROR);
+    }
+    *ok = true;
+    return ret;
+}
+
+static const struct crs_type *check_builtin_method(struct checker *c, struct crs_expr *e,
+                                                   const struct crs_type *rtype)
+{
+    const char *name = e->as.method.name;
+    int nargs = e->as.method.nargs;
+    struct crs_expr_list *args = e->as.method.args;
+    int id = -1;
+    const struct crs_type *result = crs_type_of(CRS_TYPE_ERROR);
+    bool mutating = false;
+
+    if (crs_type_is(rtype, CRS_TYPE_VEC) || crs_type_is(rtype, CRS_TYPE_ARRAY)) {
+        bool is_vec = crs_type_is(rtype, CRS_TYPE_VEC);
+        const struct crs_type *elem =
+            rtype->nargs > 0 ? rtype->args[0] : crs_type_of(CRS_TYPE_ERROR);
+        if (strcmp(name, "len") == 0) {
+            if (nargs != 0) {
+                goto bad_args;
+            }
+            id = CRS_BM_LEN;
+            result = crs_type_of(CRS_TYPE_I32);
+        } else if (strcmp(name, "is_empty") == 0) {
+            if (nargs != 0) {
+                goto bad_args;
+            }
+            id = CRS_BM_IS_EMPTY;
+            result = crs_type_of(CRS_TYPE_BOOL);
+        } else if (strcmp(name, "get") == 0) {
+            if (nargs != 1 ||
+                !check_arg(c, args->expr, crs_type_of(CRS_TYPE_I32), "method argument")) {
+                goto fail;
+            }
+            id = CRS_BM_GET;
+            result = type_option(c, elem);
+        } else if (strcmp(name, "iter") == 0) {
+            if (nargs != 0) {
+                goto bad_args;
+            }
+            id = CRS_BM_ITER;
+            result = type_iterator(c, elem);
+        } else if (is_vec && strcmp(name, "push") == 0) {
+            mutating = true;
+            if (nargs != 1 || !check_arg(c, args->expr, elem, "method argument")) {
+                goto fail;
+            }
+            id = CRS_BM_PUSH;
+            result = crs_type_of(CRS_TYPE_UNIT);
+        } else if (is_vec && strcmp(name, "pop") == 0) {
+            mutating = true;
+            if (nargs != 0) {
+                goto bad_args;
+            }
+            id = CRS_BM_POP;
+            result = type_option(c, elem);
+        } else if ((is_vec || crs_type_is(rtype, CRS_TYPE_ARRAY)) &&
+                   strcmp(name, "set") == 0) {
+            mutating = true;
+            if (nargs != 2 ||
+                !check_arg(c, args->expr, crs_type_of(CRS_TYPE_I32), "method argument") ||
+                !check_arg(c, args->next->expr, elem, "method argument")) {
+                goto fail;
+            }
+            id = CRS_BM_SET;
+            result = crs_type_of(CRS_TYPE_UNIT);
+        } else if (is_vec && strcmp(name, "insert") == 0) {
+            mutating = true;
+            if (nargs != 2 ||
+                !check_arg(c, args->expr, crs_type_of(CRS_TYPE_I32), "method argument") ||
+                !check_arg(c, args->next->expr, elem, "method argument")) {
+                goto fail;
+            }
+            id = CRS_BM_INSERT;
+            result = crs_type_of(CRS_TYPE_UNIT);
+        } else if (is_vec && strcmp(name, "remove") == 0) {
+            mutating = true;
+            if (nargs != 1 ||
+                !check_arg(c, args->expr, crs_type_of(CRS_TYPE_I32), "method argument")) {
+                goto fail;
+            }
+            id = CRS_BM_REMOVE;
+            result = elem;
+        } else {
+            char buf[96];
+            checker_fail(c, e->line, e->col, "unknown %s method '%s'",
+                         crs_type_describe(rtype, buf, sizeof(buf)), name);
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+    } else if (crs_type_is(rtype, CRS_TYPE_MAP)) {
+        const struct crs_type *key =
+            rtype->nargs > 0 ? rtype->args[0] : crs_type_of(CRS_TYPE_ERROR);
+        const struct crs_type *val =
+            rtype->nargs > 1 ? rtype->args[1] : crs_type_of(CRS_TYPE_ERROR);
+        if (strcmp(name, "len") == 0) {
+            if (nargs != 0) {
+                goto bad_args;
+            }
+            id = CRS_BM_LEN;
+            result = crs_type_of(CRS_TYPE_I32);
+        } else if (strcmp(name, "is_empty") == 0) {
+            if (nargs != 0) {
+                goto bad_args;
+            }
+            id = CRS_BM_IS_EMPTY;
+            result = crs_type_of(CRS_TYPE_BOOL);
+        } else if (strcmp(name, "insert") == 0) {
+            mutating = true;
+            if (nargs != 2 ||
+                !check_arg(c, args->expr, key, "method argument") ||
+                !check_arg(c, args->next->expr, val, "method argument")) {
+                goto fail;
+            }
+            id = CRS_BM_MAP_INSERT;
+            result = crs_type_of(CRS_TYPE_UNIT);
+        } else if (strcmp(name, "get") == 0) {
+            if (nargs != 1 || !check_arg(c, args->expr, key, "method argument")) {
+                goto fail;
+            }
+            id = CRS_BM_MAP_GET;
+            result = type_option(c, val);
+        } else if (strcmp(name, "contains_key") == 0) {
+            if (nargs != 1 || !check_arg(c, args->expr, key, "method argument")) {
+                goto fail;
+            }
+            id = CRS_BM_MAP_CONTAINS_KEY;
+            result = crs_type_of(CRS_TYPE_BOOL);
+        } else if (strcmp(name, "remove") == 0) {
+            mutating = true;
+            if (nargs != 1 || !check_arg(c, args->expr, key, "method argument")) {
+                goto fail;
+            }
+            id = CRS_BM_MAP_REMOVE;
+            result = type_option(c, val);
+        } else if (strcmp(name, "iter") == 0) {
+            if (nargs != 0) {
+                goto bad_args;
+            }
+            id = CRS_BM_MAP_ITER;
+            result = type_iterator(c, type_tuple2(c, key, val));
+        } else {
+            char buf[96];
+            checker_fail(c, e->line, e->col, "unknown %s method '%s'",
+                         crs_type_describe(rtype, buf, sizeof(buf)), name);
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+    } else if (crs_type_is(rtype, CRS_TYPE_ITERATOR)) {
+        const struct crs_type *elem =
+            rtype->nargs > 0 ? rtype->args[0] : crs_type_of(CRS_TYPE_ERROR);
+        if (strcmp(name, "map") == 0) {
+            if (nargs != 1) {
+                goto bad_args;
+            }
+            bool ok = false;
+            const struct crs_type *ret = check_callback_arg(
+                c, args->expr, elem, NULL, &ok);
+            if (!ok) {
+                goto fail;
+            }
+            id = CRS_BM_ITER_MAP;
+            result = type_iterator(c, ret);
+        } else if (strcmp(name, "filter") == 0) {
+            if (nargs != 1) {
+                goto bad_args;
+            }
+            bool ok = false;
+            check_callback_arg(c, args->expr, elem, crs_type_of(CRS_TYPE_BOOL), &ok);
+            if (!ok) {
+                goto fail;
+            }
+            id = CRS_BM_ITER_FILTER;
+            result = type_iterator(c, elem);
+        } else if (strcmp(name, "take") == 0 || strcmp(name, "skip") == 0) {
+            if (nargs != 1 ||
+                !check_arg(c, args->expr, crs_type_of(CRS_TYPE_I32), "method argument")) {
+                goto fail;
+            }
+            id = strcmp(name, "take") == 0 ? CRS_BM_ITER_TAKE : CRS_BM_ITER_SKIP;
+            result = type_iterator(c, elem);
+        } else if (strcmp(name, "find") == 0) {
+            if (nargs != 1) {
+                goto bad_args;
+            }
+            bool ok = false;
+            check_callback_arg(c, args->expr, elem, crs_type_of(CRS_TYPE_BOOL), &ok);
+            if (!ok) {
+                goto fail;
+            }
+            id = CRS_BM_ITER_FIND;
+            result = type_option(c, elem);
+        } else if (strcmp(name, "any") == 0 || strcmp(name, "all") == 0) {
+            if (nargs != 1) {
+                goto bad_args;
+            }
+            bool ok = false;
+            check_callback_arg(c, args->expr, elem, crs_type_of(CRS_TYPE_BOOL), &ok);
+            if (!ok) {
+                goto fail;
+            }
+            id = strcmp(name, "any") == 0 ? CRS_BM_ITER_ANY : CRS_BM_ITER_ALL;
+            result = crs_type_of(CRS_TYPE_BOOL);
+        } else if (strcmp(name, "count") == 0) {
+            if (nargs != 0) {
+                goto bad_args;
+            }
+            id = CRS_BM_ITER_COUNT;
+            result = crs_type_of(CRS_TYPE_I32);
+        } else if (strcmp(name, "sum") == 0) {
+            if (nargs != 0) {
+                goto bad_args;
+            }
+            if (!crs_type_is(elem, CRS_TYPE_I32) && !crs_type_is(elem, CRS_TYPE_F64)) {
+                checker_fail(c, e->line, e->col, "sum() requires an i32 or f64 iterator");
+                return crs_type_of(CRS_TYPE_ERROR);
+            }
+            id = CRS_BM_ITER_SUM;
+            result = elem;
+        } else if (strcmp(name, "collect") == 0) {
+            if (nargs != 0) {
+                goto bad_args;
+            }
+            id = CRS_BM_ITER_COLLECT;
+            result = type_vec(c, elem);
+        } else if (strcmp(name, "for_each") == 0) {
+            if (nargs != 1) {
+                goto bad_args;
+            }
+            bool ok = false;
+            check_callback_arg(c, args->expr, elem, crs_type_of(CRS_TYPE_UNIT), &ok);
+            if (!ok) {
+                goto fail;
+            }
+            id = CRS_BM_ITER_FOR_EACH;
+            result = crs_type_of(CRS_TYPE_UNIT);
+        } else {
+            char buf[96];
+            checker_fail(c, e->line, e->col, "unknown %s method '%s'",
+                         crs_type_describe(rtype, buf, sizeof(buf)), name);
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+    }
+
+    if (mutating && !expr_root_mutable(c, e->as.method.receiver)) {
+        checker_fail(c, e->line, e->col,
+                     "cannot call mutating method '%s' on an immutable binding", name);
+        return crs_type_of(CRS_TYPE_ERROR);
+    }
+    e->as.method.is_builtin = true;
+    e->as.method.host_method = id;
+    e->as.method.document_receiver = false;
+    return result;
+
+bad_args:
+    checker_fail(c, e->line, e->col, "method '%s' expects a different number of arguments",
+                 name);
+fail:
+    return crs_type_of(CRS_TYPE_ERROR);
+}
+
 static const struct crs_type *check_method(struct checker *c, struct crs_expr *e)
 {
     struct crs_expr *receiver = e->as.method.receiver;
     const struct crs_type *rtype = check_expr(c, receiver);
     if (c->failed) {
         return crs_type_of(CRS_TYPE_ERROR);
+    }
+    if (crs_type_is(rtype, CRS_TYPE_VEC) || crs_type_is(rtype, CRS_TYPE_ARRAY) ||
+        crs_type_is(rtype, CRS_TYPE_MAP) || crs_type_is(rtype, CRS_TYPE_ITERATOR)) {
+        return check_builtin_method(c, e, rtype);
     }
     if (!crs_type_is(rtype, CRS_TYPE_DOCUMENT) && !crs_type_is(rtype, CRS_TYPE_ELEMENT)) {
         char buf[80];
@@ -163,6 +530,7 @@ static const struct crs_type *check_method(struct checker *c, struct crs_expr *e
     }
     e->as.method.document_receiver = document_receiver;
     e->as.method.host_method = (int)desc->id;
+    e->as.method.is_builtin = false;
     if (e->as.method.nargs != desc->nargs) {
         checker_fail(c, e->line, e->col,
                      "method '%s' expects %d argument%s, got %d", desc->name,
@@ -173,8 +541,6 @@ static const struct crs_type *check_method(struct checker *c, struct crs_expr *e
     for (struct crs_expr_list *arg = e->as.method.args; arg != NULL; arg = arg->next, idx++) {
         const struct crs_type *expected = crs_type_of(desc->arg_types[idx]);
         if (idx == desc->callback_arg_index) {
-            const struct crs_type *none[1];
-            (void)none;
             expected = crs_type_fn(c->arena, NULL, 0, crs_type_of(CRS_TYPE_UNIT));
         }
         const struct crs_type *at = check_expr_expected(c, arg->expr, expected);
@@ -204,15 +570,19 @@ static const struct crs_type *check_closure(struct checker *c, struct crs_expr *
                      expected_fn->nparams);
         return crs_type_of(CRS_TYPE_ERROR);
     }
+    bool expected_ret_known = expected_fn != NULL && expected_fn->return_type != NULL &&
+                              !crs_type_is(expected_fn->return_type, CRS_TYPE_ERROR);
     int saved_nsyms = c->nsyms;
     int saved_slot = c->next_slot;
     bool saved_in_function = c->in_function;
     bool saved_infer = c->infer_return;
     const struct crs_type *saved_return = c->return_type;
+    const struct crs_type *saved_block_expected = c->block_expected;
+    c->block_expected = NULL;
 
     c->in_function = true;
-    c->infer_return = expected_fn == NULL;
-    c->return_type = expected_fn != NULL ? expected_fn->return_type : NULL;
+    c->infer_return = !expected_ret_known;
+    c->return_type = expected_ret_known ? expected_fn->return_type : NULL;
     c->next_slot = 0;
 
     int idx = 0;
@@ -220,7 +590,9 @@ static const struct crs_type *check_closure(struct checker *c, struct crs_expr *
          param = param->next, idx++) {
         const struct crs_type *ptype = param->type;
         if (ptype == NULL) {
-            if (expected_fn != NULL && idx < expected_fn->nparams) {
+            if (expected_fn != NULL && idx < expected_fn->nparams &&
+                expected_fn->params[idx] != NULL &&
+                !crs_type_is(expected_fn->params[idx], CRS_TYPE_ERROR)) {
                 ptype = expected_fn->params[idx];
             } else {
                 ptype = crs_type_of(CRS_TYPE_I32);
@@ -237,7 +609,8 @@ static const struct crs_type *check_closure(struct checker *c, struct crs_expr *
         if (c->failed) {
             break;
         }
-        if (!add_symbol(c, param->name, ptype, slot, false, param->line, param->col)) {
+        if (!add_symbol(c, param->name, ptype, slot, param->is_mut, param->line,
+                        param->col)) {
             break;
         }
         param->slot = slot;
@@ -254,6 +627,7 @@ static const struct crs_type *check_closure(struct checker *c, struct crs_expr *
     c->in_function = saved_in_function;
     c->infer_return = saved_infer;
     c->return_type = saved_return;
+    c->block_expected = saved_block_expected;
     if (c->failed) {
         return crs_type_of(CRS_TYPE_ERROR);
     }
@@ -268,11 +642,539 @@ static const struct crs_type *check_closure(struct checker *c, struct crs_expr *
     return ftype;
 }
 
+static const struct crs_type *check_constructor(struct checker *c, struct crs_expr *e,
+                                                const struct crs_type *expected)
+{
+    enum crs_constructor_kind kind = e->as.constructor.kind;
+    struct crs_expr *payload = e->as.constructor.payload;
+    if (kind == CRS_CTOR_NONE) {
+        if (expected != NULL && crs_type_is(expected, CRS_TYPE_OPTION) &&
+            expected->nargs == 1) {
+            return expected;
+        }
+        checker_fail(c, e->line, e->col,
+                     "cannot infer Option type for None; add a type annotation");
+        return crs_type_of(CRS_TYPE_ERROR);
+    }
+    if (kind == CRS_CTOR_SOME) {
+        const struct crs_type *expected_elem = NULL;
+        if (expected != NULL && crs_type_is(expected, CRS_TYPE_OPTION) &&
+            expected->nargs == 1) {
+            expected_elem = expected->args[0];
+        }
+        const struct crs_type *pt = check_expr_expected(c, payload, expected_elem);
+        if (c->failed) {
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        if (expected_elem != NULL) {
+            check_same_type(c, payload->line, payload->col, pt, expected_elem,
+                            "Some payload");
+            if (c->failed) {
+                return crs_type_of(CRS_TYPE_ERROR);
+            }
+            return expected;
+        }
+        return type_option(c, pt);
+    }
+    if (kind == CRS_CTOR_OK || kind == CRS_CTOR_ERR) {
+        if (expected == NULL || !crs_type_is(expected, CRS_TYPE_RESULT) ||
+            expected->nargs != 2) {
+            checker_fail(c, e->line, e->col,
+                         "cannot infer Result type for %s; add a type annotation",
+                         kind == CRS_CTOR_OK ? "Ok" : "Err");
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        const struct crs_type *payload_expected =
+            kind == CRS_CTOR_OK ? expected->args[0] : expected->args[1];
+        const struct crs_type *pt = check_expr_expected(c, payload, payload_expected);
+        if (c->failed) {
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        check_same_type(c, payload->line, payload->col, pt, payload_expected,
+                        kind == CRS_CTOR_OK ? "Ok payload" : "Err payload");
+        if (c->failed) {
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        return expected;
+    }
+    return crs_type_of(CRS_TYPE_ERROR);
+}
+
+static bool pattern_is_catchall(const struct crs_pattern *p)
+{
+    return p != NULL && (p->kind == CRS_PAT_WILDCARD || p->kind == CRS_PAT_BIND);
+}
+
+static bool check_pattern(struct checker *c, struct crs_pattern *pat,
+                          const struct crs_type *type)
+{
+    if (pat == NULL || type == NULL) {
+        return false;
+    }
+    if (pattern_is_catchall(pat)) {
+        if (pat->kind == CRS_PAT_BIND) {
+            int slot = alloc_slot(c, pat->line, pat->col);
+            if (c->failed) {
+                return false;
+            }
+            if (!add_symbol(c, pat->name, type, slot, false, pat->line, pat->col)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    switch (pat->kind) {
+    case CRS_PAT_BOOL:
+        return check_same_type(c, pat->line, pat->col, crs_type_of(CRS_TYPE_BOOL), type,
+                               "match pattern");
+    case CRS_PAT_INT:
+        return check_same_type(c, pat->line, pat->col, crs_type_of(CRS_TYPE_I32), type,
+                               "match pattern");
+    case CRS_PAT_FLOAT:
+        return check_same_type(c, pat->line, pat->col, crs_type_of(CRS_TYPE_F64), type,
+                               "match pattern");
+    case CRS_PAT_STRING:
+        return check_same_type(c, pat->line, pat->col, crs_type_of(CRS_TYPE_STRING), type,
+                               "match pattern");
+    case CRS_PAT_CHAR:
+        return check_same_type(c, pat->line, pat->col, crs_type_of(CRS_TYPE_CHAR), type,
+                               "match pattern");
+    case CRS_PAT_OPTION_SOME:
+    case CRS_PAT_OPTION_NONE:
+        if (!crs_type_is(type, CRS_TYPE_OPTION) || type->nargs != 1) {
+            checker_fail(c, pat->line, pat->col, "Option pattern does not match %s",
+                         crs_type_describe(type, (char[96]){ 0 }, 96));
+            return false;
+        }
+        if (pat->kind == CRS_PAT_OPTION_NONE) {
+            if (pat->nsub != 0) {
+                checker_fail(c, pat->line, pat->col, "None pattern takes no payload");
+                return false;
+            }
+            return true;
+        }
+        if (pat->nsub != 1) {
+            checker_fail(c, pat->line, pat->col, "Some pattern expects one payload");
+            return false;
+        }
+        return check_pattern(c, pat->subs->pattern, type->args[0]);
+    case CRS_PAT_RESULT_OK:
+    case CRS_PAT_RESULT_ERR:
+        if (!crs_type_is(type, CRS_TYPE_RESULT) || type->nargs != 2) {
+            checker_fail(c, pat->line, pat->col, "Result pattern does not match %s",
+                         crs_type_describe(type, (char[96]){ 0 }, 96));
+            return false;
+        }
+        if (pat->nsub != 1) {
+            checker_fail(c, pat->line, pat->col, "Result pattern expects one payload");
+            return false;
+        }
+        return check_pattern(c, pat->subs->pattern,
+                             pat->kind == CRS_PAT_RESULT_OK ? type->args[0] : type->args[1]);
+    case CRS_PAT_TUPLE:
+        if (!crs_type_is(type, CRS_TYPE_TUPLE) || pat->nsub != type->nargs) {
+            checker_fail(c, pat->line, pat->col,
+                         "tuple pattern arity does not match %s",
+                         crs_type_describe(type, (char[96]){ 0 }, 96));
+            return false;
+        }
+        {
+            const struct crs_pattern_list *sub = pat->subs;
+            for (int i = 0; i < pat->nsub; i++, sub = sub->next) {
+                if (sub == NULL || !check_pattern(c, sub->pattern, type->args[i])) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    default:
+        break;
+    }
+    return false;
+}
+
+#define CRS_PAT_MATRIX_COLS 16
+#define CRS_PAT_MATRIX_MAX_DEPTH 12
+
+struct crs_pat_matrix_row {
+    const struct crs_pattern *cells[CRS_PAT_MATRIX_COLS];
+};
+
+static const struct crs_pattern g_catchall_pattern = { .kind = CRS_PAT_WILDCARD };
+
+static bool matrix_exhaustive(const struct crs_pat_matrix_row *rows, int nrows,
+                              int ncols, const struct crs_type *const *types,
+                              int depth)
+{
+    if (depth > CRS_PAT_MATRIX_MAX_DEPTH) {
+        return false;
+    }
+    if (ncols == 0) {
+        return nrows > 0;
+    }
+    if (nrows <= 0) {
+        return false;
+    }
+    const struct crs_type *type = types[0];
+    if (type == NULL) {
+        return false;
+    }
+    if (crs_type_is(type, CRS_TYPE_BOOL)) {
+        for (int val = 0; val < 2; val++) {
+            struct crs_pat_matrix_row next[CRS_MAX_MATCH_PATTERNS];
+            int nnext = 0;
+            for (int r = 0; r < nrows; r++) {
+                const struct crs_pattern *cell = rows[r].cells[0];
+                bool matches = pattern_is_catchall(cell) ||
+                               (cell != NULL && cell->kind == CRS_PAT_BOOL &&
+                                (cell->bool_value ? 1 : 0) == val);
+                if (!matches || nnext >= CRS_MAX_MATCH_PATTERNS) {
+                    continue;
+                }
+                dmfm_memset(&next[nnext], 0, sizeof(next[nnext]));
+                for (int j = 1; j < ncols; j++) {
+                    next[nnext].cells[j - 1] = rows[r].cells[j];
+                }
+                nnext++;
+            }
+            if (!matrix_exhaustive(next, nnext, ncols - 1, types + 1, depth + 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (crs_type_is(type, CRS_TYPE_OPTION) && type->nargs == 1) {
+        /* None variant (no payload). */
+        {
+            struct crs_pat_matrix_row next[CRS_MAX_MATCH_PATTERNS];
+            int nnext = 0;
+            for (int r = 0; r < nrows; r++) {
+                const struct crs_pattern *cell = rows[r].cells[0];
+                bool matches = pattern_is_catchall(cell) ||
+                               (cell != NULL && cell->kind == CRS_PAT_OPTION_NONE);
+                if (!matches || nnext >= CRS_MAX_MATCH_PATTERNS) {
+                    continue;
+                }
+                dmfm_memset(&next[nnext], 0, sizeof(next[nnext]));
+                for (int j = 1; j < ncols; j++) {
+                    next[nnext].cells[j - 1] = rows[r].cells[j];
+                }
+                nnext++;
+            }
+            if (!matrix_exhaustive(next, nnext, ncols - 1, types + 1, depth + 1)) {
+                return false;
+            }
+        }
+        /* Some(payload) variant. */
+        {
+            struct crs_pat_matrix_row next[CRS_MAX_MATCH_PATTERNS];
+            int nnext = 0;
+            for (int r = 0; r < nrows; r++) {
+                const struct crs_pattern *cell = rows[r].cells[0];
+                const struct crs_pattern *sub = NULL;
+                if (pattern_is_catchall(cell)) {
+                    sub = &g_catchall_pattern;
+                } else if (cell != NULL && cell->kind == CRS_PAT_OPTION_SOME &&
+                           cell->nsub == 1 && cell->subs != NULL) {
+                    sub = cell->subs->pattern;
+                }
+                if (sub == NULL || nnext >= CRS_MAX_MATCH_PATTERNS) {
+                    continue;
+                }
+                dmfm_memset(&next[nnext], 0, sizeof(next[nnext]));
+                next[nnext].cells[0] = sub;
+                for (int j = 1; j < ncols; j++) {
+                    next[nnext].cells[j] = rows[r].cells[j];
+                }
+                nnext++;
+            }
+            struct crs_type const *next_types[CRS_PAT_MATRIX_COLS + 1];
+            next_types[0] = type->args[0];
+            for (int j = 1; j < ncols; j++) {
+                next_types[j] = types[j];
+            }
+            if (!matrix_exhaustive(next, nnext, ncols, next_types, depth + 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (crs_type_is(type, CRS_TYPE_RESULT) && type->nargs == 2) {
+        for (int variant = 0; variant < 2; variant++) {
+            struct crs_pat_matrix_row next[CRS_MAX_MATCH_PATTERNS];
+            int nnext = 0;
+            enum crs_pattern_kind want =
+                variant == 0 ? CRS_PAT_RESULT_OK : CRS_PAT_RESULT_ERR;
+            for (int r = 0; r < nrows; r++) {
+                const struct crs_pattern *cell = rows[r].cells[0];
+                const struct crs_pattern *sub = NULL;
+                if (pattern_is_catchall(cell)) {
+                    sub = &g_catchall_pattern;
+                } else if (cell != NULL && cell->kind == want && cell->nsub == 1 &&
+                           cell->subs != NULL) {
+                    sub = cell->subs->pattern;
+                }
+                if (sub == NULL || nnext >= CRS_MAX_MATCH_PATTERNS) {
+                    continue;
+                }
+                dmfm_memset(&next[nnext], 0, sizeof(next[nnext]));
+                next[nnext].cells[0] = sub;
+                for (int j = 1; j < ncols; j++) {
+                    next[nnext].cells[j] = rows[r].cells[j];
+                }
+                nnext++;
+            }
+            struct crs_type const *next_types[CRS_PAT_MATRIX_COLS + 1];
+            next_types[0] = variant == 0 ? type->args[0] : type->args[1];
+            for (int j = 1; j < ncols; j++) {
+                next_types[j] = types[j];
+            }
+            if (!matrix_exhaustive(next, nnext, ncols, next_types, depth + 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (crs_type_is(type, CRS_TYPE_TUPLE) && type->nargs > 0) {
+        int arity = type->nargs;
+        int newcols = ncols - 1 + arity;
+        if (arity > CRS_PAT_MATRIX_COLS || newcols > CRS_PAT_MATRIX_COLS) {
+            return false;
+        }
+        struct crs_pat_matrix_row next[CRS_MAX_MATCH_PATTERNS];
+        int nnext = 0;
+        for (int r = 0; r < nrows; r++) {
+            const struct crs_pattern *cell = rows[r].cells[0];
+            const struct crs_pattern *subs[CRS_MAX_TYPE_ARGS];
+            bool ok = true;
+            if (pattern_is_catchall(cell)) {
+                for (int i = 0; i < arity; i++) {
+                    subs[i] = &g_catchall_pattern;
+                }
+            } else if (cell != NULL && cell->kind == CRS_PAT_TUPLE &&
+                       cell->nsub == arity) {
+                const struct crs_pattern_list *node = cell->subs;
+                for (int i = 0; i < arity; i++) {
+                    if (node == NULL) {
+                        ok = false;
+                        break;
+                    }
+                    subs[i] = node->pattern;
+                    node = node->next;
+                }
+            } else {
+                ok = false;
+            }
+            if (!ok || nnext >= CRS_MAX_MATCH_PATTERNS) {
+                continue;
+            }
+            dmfm_memset(&next[nnext], 0, sizeof(next[nnext]));
+            for (int i = 0; i < arity; i++) {
+                next[nnext].cells[i] = subs[i];
+            }
+            for (int j = 1; j < ncols; j++) {
+                next[nnext].cells[arity + (j - 1)] = rows[r].cells[j];
+            }
+            nnext++;
+        }
+        struct crs_type const *next_types[CRS_PAT_MATRIX_COLS + 1];
+        for (int i = 0; i < arity; i++) {
+            next_types[i] = type->args[i];
+        }
+        for (int j = 1; j < ncols; j++) {
+            next_types[arity + (j - 1)] = types[j];
+        }
+        return matrix_exhaustive(next, nnext, newcols, next_types, depth + 1);
+    }
+    /* Infinite-domain scalar types require a catch-all pattern in this column. */
+    struct crs_pat_matrix_row next[CRS_MAX_MATCH_PATTERNS];
+    int nnext = 0;
+    for (int r = 0; r < nrows; r++) {
+        const struct crs_pattern *cell = rows[r].cells[0];
+        if (!pattern_is_catchall(cell) || nnext >= CRS_MAX_MATCH_PATTERNS) {
+            continue;
+        }
+        dmfm_memset(&next[nnext], 0, sizeof(next[nnext]));
+        for (int j = 1; j < ncols; j++) {
+            next[nnext].cells[j - 1] = rows[r].cells[j];
+        }
+        nnext++;
+    }
+    if (nnext == 0) {
+        return false;
+    }
+    return matrix_exhaustive(next, nnext, ncols - 1, types + 1, depth + 1);
+}
+
+static bool patterns_exhaustive(struct checker *c, const struct crs_type *type,
+                                const struct crs_pattern *const *pats, int npats)
+{
+    (void)c;
+    if (type == NULL || pats == NULL || npats <= 0) {
+        return false;
+    }
+    struct crs_pat_matrix_row rows[CRS_MAX_MATCH_PATTERNS];
+    dmfm_memset(rows, 0, sizeof(rows));
+    int nrows = 0;
+    for (int i = 0; i < npats && nrows < CRS_MAX_MATCH_PATTERNS; i++) {
+        rows[nrows].cells[0] = pats[i];
+        nrows++;
+    }
+    const struct crs_type *types[CRS_PAT_MATRIX_COLS + 1];
+    dmfm_memset(types, 0, sizeof(types));
+    types[0] = type;
+    return matrix_exhaustive(rows, nrows, 1, types, 0);
+}
+
+static bool expr_can_infer_without_expected(const struct crs_expr *e)
+{
+    if (e == NULL) {
+        return true;
+    }
+    switch (e->kind) {
+    case CRS_EXPR_CONSTRUCTOR:
+        if (e->as.constructor.kind != CRS_CTOR_SOME) {
+            return false;
+        }
+        return expr_can_infer_without_expected(e->as.constructor.payload);
+    case CRS_EXPR_VEC_LITERAL:
+    case CRS_EXPR_ARRAY_LITERAL:
+        if (e->as.sequence.nitems <= 0 || e->as.sequence.items == NULL) {
+            return false;
+        }
+        return expr_can_infer_without_expected(e->as.sequence.items->expr);
+    case CRS_EXPR_TUPLE:
+        for (const struct crs_expr_list *node = e->as.sequence.items; node != NULL;
+             node = node->next) {
+            if (!expr_can_infer_without_expected(node->expr)) {
+                return false;
+            }
+        }
+        return true;
+    case CRS_EXPR_STATIC_CALL:
+    case CRS_EXPR_MATCH:
+        return false;
+    default:
+        return true;
+    }
+}
+
+static bool arm_can_infer_without_expected(const struct crs_match_arm *arm)
+{
+    if (arm == NULL) {
+        return false;
+    }
+    if (arm->block != NULL) {
+        return arm->block->tail == NULL ||
+               expr_can_infer_without_expected(arm->block->tail);
+    }
+    return arm->expr != NULL && expr_can_infer_without_expected(arm->expr);
+}
+
+static bool check_match_arm(struct checker *c, struct crs_match_arm *arm,
+                            const struct crs_type *scrutinee,
+                            const struct crs_type *expected,
+                            const struct crs_type **result)
+{
+    int saved_nsyms = c->nsyms;
+    if (!check_pattern(c, arm->pattern, scrutinee)) {
+        c->nsyms = saved_nsyms;
+        return false;
+    }
+    const struct crs_type *arm_type = crs_type_of(CRS_TYPE_ERROR);
+    if (arm->block != NULL) {
+        const struct crs_type *saved_exp = c->block_expected;
+        c->block_expected = expected;
+        check_block(c, arm->block, false);
+        arm_type = c->block_result_type != NULL ? c->block_result_type
+                                                : crs_type_of(CRS_TYPE_UNIT);
+        c->block_expected = saved_exp;
+    } else {
+        arm_type = check_expr_expected(c, arm->expr, expected);
+    }
+    if (c->failed) {
+        c->nsyms = saved_nsyms;
+        return false;
+    }
+    if (*result == NULL) {
+        *result = arm_type;
+    } else if (!check_same_type(c, arm->line, arm->col, arm_type, *result,
+                                "match arm")) {
+        c->nsyms = saved_nsyms;
+        return false;
+    }
+    c->nsyms = saved_nsyms;
+    return true;
+}
+
+static const struct crs_type *check_match(struct checker *c, struct crs_expr *e,
+                                          const struct crs_type *expected)
+{
+    const struct crs_type *scrutinee = check_expr(c, e->as.match.scrutinee);
+    if (c->failed) {
+        return crs_type_of(CRS_TYPE_ERROR);
+    }
+    if (e->as.match.arms == NULL) {
+        checker_fail(c, e->line, e->col, "match expression has no arms");
+        return crs_type_of(CRS_TYPE_ERROR);
+    }
+    const struct crs_type *result = NULL;
+    if (expected != NULL && !crs_type_is(expected, CRS_TYPE_ERROR)) {
+        result = expected;
+    }
+    const struct crs_pattern *pats[CRS_MAX_MATCH_PATTERNS];
+    int npats = 0;
+    for (struct crs_match_arm *arm = e->as.match.arms; arm != NULL; arm = arm->next) {
+        if (npats < CRS_MAX_MATCH_PATTERNS) {
+            pats[npats++] = arm->pattern;
+        }
+    }
+    struct crs_match_arm *seed = NULL;
+    if (result == NULL) {
+        for (struct crs_match_arm *arm = e->as.match.arms; arm != NULL;
+             arm = arm->next) {
+            if (arm_can_infer_without_expected(arm)) {
+                seed = arm;
+                break;
+            }
+        }
+    }
+    if (seed != NULL) {
+        if (!check_match_arm(c, seed, scrutinee, NULL, &result)) {
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+    }
+    for (struct crs_match_arm *arm = e->as.match.arms; arm != NULL; arm = arm->next) {
+        if (arm == seed) {
+            continue;
+        }
+        if (!check_match_arm(c, arm, scrutinee, result, &result)) {
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+    }
+    if (!patterns_exhaustive(c, scrutinee, pats, npats)) {
+        checker_fail(c, e->line, e->col, "non-exhaustive match expression");
+        return crs_type_of(CRS_TYPE_ERROR);
+    }
+    return result != NULL ? result : crs_type_of(CRS_TYPE_UNIT);
+}
+
 static const struct crs_type *check_expr_expected(struct checker *c, struct crs_expr *e,
                                                   const struct crs_type *expected)
 {
     if (e != NULL && e->kind == CRS_EXPR_CLOSURE) {
         return check_closure(c, e, expected);
+    }
+    if (e != NULL && e->kind == CRS_EXPR_MATCH) {
+        return check_match(c, e, expected);
+    }
+    if (e != NULL && e->kind == CRS_EXPR_CONSTRUCTOR) {
+        return check_constructor(c, e, expected);
+    }
+    if (e != NULL && expected != NULL &&
+        (e->kind == CRS_EXPR_VEC_LITERAL || e->kind == CRS_EXPR_ARRAY_LITERAL ||
+         e->kind == CRS_EXPR_TUPLE || e->kind == CRS_EXPR_STATIC_CALL)) {
+        e->type = expected;
     }
     return check_expr(c, e);
 }
@@ -305,6 +1207,147 @@ static const struct crs_type *check_expr(struct checker *c, struct crs_expr *e)
     case CRS_EXPR_CLOSURE:
         type = check_closure(c, e, NULL);
         break;
+    case CRS_EXPR_MATCH:
+        type = check_match(c, e, NULL);
+        break;
+    case CRS_EXPR_CONSTRUCTOR:
+        type = check_constructor(c, e, NULL);
+        break;
+    case CRS_EXPR_VEC_LITERAL:
+    case CRS_EXPR_ARRAY_LITERAL: {
+        bool is_vec = e->kind == CRS_EXPR_VEC_LITERAL;
+        if (e->as.sequence.nitems == 0) {
+            if (is_vec && crs_type_is(e->type, CRS_TYPE_VEC)) {
+                type = e->type;
+                break;
+            }
+            checker_fail(c, e->line, e->col,
+                         is_vec
+                             ? "cannot infer Vec type for empty vec![]; add a type annotation"
+                             : "empty array literal is not allowed");
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        const struct crs_type *elem_expected = NULL;
+        if (is_vec && crs_type_is(e->type, CRS_TYPE_VEC) && e->type->nargs == 1) {
+            elem_expected = e->type->args[0];
+        } else if (!is_vec && crs_type_is(e->type, CRS_TYPE_ARRAY) &&
+                   e->type->nargs == 1) {
+            elem_expected = e->type->args[0];
+        }
+        const struct crs_expr_list *node = e->as.sequence.items;
+        const struct crs_type *elem_type = check_expr_expected(c, node->expr, elem_expected);
+        if (c->failed) {
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        for (node = node->next; node != NULL; node = node->next) {
+            if (!check_arg(c, node->expr, elem_type, "collection element")) {
+                return crs_type_of(CRS_TYPE_ERROR);
+            }
+        }
+        type = is_vec ? type_vec(c, elem_type)
+                      : crs_type_array_of(c->arena, elem_type, e->as.sequence.nitems);
+        break;
+    }
+    case CRS_EXPR_TUPLE: {
+        const struct crs_expr_list *node = e->as.sequence.items;
+        const struct crs_type *types[CRS_MAX_TYPE_ARGS];
+        int n = 0;
+        int expected_n = crs_type_is(e->type, CRS_TYPE_TUPLE) ? e->type->nargs : -1;
+        for (; node != NULL; node = node->next, n++) {
+            if (n >= CRS_MAX_TYPE_ARGS) {
+                checker_fail(c, e->line, e->col, "too many tuple elements");
+                return crs_type_of(CRS_TYPE_ERROR);
+            }
+            const struct crs_type *exp = (expected_n == e->as.sequence.nitems && n < expected_n)
+                                             ? e->type->args[n]
+                                             : NULL;
+            types[n] = check_expr_expected(c, node->expr, exp);
+            if (c->failed) {
+                return crs_type_of(CRS_TYPE_ERROR);
+            }
+            if (exp != NULL &&
+                !check_same_type(c, node->expr->line, node->expr->col, types[n], exp,
+                                 "tuple element")) {
+                return crs_type_of(CRS_TYPE_ERROR);
+            }
+        }
+        type = crs_type_ctor(c->arena, CRS_TYPE_TUPLE, types, n);
+        break;
+    }
+    case CRS_EXPR_INDEX: {
+        const struct crs_type *base = check_expr(c, e->as.index.base);
+        if (c->failed) {
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        const struct crs_type *idx = check_expr(c, e->as.index.index);
+        if (c->failed) {
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        check_same_type(c, e->as.index.index->line, e->as.index.index->col, idx,
+                        crs_type_of(CRS_TYPE_I32), "index expression");
+        if (c->failed) {
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        if (!crs_type_is(base, CRS_TYPE_VEC) && !crs_type_is(base, CRS_TYPE_ARRAY)) {
+            checker_fail(c, e->line, e->col, "cannot index value of type %s",
+                         crs_type_describe(base, (char[96]){ 0 }, 96));
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        type = base->nargs > 0 ? base->args[0] : crs_type_of(CRS_TYPE_ERROR);
+        break;
+    }
+    case CRS_EXPR_TUPLE_FIELD: {
+        const struct crs_type *base = check_expr(c, e->as.tuple_field.base);
+        if (c->failed) {
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        if (!crs_type_is(base, CRS_TYPE_TUPLE) || e->as.tuple_field.index < 0 ||
+            e->as.tuple_field.index >= base->nargs) {
+            checker_fail(c, e->line, e->col, "invalid tuple field .%d",
+                         e->as.tuple_field.index);
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        type = base->args[e->as.tuple_field.index];
+        break;
+    }
+    case CRS_EXPR_STATIC_CALL: {
+        if (e->as.static_call.nargs != 0) {
+            checker_fail(c, e->line, e->col, "%s::%s takes no arguments",
+                         e->as.static_call.type_name, e->as.static_call.name);
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        if (strcmp(e->as.static_call.type_name, "Vec") == 0 &&
+            strcmp(e->as.static_call.name, "new") == 0) {
+            if (e->type != NULL && crs_type_is(e->type, CRS_TYPE_VEC) &&
+                e->type->nargs == 1) {
+                e->as.static_call.builtin_id = CRS_BM_STATIC_VEC_NEW;
+                type = e->type;
+                break;
+            }
+            checker_fail(c, e->line, e->col,
+                         "cannot infer Vec type for Vec::new(); add a type annotation");
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        if (strcmp(e->as.static_call.type_name, "Map") == 0 &&
+            strcmp(e->as.static_call.name, "new") == 0) {
+            if (e->type != NULL && crs_type_is(e->type, CRS_TYPE_MAP) &&
+                e->type->nargs == 2) {
+                if (!map_key_type_ok(e->type->args[0])) {
+                    checker_fail(c, e->line, e->col, "Map key type must be a primitive value");
+                    return crs_type_of(CRS_TYPE_ERROR);
+                }
+                e->as.static_call.builtin_id = CRS_BM_STATIC_MAP_NEW;
+                type = e->type;
+                break;
+            }
+            checker_fail(c, e->line, e->col,
+                         "cannot infer Map type for Map::new(); add a type annotation");
+            return crs_type_of(CRS_TYPE_ERROR);
+        }
+        checker_fail(c, e->line, e->col, "unknown static method '%s::%s'",
+                     e->as.static_call.type_name, e->as.static_call.name);
+        return crs_type_of(CRS_TYPE_ERROR);
+    }
     case CRS_EXPR_IDENT: {
         const char *name = e->as.ident.name;
         int si = find_symbol(c, name);
@@ -338,7 +1381,8 @@ static const struct crs_type *check_expr(struct checker *c, struct crs_expr *e)
         struct crs_expr *callee = e->as.call.callee;
         if (callee != NULL && callee->kind == CRS_EXPR_IDENT &&
             strcmp(callee->as.ident.name, "str") == 0 &&
-            find_symbol(c, callee->as.ident.name) < 0) {
+            find_symbol(c, callee->as.ident.name) < 0 &&
+            find_function(c->ast, callee->as.ident.name) == NULL) {
             if (e->as.call.nargs != 1 || e->as.call.args == NULL) {
                 checker_fail(c, e->line, e->col, "str() expects exactly one argument");
                 return crs_type_of(CRS_TYPE_ERROR);
@@ -545,6 +1589,11 @@ static const struct crs_type *check_block(struct checker *c, struct crs_block *b
         case CRS_STMT_LET: {
             const struct crs_type *expected =
                 s->as.let.has_type ? s->as.let.decl_type : NULL;
+            if (expected != NULL && crs_type_is(expected, CRS_TYPE_MAP) &&
+                expected->nargs == 2 && !map_key_type_ok(expected->args[0])) {
+                checker_fail(c, s->line, s->col, "Map key type must be a primitive value");
+                break;
+            }
             const struct crs_type *init_type =
                 check_expr_expected(c, s->as.let.init, expected);
             if (c->failed) {
@@ -575,28 +1624,65 @@ static const struct crs_type *check_block(struct checker *c, struct crs_block *b
             break;
         }
         case CRS_STMT_ASSIGN: {
-            int si = find_symbol(c, s->as.assign.name);
-            if (si < 0) {
-                checker_fail(c, s->line, s->col, "undefined variable '%s'",
-                             s->as.assign.name);
-                break;
+            struct crs_expr *target = s->as.assign.target;
+            if (target->kind == CRS_EXPR_IDENT) {
+                int si = find_symbol(c, target->as.ident.name);
+                if (si < 0) {
+                    checker_fail(c, s->line, s->col, "undefined variable '%s'",
+                                 target->as.ident.name);
+                    break;
+                }
+                if (!c->syms[si].is_mut) {
+                    checker_fail(c, s->line, s->col,
+                                 "cannot assign to immutable binding '%s'",
+                                 target->as.ident.name);
+                    break;
+                }
+                const struct crs_type *vt = check_expr_expected(c, s->as.assign.value,
+                                                                c->syms[si].type);
+                if (c->failed) {
+                    break;
+                }
+                check_same_type(c, s->line, s->col, vt, c->syms[si].type, "assignment");
+                if (c->failed) {
+                    break;
+                }
+                target->type = c->syms[si].type;
+                target->as.ident.slot = c->syms[si].slot;
+                target->as.ident.is_mutable = true;
+                s->as.assign.slot = c->syms[si].slot;
+                s->as.assign.type = c->syms[si].type;
+            } else if (target->kind == CRS_EXPR_INDEX) {
+                if (!expr_root_mutable(c, target->as.index.base)) {
+                    checker_fail(c, s->line, s->col,
+                                 "cannot assign through an immutable binding");
+                    break;
+                }
+                const struct crs_type *vt = check_expr_expected(c, target, NULL);
+                if (c->failed) {
+                    break;
+                }
+                if (!crs_type_is(vt, CRS_TYPE_I32) && !crs_type_is(vt, CRS_TYPE_F64) &&
+                    !crs_type_is(vt, CRS_TYPE_BOOL) && !crs_type_is(vt, CRS_TYPE_STRING) &&
+                    !crs_type_is(vt, CRS_TYPE_CHAR) && !crs_type_is(vt, CRS_TYPE_ELEMENT) &&
+                    !crs_type_is(vt, CRS_TYPE_VEC) && !crs_type_is(vt, CRS_TYPE_ARRAY) &&
+                    !crs_type_is(vt, CRS_TYPE_TUPLE) && !crs_type_is(vt, CRS_TYPE_MAP) &&
+                    !crs_type_is(vt, CRS_TYPE_OPTION) && !crs_type_is(vt, CRS_TYPE_RESULT) &&
+                    !crs_type_is(vt, CRS_TYPE_FUNCTION)) {
+                    break;
+                }
+                const struct crs_type *val = check_expr_expected(c, s->as.assign.value, vt);
+                if (c->failed) {
+                    break;
+                }
+                check_same_type(c, s->line, s->col, val, vt, "assignment");
+                if (c->failed) {
+                    break;
+                }
+                s->as.assign.type = vt;
+            } else {
+                checker_fail(c, s->line, s->col, "invalid assignment target");
             }
-            if (!c->syms[si].is_mut) {
-                checker_fail(c, s->line, s->col,
-                             "cannot assign to immutable binding '%s'", s->as.assign.name);
-                break;
-            }
-            const struct crs_type *vt = check_expr_expected(c, s->as.assign.value,
-                                                            c->syms[si].type);
-            if (c->failed) {
-                break;
-            }
-            check_same_type(c, s->line, s->col, vt, c->syms[si].type, "assignment");
-            if (c->failed) {
-                break;
-            }
-            s->as.assign.slot = c->syms[si].slot;
-            s->as.assign.type = c->syms[si].type;
             break;
         }
         case CRS_STMT_RETURN: {
@@ -631,10 +1717,13 @@ static const struct crs_type *check_block(struct checker *c, struct crs_block *b
             if (c->failed) {
                 break;
             }
+            const struct crs_type *saved_exp = c->block_expected;
+            c->block_expected = NULL;
             check_block(c, s->as.ifs.then_block, false);
             if (!c->failed && s->as.ifs.else_block != NULL) {
                 check_block(c, s->as.ifs.else_block, false);
             }
+            c->block_expected = saved_exp;
             break;
         }
         case CRS_STMT_WHILE: {
@@ -647,7 +1736,10 @@ static const struct crs_type *check_block(struct checker *c, struct crs_block *b
             if (c->failed) {
                 break;
             }
+            const struct crs_type *saved_exp = c->block_expected;
+            c->block_expected = NULL;
             check_block(c, s->as.whiles.body, false);
+            c->block_expected = saved_exp;
             break;
         }
         case CRS_STMT_EXPR:
@@ -655,8 +1747,13 @@ static const struct crs_type *check_block(struct checker *c, struct crs_block *b
             break;
         }
     }
+    const struct crs_type *result_type = crs_type_of(CRS_TYPE_UNIT);
     if (!c->failed && block->tail != NULL) {
-        const struct crs_type *tt = check_expr(c, block->tail);
+        const struct crs_type *expected = c->block_expected;
+        if (function_body && expected == NULL) {
+            expected = c->return_type;
+        }
+        const struct crs_type *tt = check_expr_expected(c, block->tail, expected);
         if (!c->failed && function_body) {
             if (c->infer_return && c->return_type == NULL) {
                 c->return_type = tt;
@@ -667,9 +1764,11 @@ static const struct crs_type *check_block(struct checker *c, struct crs_block *b
                                 "function result");
             }
         }
+        result_type = tt;
     }
     c->nsyms = saved_nsyms;
-    return crs_type_of(CRS_TYPE_ERROR);
+    c->block_result_type = c->failed ? crs_type_of(CRS_TYPE_ERROR) : result_type;
+    return c->block_result_type;
 }
 
 static void check_function(struct checker *c, struct crs_fn *fn)
@@ -679,6 +1778,7 @@ static void check_function(struct checker *c, struct crs_fn *fn)
     c->in_function = true;
     c->infer_return = false;
     c->return_type = fn->return_type;
+    c->block_expected = NULL;
     if (crs_type_is(fn->return_type, CRS_TYPE_ERROR) ||
         crs_type_is(fn->return_type, CRS_TYPE_DOCUMENT)) {
         checker_fail(c, fn->line, fn->col, "invalid function return type");
@@ -693,7 +1793,8 @@ static void check_function(struct checker *c, struct crs_fn *fn)
             checker_fail(c, fn->line, fn->col, "document cannot be passed as a parameter");
             return;
         }
-        if (!add_symbol(c, param->name, param->type, slot, false, param->line, param->col)) {
+        if (!add_symbol(c, param->name, param->type, slot, param->is_mut, param->line,
+                        param->col)) {
             return;
         }
         param->slot = slot;
@@ -745,6 +1846,7 @@ int crs_check(struct crs_ast *ast, struct dmfm_arena *arena, struct crs_diag *di
     c.in_function = false;
     c.infer_return = false;
     c.return_type = crs_type_of(CRS_TYPE_UNIT);
+    c.block_expected = NULL;
     check_block(&c, &ast->main_block, false);
     ast->main_local_count = c.next_slot;
     return c.failed ? -1 : 0;

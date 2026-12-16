@@ -27,6 +27,49 @@ enum crs_binop {
     CRS_BINOP_OR,
 };
 
+enum crs_constructor_kind {
+    CRS_CTOR_SOME = 0,
+    CRS_CTOR_NONE,
+    CRS_CTOR_OK,
+    CRS_CTOR_ERR,
+};
+
+enum crs_pattern_kind {
+    CRS_PAT_WILDCARD = 0,
+    CRS_PAT_BIND,
+    CRS_PAT_BOOL,
+    CRS_PAT_INT,
+    CRS_PAT_FLOAT,
+    CRS_PAT_STRING,
+    CRS_PAT_CHAR,
+    CRS_PAT_OPTION_SOME,
+    CRS_PAT_OPTION_NONE,
+    CRS_PAT_RESULT_OK,
+    CRS_PAT_RESULT_ERR,
+    CRS_PAT_TUPLE,
+};
+
+struct crs_pattern;
+
+struct crs_pattern_list {
+    struct crs_pattern *pattern;
+    struct crs_pattern_list *next;
+};
+
+struct crs_pattern {
+    enum crs_pattern_kind kind;
+    int line;
+    int col;
+    char *name;
+    bool bool_value;
+    int32_t int_value;
+    double float_value;
+    char *string_value;
+    uint32_t char_value;
+    struct crs_pattern_list *subs;
+    int nsub;
+};
+
 enum crs_expr_kind {
     CRS_EXPR_INT = 0,
     CRS_EXPR_FLOAT,
@@ -40,6 +83,14 @@ enum crs_expr_kind {
     CRS_EXPR_UNARY,
     CRS_EXPR_BINARY,
     CRS_EXPR_CLOSURE,
+    CRS_EXPR_VEC_LITERAL,
+    CRS_EXPR_ARRAY_LITERAL,
+    CRS_EXPR_TUPLE,
+    CRS_EXPR_INDEX,
+    CRS_EXPR_TUPLE_FIELD,
+    CRS_EXPR_CONSTRUCTOR,
+    CRS_EXPR_STATIC_CALL,
+    CRS_EXPR_MATCH,
 };
 
 struct crs_expr;
@@ -61,10 +112,20 @@ struct crs_block {
     struct crs_expr *tail;
 };
 
+struct crs_match_arm {
+    struct crs_pattern *pattern;
+    struct crs_expr *expr;
+    struct crs_block *block;
+    int line;
+    int col;
+    struct crs_match_arm *next;
+};
+
 struct crs_param {
     char *name;
     const struct crs_type *type;
     bool has_type;
+    bool is_mut;
     int slot;
     int line;
     int col;
@@ -102,6 +163,7 @@ struct crs_expr {
             int nargs;
             int host_method;
             bool document_receiver;
+            bool is_builtin;
         } method;
         struct {
             enum crs_unop op;
@@ -118,6 +180,34 @@ struct crs_expr {
             struct crs_block *body;
             int function_index;
         } closure;
+        struct {
+            struct crs_expr_list *items;
+            int nitems;
+        } sequence;
+        struct {
+            struct crs_expr *base;
+            struct crs_expr *index;
+        } index;
+        struct {
+            struct crs_expr *base;
+            int index;
+        } tuple_field;
+        struct {
+            enum crs_constructor_kind kind;
+            struct crs_expr *payload;
+        } constructor;
+        struct {
+            char *type_name;
+            char *name;
+            struct crs_expr_list *args;
+            int nargs;
+            int builtin_id;
+        } static_call;
+        struct {
+            struct crs_expr *scrutinee;
+            struct crs_match_arm *arms;
+            int narms;
+        } match;
     } as;
 };
 
@@ -145,7 +235,7 @@ struct crs_stmt {
             struct crs_expr *init;
         } let;
         struct {
-            char *name;
+            struct crs_expr *target;
             struct crs_expr *value;
             int slot;
             const struct crs_type *type;
