@@ -632,6 +632,19 @@ dynamically; vendor everything else statically.
   `NAVINET_DMFM_GUARD=1`. Cross-compiled `test_crs4` passed on-device and a
   device screenshot harness showed timer-updated DOM text (see
   `docs/DEVICE.md`).
+- GT text race demo: `tests/fixtures/gt_text_race.html` is a standalone
+  embedded-CRustScript offline page (5 cars, 5 laps, 12 sectors/lap) that
+  auto-starts a 3-tick text lights countdown and uses a 250 ms interval timer
+  plus a 13 s stop timeout to simulate a Gran Turismo-style race. It exercises
+  functions (`fmt_time`/`two_digit`), mutable arrays for lap/progress/best
+  state, `Vec<i32>` bubble-sorted standings, `Vec<String>` rolling event log,
+  `Option<i32>` fastest-car tracking, deterministic LCG pace variation,
+  lap/fastest/lead-change/finish events, and `get_element_by_id().set_text()`
+  updates to status/clock/standings/fastest/log blocks. Tuned for a ~9 s
+  finish; deterministic results (Supra RZ wins, RX-7 Spirit fastest lap
+  0:08.5) verified on host normal/`NAVINET_DMFM_GUARD=1` and on device
+  (`/mnt/SDCARD/NaviNetPages/gt_text_race.html`, mid-race and final screenshots
+  in `docs/DEVICE.md`).
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 180 s default per-hop deadline (NNTT1;

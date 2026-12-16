@@ -294,6 +294,15 @@ statically linked; only libc/libm/libpthread should be dynamic.
   browser clock through 1.0 s, and produced a device screenshot showing
   “CRustScript Timers”, “Timeout fired on device!” and “ticks=3”. Host all 26
   suites pass normal, and `test_crs4` passes with `NAVINET_DMFM_GUARD=1`.
+- GT text race demo device test: `tests/fixtures/gt_text_race.html` copied to
+  `/mnt/SDCARD/NaviNetPages/gt_text_race.html`. A cross-compiled device harness
+  loaded it via the offline page loader and advanced browser ticks through the
+  full race; screenshots verified the mid-race live board (“GREEN FLAG - LAP
+  3/5”, “RACE CLOCK 0:17.0”, RX-7 Spirit leading, lights/lead/fastest-lap log)
+  and final classification (“CHECKERED FLAG - RACE COMPLETE”, “RACE CLOCK
+  0:57.8”, Supra RZ P1 through Impreza 22B P5, fastest lap RX-7 Spirit 0:08.5).
+  Host harness under normal and `NAVINET_DMFM_GUARD=1` reported clean timers
+  (0 active after stop timeout), zero scratch live bytes and ~2.7 KB page peak.
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
   mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,

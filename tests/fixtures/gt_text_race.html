@@ -1,0 +1,264 @@
+<html>
+<head>
+<title>NaviNet GT Text Cup</title>
+</head>
+<body>
+<h1>NaviNet GT Text Cup</h1>
+<p>Autumn Ring Mini - 5 Laps - 5 Cars</p>
+<p id="race-status">GRID READY - LIGHTS OUT IN 3</p>
+<p id="race-clock">RACE CLOCK 0:00.0</p>
+<pre id="standings">POS CAR      LAP PROG  BEST    GAP
+P1 #1 GT-R   0/5 0/60  --:--.- GRID
+P2 #2 Supra  0/5 0/60  --:--.- GRID
+P3 #3 NSX-R  0/5 0/60  --:--.- GRID
+P4 #4 RX-7   0/5 0/60  --:--.- GRID
+P5 #5 22B    0/5 0/60  --:--.- GRID
+</pre>
+<p id="fastest">FASTEST LAP: --</p>
+<pre id="log">Grid set. 5 cars on the line.</pre>
+<p id="hint">Lights countdown starts automatically. Press START to reload.</p>
+<script type="text/crustscript">
+fn two_digit(n: i32) -> String {
+    if n < 10 {
+        return "0" + str(n);
+    }
+    return str(n);
+}
+
+fn fmt_time(tenths: i32) -> String {
+    if tenths <= 0 {
+        return "0:00.0";
+    }
+    let mins = tenths / 600;
+    let secs = (tenths / 10) % 60;
+    let frac = tenths % 10;
+    return str(mins) + ":" + two_digit(secs) + "." + str(frac);
+}
+
+let status_el = document.get_element_by_id("race-status");
+let clock_el = document.get_element_by_id("race-clock");
+let standings_el = document.get_element_by_id("standings");
+let fastest_el = document.get_element_by_id("fastest");
+let log_el = document.get_element_by_id("log");
+let hint_el = document.get_element_by_id("hint");
+
+let car_short: [String; 5] = [
+    "#1 GT-R  ",
+    "#2 Supra ",
+    "#3 NSX-R ",
+    "#4 RX-7  ",
+    "#5 22B   "
+];
+let car_name: [String; 5] = [
+    "Skyline GT-R",
+    "Supra RZ",
+    "NSX-R",
+    "RX-7 Spirit",
+    "Impreza 22B"
+];
+
+let SECTORS: i32 = 12;
+let LAPS: i32 = 5;
+let TOTAL: i32 = 60;
+
+mut phase: i32 = 0;
+mut countdown: i32 = 3;
+mut race_clock: i32 = 0;
+mut seed: i32 = 2027;
+mut finish_count: i32 = 0;
+mut winner: i32 = -1;
+mut fastest_tenths: i32 = 0;
+mut fastest_car: Option<i32> = None;
+
+mut progress: [i32; 5] = [0, 0, 0, 0, 0];
+mut lap_start: [i32; 5] = [0, 0, 0, 0, 0];
+mut best_lap: [i32; 5] = [0, 0, 0, 0, 0];
+mut finish_pos: [i32; 5] = [0, 0, 0, 0, 0];
+mut order: Vec<i32> = vec![0, 1, 2, 3, 4];
+mut log_lines: Vec<String> = Vec::new();
+log_lines.push("Grid set. 5 cars on the line.");
+
+let ticker = set_interval(250, || {
+    if phase != 2 {
+        if phase == 0 {
+            if countdown > 0 {
+                status_el.set_text("START LIGHTS: " + str(countdown));
+                log_lines.push("Lights: " + str(countdown));
+                if log_lines.len() > 5 {
+                    log_lines.remove(0);
+                }
+                countdown = countdown - 1;
+            } else {
+                phase = 1;
+                status_el.set_text("GREEN FLAG - LAP 1/5");
+                log_lines.push("Lights out! Race start.");
+                if log_lines.len() > 5 {
+                    log_lines.remove(0);
+                }
+            }
+        } else {
+            race_clock = race_clock + 17;
+            let old_leader = order[0];
+            mut ci: i32 = 0;
+            while ci < 5 {
+                if finish_pos[ci] == 0 {
+                    seed = (seed * 1103 + 12345) % 65536;
+                    let roll = seed % 100;
+                    mut gain: i32 = 1;
+                    if roll >= 75 {
+                        gain = 3;
+                    } else if roll >= 35 {
+                        gain = 2;
+                    }
+                    let old_progress = progress[ci];
+                    let new_progress = old_progress + gain;
+                    let old_lap = old_progress / SECTORS;
+                    let new_lap = new_progress / SECTORS;
+                    if new_lap > old_lap {
+                        let lap_time = race_clock - lap_start[ci];
+                        if best_lap[ci] == 0 || lap_time < best_lap[ci] {
+                            best_lap[ci] = lap_time;
+                        }
+                        if fastest_tenths == 0 || lap_time < fastest_tenths {
+                            fastest_tenths = lap_time;
+                            fastest_car = Some(ci);
+                            log_lines.push("Fastest lap: " + car_name[ci] + " " + fmt_time(lap_time));
+                            if log_lines.len() > 5 {
+                                log_lines.remove(0);
+                            }
+                        }
+                        lap_start[ci] = race_clock;
+                    }
+                    if new_progress >= TOTAL {
+                        progress[ci] = TOTAL;
+                        finish_count = finish_count + 1;
+                        finish_pos[ci] = finish_count;
+                        if finish_count == 1 {
+                            winner = ci;
+                        }
+                        log_lines.push("FINISH P" + str(finish_count) + ": " + car_name[ci]);
+                        if log_lines.len() > 5 {
+                            log_lines.remove(0);
+                        }
+                    } else {
+                        progress[ci] = new_progress;
+                    }
+                }
+                ci = ci + 1;
+            }
+
+            mut pass: i32 = 0;
+            while pass < 4 {
+                mut j: i32 = 0;
+                while j < 4 - pass {
+                    let a = order[j];
+                    let b = order[j + 1];
+                    let fa = finish_pos[a];
+                    let fb = finish_pos[b];
+                    mut swap: bool = false;
+                    if fa != 0 && fb != 0 {
+                        if fa > fb {
+                            swap = true;
+                        }
+                    } else if fa != 0 {
+                        swap = false;
+                    } else if fb != 0 {
+                        swap = true;
+                    } else if progress[a] < progress[b] {
+                        swap = true;
+                    }
+                    if swap {
+                        order[j] = b;
+                        order[j + 1] = a;
+                    }
+                    j = j + 1;
+                }
+                pass = pass + 1;
+            }
+
+            if order[0] != old_leader {
+                log_lines.push("Lead change: " + car_name[order[0]] + " takes P1!");
+                if log_lines.len() > 5 {
+                    log_lines.remove(0);
+                }
+            }
+
+            if finish_count == 5 {
+                phase = 2;
+                status_el.set_text("CHECKERED FLAG - RACE COMPLETE");
+                if winner >= 0 {
+                    log_lines.push("Winner: " + car_name[winner]);
+                    if log_lines.len() > 5 {
+                        log_lines.remove(0);
+                    }
+                }
+                hint_el.set_text("Race complete. Press START to reload.");
+            } else {
+                let leader_prog = progress[order[0]];
+                mut lap_now = leader_prog / SECTORS + 1;
+                if lap_now > LAPS {
+                    lap_now = LAPS;
+                }
+                status_el.set_text("GREEN FLAG - LAP " + str(lap_now) + "/5");
+            }
+        }
+
+        clock_el.set_text("RACE CLOCK " + fmt_time(race_clock));
+        let leader_progress = progress[order[0]];
+        mut board: String = "POS CAR      LAP PROG  BEST    GAP\n";
+        mut r: i32 = 0;
+        while r < 5 {
+            let car = order[r];
+            mut laps = progress[car] / SECTORS;
+            if laps > LAPS {
+                laps = LAPS;
+            }
+            mut best_text = "--:--.-";
+            if best_lap[car] > 0 {
+                best_text = fmt_time(best_lap[car]);
+            }
+            mut gap_text = "LEADER";
+            if phase == 0 {
+                gap_text = "GRID";
+            }
+            if finish_pos[car] != 0 {
+                gap_text = "FIN P" + str(finish_pos[car]);
+            } else if phase != 0 {
+                let gap = leader_progress - progress[car];
+                if gap > 0 {
+                    gap_text = "+" + str(gap);
+                }
+            }
+            board = board + "P" + str(r + 1) + " " + car_short[car] + " " +
+                    str(laps) + "/5 " + str(progress[car]) + "/60 " +
+                    best_text + " " + gap_text + "\n";
+            r = r + 1;
+        }
+        standings_el.set_text(board);
+
+        let fastest_line = match fastest_car {
+            Some(fc) => fmt_time(fastest_tenths) + " - " + car_name[fc],
+            None => "--"
+        };
+        fastest_el.set_text("FASTEST LAP: " + fastest_line);
+
+        mut log_text: String = "";
+        mut li: i32 = 0;
+        while li < log_lines.len() {
+            log_text = log_text + log_lines[li] + "\n";
+            li = li + 1;
+        }
+        log_el.set_text(log_text);
+    }
+});
+
+set_timeout(13000, || {
+    clear_timer(ticker);
+    if phase != 2 {
+        status_el.set_text("RACE TIME LIMIT");
+    }
+    hint_el.set_text("Race timer stopped. Press START to reload.");
+});
+</script>
+</body>
+</html>
