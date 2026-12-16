@@ -744,6 +744,296 @@ static void test_cookie_bounds(void)
 }
 
 
+static void setup_download_dir(char *out, size_t cap, const char *suffix)
+{
+    const char *base = getenv("NAVINET_TEST_DOWNLOAD_DIR");
+    if (base == NULL || base[0] == '\0') {
+        base = "build/host/dli1-downloads";
+    }
+    static int seq = 0;
+    snprintf(out, cap, "%s/%s-%ld-%d", base, suffix, (long)getpid(), seq++);
+    assert(setenv("NAVINET_DOWNLOAD_DIR", out, 1) == 0);
+}
+
+static bool file_exists(const char *path)
+{
+    return access(path, F_OK) == 0;
+}
+
+static bool read_file_bytes(const char *path, unsigned char *buf, size_t cap,
+                            size_t *out_len)
+{
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) {
+        return false;
+    }
+    size_t n = fread(buf, 1, cap, f);
+    int extra = fgetc(f);
+    fclose(f);
+    if (extra != EOF) {
+        return false;
+    }
+    if (out_len != NULL) {
+        *out_len = n;
+    }
+    return true;
+}
+
+static bool file_contains(const char *path, const char *needle)
+{
+    unsigned char buf[8192];
+    size_t len = 0;
+    if (!read_file_bytes(path, buf, sizeof(buf) - 1, &len)) {
+        return false;
+    }
+    buf[len] = '\0';
+    return strstr((char *)buf, needle) != NULL;
+}
+
+static void test_download_filename_picker(void)
+{
+    char name[DOWNLOAD_NAME_MAX];
+    assert(download_pick_filename("http://example.com/a/files/Photo.JPG?x=1",
+                                  "image/jpeg", NULL, name, sizeof(name)) == 0);
+    assert(strcmp(name, "Photo.JPG") == 0);
+    assert(download_pick_filename("http://example.com/", "image/png", NULL, name,
+                                  sizeof(name)) == 0);
+    assert(strcmp(name, "download.png") == 0);
+    assert(download_pick_filename("http://example.com/files/..%2F..%2Fevil%20name.png",
+                                  "image/png", NULL, name, sizeof(name)) == 0);
+    assert(strcmp(name, "evil name.png") == 0);
+    assert(download_pick_filename("http://example.com/a", "application/pdf",
+                                  "attachment; filename=\"my report.pdf\"", name,
+                                  sizeof(name)) == 0);
+    assert(strcmp(name, "my report.pdf") == 0);
+    assert(download_pick_filename("http://example.com/a", "text/plain",
+                                  "attachment; filename=bad:name?.txt", name,
+                                  sizeof(name)) == 0);
+    assert(strcmp(name, "bad_name_.txt") == 0);
+    char long_url[512];
+    snprintf(long_url, sizeof(long_url), "http://example.com/%0300d.png", 0);
+    assert(download_pick_filename(long_url, "image/png", NULL, name, sizeof(name)) == 0);
+    assert(strlen(name) > 0 && strlen(name) < DOWNLOAD_NAME_MAX);
+    assert(strstr(name, "/") == NULL && strstr(name, "..") == NULL);
+}
+
+static void test_download_automatic(void)
+{
+    char dir[DOWNLOAD_PATH_MAX];
+    setup_download_dir(dir, sizeof(dir), "auto");
+    const char *responses[] = {
+        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\n"
+        "Connection: close\r\n\r\nPNG!",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n"
+        "Connection: close\r\n\r\nhello",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+        "<html><body><h1>Page</h1></body></html>",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"
+        "Content-Disposition: attachment; filename=\"saved.html\"\r\n"
+        "Connection: close\r\n\r\n<html><body>Attached</body></html>",
+        "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+        "<html><body>No</body></html>",
+        "HTTP/1.1 302 Found\r\nLocation: /final.pdf\r\n"
+        "Set-Cookie: dltest=1; path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 3\r\n"
+        "Connection: close\r\n\r\nPDF",
+    };
+    struct local_server srv;
+    int port = 0;
+    assert(start_local_server(&srv, responses, 7, &port));
+    struct net_ctx *net = test_net();
+    char url[160];
+    char err[200];
+    char path[DOWNLOAD_PATH_MAX + 64];
+    unsigned char buf[64];
+    size_t len = 0;
+
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/pics/photo.png?x=1", port);
+    struct document *doc = load_request_document(net, url, NULL, false, err, sizeof(err));
+    assert(doc != NULL && block_list_contains(&doc->body, "Download complete"));
+    assert(doc->url != NULL && strcmp(doc->url, url) == 0);
+    snprintf(path, sizeof(path), "%s/photo.png", dir);
+    assert(read_file_bytes(path, buf, sizeof(buf), &len));
+    assert(len == 4 && memcmp(buf, "PNG!", 4) == 0);
+    doc_free(doc);
+
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/note.txt", port);
+    doc = load_request_document(net, url, NULL, false, err, sizeof(err));
+    assert(doc != NULL && block_list_contains(&doc->body, "hello"));
+    assert(!block_list_contains(&doc->body, "Download complete"));
+    snprintf(path, sizeof(path), "%s/note.txt", dir);
+    assert(!file_exists(path));
+    doc_free(doc);
+
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/page.html", port);
+    doc = load_request_document(net, url, NULL, false, err, sizeof(err));
+    assert(doc != NULL && block_list_contains(&doc->body, "Page"));
+    snprintf(path, sizeof(path), "%s/page.html", dir);
+    assert(!file_exists(path));
+    doc_free(doc);
+
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/attach", port);
+    doc = load_request_document(net, url, NULL, false, err, sizeof(err));
+    assert(doc != NULL && block_list_contains(&doc->body, "Download complete"));
+    snprintf(path, sizeof(path), "%s/saved.html", dir);
+    assert(file_contains(path, "Attached"));
+    doc_free(doc);
+
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/notfound.pdf", port);
+    doc = load_request_document(net, url, NULL, false, err, sizeof(err));
+    assert(doc != NULL && !block_list_contains(&doc->body, "Download complete"));
+    snprintf(path, sizeof(path), "%s/notfound.pdf", dir);
+    assert(!file_exists(path));
+    doc_free(doc);
+
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/start-redirect", port);
+    doc = load_request_document(net, url, NULL, false, err, sizeof(err));
+    assert(doc != NULL && block_list_contains(&doc->body, "Download complete"));
+    assert(doc->url != NULL && strstr(doc->url, "/final.pdf") != NULL);
+    snprintf(path, sizeof(path), "%s/final.pdf", dir);
+    assert(file_contains(path, "PDF"));
+    doc_free(doc);
+
+    char log[CAPTURE_CAP];
+    finish_local_server(&srv, log, sizeof(log));
+    char r5[REQUEST_COPY_CAP], r6[REQUEST_COPY_CAP];
+    assert(copy_request(log, 5, r5, sizeof(r5)));
+    assert(copy_request(log, 6, r6, sizeof(r6)));
+    assert(starts_with_text(r5, "GET /start-redirect HTTP/1.1\r\n"));
+    assert(starts_with_text(r6, "GET /final.pdf HTTP/1.1\r\n"));
+    assert(strstr(r6, "\r\nCookie: dltest=1\r\n") != NULL);
+    net_free(net);
+}
+
+static void test_download_chunked_collision_and_errors(void)
+{
+    char dir[DOWNLOAD_PATH_MAX];
+    setup_download_dir(dir, sizeof(dir), "chunk");
+    const char *responses[] = {
+        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n"
+        "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        "4\r\nABCD\r\n2\r\nEF\r\n0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 3\r\n"
+        "Connection: close\r\n\r\nXYZ",
+        "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 10\r\n"
+        "Connection: close\r\n\r\n1234",
+    };
+    struct local_server srv;
+    int port = 0;
+    assert(start_local_server(&srv, responses, 3, &port));
+    struct net_ctx *net = test_net();
+    char url[160];
+    char err[200];
+    err[0] = '\0';
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/dup.png", port);
+    struct document *doc = load_request_document(net, url, NULL, false, err, sizeof(err));
+    assert(doc != NULL && block_list_contains(&doc->body, "Download complete"));
+    doc_free(doc);
+    doc = load_request_document(net, url, NULL, false, err, sizeof(err));
+    assert(doc != NULL && block_list_contains(&doc->body, "Download complete"));
+    doc_free(doc);
+    char path[DOWNLOAD_PATH_MAX + 64];
+    snprintf(path, sizeof(path), "%s/dup.png", dir);
+    assert(file_contains(path, "ABCDEF"));
+    snprintf(path, sizeof(path), "%s/dup-1.png", dir);
+    assert(file_contains(path, "XYZ"));
+
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/bad.jpg", port);
+    err[0] = '\0';
+    doc = load_request_document(net, url, NULL, false, err, sizeof(err));
+    assert(doc == NULL);
+    assert(strstr(err, "closed") != NULL);
+    snprintf(path, sizeof(path), "%s/bad.jpg", dir);
+    assert(!file_exists(path));
+    snprintf(path, sizeof(path), "%s/bad.jpg.part", dir);
+    assert(!file_exists(path));
+    char log[CAPTURE_CAP];
+    finish_local_server(&srv, log, sizeof(log));
+    net_free(net);
+}
+
+static void test_download_large_stream(void)
+{
+    char dir[DOWNLOAD_PATH_MAX];
+    setup_download_dir(dir, sizeof(dir), "large");
+    const size_t payload = 2500u * 1024u;
+    char *reply = malloc(payload + 256);
+    assert(reply != NULL);
+    int hdr = snprintf(reply, 256,
+                       "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                       "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+                       payload);
+    assert(hdr > 0);
+    dmfm_memset(reply + hdr, 'Q', payload);
+    reply[hdr + payload] = '\0';
+    const char *responses[] = { reply };
+    struct local_server srv;
+    int port = 0;
+    assert(start_local_server(&srv, responses, 1, &port));
+    struct net_ctx *net = test_net();
+    char url[160];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/big.bin", port);
+    char err[200];
+    err[0] = '\0';
+    struct document *doc = load_request_document(net, url, NULL, false, err, sizeof(err));
+    assert(doc != NULL && block_list_contains(&doc->body, "Download complete"));
+    doc_free(doc);
+    char path[DOWNLOAD_PATH_MAX + 64];
+    snprintf(path, sizeof(path), "%s/big.bin", dir);
+    FILE *f = fopen(path, "rb");
+    assert(f != NULL);
+    assert(fseek(f, 0, SEEK_END) == 0);
+    long size = ftell(f);
+    assert(size == (long)payload);
+    assert(fseek(f, 0, SEEK_SET) == 0);
+    int first = fgetc(f);
+    assert(first == 'Q');
+    fclose(f);
+    char log[CAPTURE_CAP];
+    finish_local_server(&srv, log, sizeof(log));
+    free(reply);
+    net_free(net);
+}
+
+static void test_download_manual_force(void)
+{
+    char dir[DOWNLOAD_PATH_MAX];
+    setup_download_dir(dir, sizeof(dir), "manual");
+    const char *responses[] = {
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+        "<html><body>Manual</body></html>",
+        "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n"
+        "Connection: close\r\n\r\nno",
+    };
+    struct local_server srv;
+    int port = 0;
+    assert(start_local_server(&srv, responses, 2, &port));
+    struct net_ctx *net = test_net();
+    char url[160];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/manual", port);
+    struct download_result result;
+    char err[200];
+    err[0] = '\0';
+    int rc = download_url_request(net, url, &result, err, sizeof(err));
+    if (rc != 0) {
+        fprintf(stderr, "manual download failed: %s\n", err);
+        stop_local_server(&srv);
+    }
+    assert(rc == 0);
+    assert(strcmp(result.filename, "manual.html") == 0);
+    assert(file_contains(result.saved_path, "Manual"));
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/missing.txt", port);
+    err[0] = '\0';
+    rc = download_url_request(net, url, &result, err, sizeof(err));
+    assert(rc != 0 && strstr(err, "HTTP 404") != NULL);
+    char path[DOWNLOAD_PATH_MAX + 64];
+    snprintf(path, sizeof(path), "%s/missing.txt", dir);
+    assert(!file_exists(path));
+    char log[CAPTURE_CAP];
+    finish_local_server(&srv, log, sizeof(log));
+    net_free(net);
+}
+
 static void test_timeout_error(void)
 {
     const char *responses[] = {
@@ -841,6 +1131,11 @@ int main(void)
     test_cookie_attributes();
     test_cookie_bounds();
     test_timeout_error();
+    test_download_filename_picker();
+    test_download_automatic();
+    test_download_chunked_collision_and_errors();
+    test_download_large_stream();
+    test_download_manual_force();
     test_validation_and_limits();
     printf("test_http: ok\n");
     return 0;

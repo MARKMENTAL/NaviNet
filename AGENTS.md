@@ -47,7 +47,7 @@ src/layout/            recursive layout, float context, line breaking, OP_TEXT/R
 src/image/             image model, stb_image decode/probe, fallback/attrs; fetch in loader (4b)
 src/form/              form/form_control model, options, defaults/reset, query encoding
 third_party/stb/       vendored stb_image.h v2.34 + LICENSE
-src/net/               url, charset, HTTP/1.1 (GET/POST, bounded cookie jar), mbedTLS TLS/config, fetch-to-document loader
+src/net/               url, charset, HTTP/1.1 (GET/POST, bounded cookie jar), downloads, mbedTLS TLS/config, loader
 src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names, JDFC1 onload forms shim
 src/ui/                browser chrome/state, OSK, start page, playground, themes, bookmarks, settings, storage, pointer, test pattern
 src/script/            CRustScript: value model, lexer, AST/parser, type checker, bytecode compiler, VM/builtins, DOM host, runtime arenas
@@ -86,7 +86,8 @@ Useful runtime flags/env: `--url URL` (`NAVINET_URL`), `--test-pattern`
 (`NAVINET_SCROLL=N`), `--insecure` (`NAVINET_INSECURE=1`, debug only),
 `NAVINET_SHOT`, `NAVINET_AUTOSHOT=1`, `NAVINET_CA_BUNDLE`,
 `NAVINET_TIMEOUT_MS`/`--timeout MS` (top-level page/form timeout, default
-180000 ms; image/script fetches stay at 15 s), `NAVINET_SHOW_OSK`, `NAVINET_FB`, `NAVINET_INPUT`,
+180000 ms; image/script fetches stay at 15 s), `NAVINET_DOWNLOAD_DIR`
+(default `/mnt/SDCARD/NaviNetDownloads`), `NAVINET_SHOW_OSK`, `NAVINET_FB`, `NAVINET_INPUT`,
 `NAVINET_DMFM_GUARD=1` (guarded mmap/quarantine mode), `NAVINET_DMFM_STATS=1`
 (log DMFM stats at exit), `NAVINET_DMFM_QBLOCKS`/`NAVINET_DMFM_QBYTES`
 (quarantine limits); build with `DMFM_DISABLED=1` for raw-libc benchmarking.
@@ -129,7 +130,8 @@ dynamically; vendor everything else statically.
   SELECT+B goes forward, L1/R1 scroll while held (double-tap L1 = top,
   double-tap R1 = bottom via QSI1 tap state; SELECT+L1/R1 page),
   SELECT+D-pad 32 px, Y opens the OSK/address bar, X opens find (FI1),
-  SELECT+X toggles images and reloads, START reloads (or cycles find matches),
+  SELECT+X toggles images and reloads, SELECT+Y downloads the current page/inline
+  image under the pointer, START reloads (or cycles find matches),
   MENU loads `navinet://start`, SELECT+MENU quits.
   While editing: D-pad selects keys on the QWERTY/symbol layers, A types,
   B backspace, Y space, START go (address bar), done (form field) or search
@@ -518,10 +520,42 @@ dynamically; vendor everything else statically.
   right at the old 30 s limit): host and device probes succeed with the new
   180 s default, result page and 768x768 generated image load; all 23 host
   suites pass normal/guard.
+- DLI1 file downloads: `src/net/download.{c,h}` handles the default
+  `/mnt/SDCARD/NaviNetDownloads` directory (override `NAVINET_DOWNLOAD_DIR`),
+  recursive directory creation, `Content-Disposition`/percent-decoded URL
+  filename selection with MIME fallback, sanitization (path separators/control
+  chars/FAT-forbidden chars, traversal protection, length cap), collision suffixes
+  (`name-1.ext`), `.part` temp writes + atomic rename and `Download complete`
+  result documents. `http.c` adds `http_response_policy` / `http_request_ex`
+  header-decision and streaming body callbacks (memory buffering unchanged for
+  HTML/text/images/scripts, streaming for downloads), captures/frees
+  `Content-Disposition`, and uses the same cookie/redirect/TLS/timeout path.
+  `loader.c` adds `download_url_request` (forced manual GET download with
+  metadata result) and routes automatic downloads in `load_request_document`
+  based on status/content type: HTML/XHTML and existing `text/*` (including
+  `text/plain`) still render in memory; `Content-Disposition: attachment` and
+  other MIME types (images/PDF/video/octet-stream/etc.) stream to file; status
+  >=400 produces error pages with no file. Download cap is 64 MiB enforced in
+  the sink; failures/truncation remove temp files. `browser` adds manual
+  download flag to `browser_request`, public `browser_show_status`,
+  `SELECT + Y` handling before the address editor (pointer over inline
+  `OP_IMAGE` targets that image URL, otherwise current `doc->url`; internal
+  `navinet://` pages rejected) and `main.c` performs manual downloads while
+  staying on the current page (`Downloading...` then `Saved: <name> (<bytes>)`
+  or `Download failed: ...`). `tests/test_http.c` covers filename picker,
+  automatic image download, text/html and text/plain non-download behavior,
+  Content-Disposition attachment, 404 no file, redirect+cookie download,
+  chunked/duplicate suffix, truncated cleanup, >2MB streamed payload, manual
+  forced download and HTTP error; `tests/test_browser.c` covers SELECT+Y page,
+  inline image target, plain Y still opening editor and internal-page rejection.
+  All 23 host suites pass normal/`NAVINET_DMFM_GUARD=1`; cross-compiled
+  `test_http`/`test_browser`/`test_form` and a live device harness verified
+  default-dir downloads (see `docs/DEVICE.md`).
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
-- Network fetch is synchronous with a 30 s per-hop deadline and a 2 MB body
-  cap.
+- Network fetch is synchronous with a 180 s default per-hop deadline (NNTT1;
+  image/script fetches 15 s) and a 2 MB page-body cap; DLI1 file downloads
+  stream up to 64 MiB.
 - Gumbo uses its default build; mbedTLS uses the NaviNet user config above.
   After M6 `build/arm/navinet` is ~6.8 MB unstripped and `app/navinet` ~3.9 MB
   stripped (font bitmap data dominates rodata); release zip ~1.6 MB. Peak RAM

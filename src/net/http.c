@@ -737,6 +737,25 @@ static int append_bytes(unsigned char **body, size_t *len, size_t *cap,
     return 0;
 }
 
+static int body_sink_write(unsigned char **body, size_t *len, size_t *cap,
+                           size_t max_body, bool streaming,
+                           const struct http_response_policy *policy,
+                           const unsigned char *data, size_t n, char *err,
+                           size_t errlen)
+{
+    if (streaming) {
+        if (policy == NULL || policy->on_write == NULL) {
+            set_err(err, errlen, "streaming sink unavailable");
+            return -1;
+        }
+        if (n == 0) {
+            return 0;
+        }
+        return policy->on_write(policy->ctx, data, n, err, errlen);
+    }
+    return append_bytes(body, len, cap, data, n, max_body, err, errlen);
+}
+
 static void format_host_header(const struct url *u, char *out, size_t cap)
 {
     char host[300];
@@ -756,7 +775,9 @@ static void format_host_header(const struct url *u, char *out, size_t cap)
 static int do_request(struct net_ctx *ctx, const struct url *u,
                       enum http_method method, const char *req_content_type,
                       const char *req_body, size_t req_body_len,
-                      const struct http_opts *opts, struct http_response *resp,
+                      const struct http_opts *opts,
+                      const struct http_response_policy *policy,
+                      const char *current_url, struct http_response *resp,
                       char **redirect_out, char *err, size_t errlen)
 {
     dmfm_memset(resp, 0, sizeof(*resp));
@@ -927,6 +948,9 @@ static int do_request(struct net_ctx *ctx, const struct url *u,
             if (strcasecmp(name, "content-type") == 0) {
                 DMFM_FREE(resp->content_type);
                 resp->content_type = dmfm_strdup(value);
+            } else if (strcasecmp(name, "content-disposition") == 0) {
+                DMFM_FREE(resp->content_disposition);
+                resp->content_disposition = dmfm_strdup(value);
             } else if (strcasecmp(name, "location") == 0) {
                 snprintf(location, sizeof(location), "%s", value);
             } else if (strcasecmp(name, "content-length") == 0) {
@@ -968,6 +992,19 @@ static int do_request(struct net_ctx *ctx, const struct url *u,
         goto fail;
     }
 
+    bool streaming = false;
+    if (policy != NULL && policy->on_headers != NULL) {
+        int mode = policy->on_headers(policy->ctx, current_url, resp, err, errlen);
+        if (mode < 0) {
+            goto fail;
+        }
+        streaming = mode != 0;
+        if (streaming && policy->on_write == NULL) {
+            set_err(err, errlen, "streaming sink unavailable");
+            goto fail;
+        }
+    }
+
     unsigned char *body = NULL;
     size_t body_len = 0;
     size_t body_cap = 0;
@@ -1006,68 +1043,109 @@ static int do_request(struct net_ctx *ctx, const struct url *u,
             if (chunk == 0) {
                 break;
             }
-            if (chunk > max_body - body_len) {
-                set_err(err, errlen, "page too large");
-                DMFM_FREE(body);
-                goto fail;
-            }
-            if (body_len + chunk + 2 > body_cap) {
-                size_t new_cap = body_cap ? body_cap : 1024;
-                while (new_cap < body_len + chunk + 2) {
-                    new_cap *= 2;
-                }
-                if (new_cap > max_body + 2) {
-                    new_cap = max_body + 2;
-                }
-                unsigned char *nb = dmfm_realloc(body, new_cap);
-                if (nb == NULL) {
-                    set_err(err, errlen, "out of memory");
+            if (!streaming) {
+                if (chunk > max_body - body_len) {
+                    set_err(err, errlen, "page too large");
                     DMFM_FREE(body);
                     goto fail;
                 }
-                body = nb;
-                body_cap = new_cap;
+                if (body_len + chunk + 2 > body_cap) {
+                    size_t new_cap = body_cap ? body_cap : 1024;
+                    while (new_cap < body_len + chunk + 2) {
+                        new_cap *= 2;
+                    }
+                    if (new_cap > max_body + 2) {
+                        new_cap = max_body + 2;
+                    }
+                    unsigned char *nb = dmfm_realloc(body, new_cap);
+                    if (nb == NULL) {
+                        set_err(err, errlen, "out of memory");
+                        DMFM_FREE(body);
+                        goto fail;
+                    }
+                    body = nb;
+                    body_cap = new_cap;
+                }
+                if (read_exact(&st, body + body_len, chunk, err, errlen) != 0) {
+                    DMFM_FREE(body);
+                    goto fail;
+                }
+                body_len += chunk;
+            } else {
+                size_t remaining = (size_t)chunk;
+                while (remaining > 0) {
+                    unsigned char tmp[4096];
+                    size_t take = remaining < sizeof(tmp) ? remaining : sizeof(tmp);
+                    if (read_exact(&st, tmp, take, err, errlen) != 0) {
+                        goto fail;
+                    }
+                    if (body_sink_write(&body, &body_len, &body_cap, max_body,
+                                        streaming, policy, tmp, take, err,
+                                        errlen) != 0) {
+                        goto fail;
+                    }
+                    remaining -= take;
+                }
             }
-            if (read_exact(&st, body + body_len, chunk, err, errlen) != 0) {
-                DMFM_FREE(body);
-                goto fail;
-            }
-            body_len += chunk;
             unsigned char crlf[2];
             if (read_exact(&st, crlf, 2, err, errlen) != 0) {
                 DMFM_FREE(body);
                 goto fail;
             }
         }
-        if (body == NULL) {
-            body = dmfm_calloc(1, 1);
-        } else {
-            body[body_len] = '\0';
+        if (!streaming) {
+            if (body == NULL) {
+                body = dmfm_calloc(1, 1);
+            } else {
+                body[body_len] = '\0';
+            }
         }
     } else if (content_length >= 0) {
-        if ((unsigned long long)content_length > max_body) {
-            set_err(err, errlen, "page too large (%lld bytes)", content_length);
+        if ((unsigned long long)content_length > (unsigned long long)(size_t)-1) {
+            set_err(err, errlen, "page too large");
             goto fail;
         }
-        body = dmfm_malloc((size_t)content_length + 1);
-        if (body == NULL) {
-            set_err(err, errlen, "out of memory");
-            goto fail;
+        if (streaming) {
+            size_t remaining = (size_t)content_length;
+            while (remaining > 0) {
+                unsigned char tmp[4096];
+                size_t take = remaining < sizeof(tmp) ? remaining : sizeof(tmp);
+                if (read_exact(&st, tmp, take, err, errlen) != 0) {
+                    goto fail;
+                }
+                if (body_sink_write(&body, &body_len, &body_cap, max_body,
+                                    streaming, policy, tmp, take, err,
+                                    errlen) != 0) {
+                    goto fail;
+                }
+                remaining -= take;
+            }
+        } else {
+            if ((unsigned long long)content_length > max_body) {
+                set_err(err, errlen, "page too large (%lld bytes)", content_length);
+                goto fail;
+            }
+            body = dmfm_malloc((size_t)content_length + 1);
+            if (body == NULL) {
+                set_err(err, errlen, "out of memory");
+                goto fail;
+            }
+            if (content_length > 0 &&
+                read_exact(&st, body, (size_t)content_length, err, errlen) != 0) {
+                DMFM_FREE(body);
+                goto fail;
+            }
+            body_len = (size_t)content_length;
+            body[body_len] = '\0';
         }
-        if (content_length > 0 &&
-            read_exact(&st, body, (size_t)content_length, err, errlen) != 0) {
-            DMFM_FREE(body);
-            goto fail;
-        }
-        body_len = (size_t)content_length;
-        body[body_len] = '\0';
     } else {
         for (;;) {
             unsigned char tmp[4096];
             int r = stream_read(&st, tmp, sizeof(tmp));
             if (r > 0) {
-                if (append_bytes(&body, &body_len, &body_cap, tmp, (size_t)r, max_body,
-                                 err, errlen) != 0) {
+                if (body_sink_write(&body, &body_len, &body_cap, max_body,
+                                    streaming, policy, tmp, (size_t)r, err,
+                                    errlen) != 0) {
                     DMFM_FREE(body);
                     goto fail;
                 }
@@ -1079,10 +1157,12 @@ static int do_request(struct net_ctx *ctx, const struct url *u,
                 goto fail;
             }
         }
-        if (body == NULL) {
-            body = dmfm_calloc(1, 1);
-        } else {
-            body[body_len] = '\0';
+        if (!streaming) {
+            if (body == NULL) {
+                body = dmfm_calloc(1, 1);
+            } else {
+                body[body_len] = '\0';
+            }
         }
     }
 
@@ -1103,10 +1183,11 @@ fail:
     return -1;
 }
 
-int http_request(struct net_ctx *ctx, enum http_method method, const char *url,
-                 const char *content_type, const char *body, size_t body_len,
-                 const struct http_opts *opts, struct http_response *resp,
-                 char *err, size_t errlen)
+int http_request_ex(struct net_ctx *ctx, enum http_method method,
+                    const char *url, const char *content_type, const char *body,
+                    size_t body_len, const struct http_opts *opts,
+                    const struct http_response_policy *policy,
+                    struct http_response *resp, char *err, size_t errlen)
 {
     if (ctx == NULL || url == NULL || resp == NULL) {
         set_err(err, errlen, "invalid request");
@@ -1168,7 +1249,7 @@ int http_request(struct net_ctx *ctx, enum http_method method, const char *url,
         struct http_response hop_resp;
         char *location = NULL;
         if (do_request(ctx, &u, req_method, req_ct, req_body, req_body_len, opts,
-                       &hop_resp, &location, err, errlen) != 0) {
+                       policy, current, &hop_resp, &location, err, errlen) != 0) {
             DMFM_FREE(current);
             http_response_free(&hop_resp);
             return -1;
@@ -1211,9 +1292,16 @@ int http_request(struct net_ctx *ctx, enum http_method method, const char *url,
 
         *resp = hop_resp;
         resp->final_url = current;
+        bool streamed = resp->body == NULL;
         if (req_method == HTTP_METHOD_POST) {
-            log_info("HTTP POST %s -> %d (%zu bytes)", resp->final_url, resp->status,
-                     resp->body_len);
+            if (streamed) {
+                log_info("HTTP POST %s -> %d (streamed)", resp->final_url, resp->status);
+            } else {
+                log_info("HTTP POST %s -> %d (%zu bytes)", resp->final_url,
+                         resp->status, resp->body_len);
+            }
+        } else if (streamed) {
+            log_info("HTTP %s -> %d (streamed)", resp->final_url, resp->status);
         } else {
             log_info("HTTP %s -> %d (%zu bytes)", resp->final_url, resp->status,
                      resp->body_len);
@@ -1224,6 +1312,15 @@ int http_request(struct net_ctx *ctx, enum http_method method, const char *url,
     set_err(err, errlen, "too many redirects");
     DMFM_FREE(current);
     return -1;
+}
+
+int http_request(struct net_ctx *ctx, enum http_method method, const char *url,
+                 const char *content_type, const char *body, size_t body_len,
+                 const struct http_opts *opts, struct http_response *resp,
+                 char *err, size_t errlen)
+{
+    return http_request_ex(ctx, method, url, content_type, body, body_len, opts, NULL,
+                           resp, err, errlen);
 }
 
 int http_get(struct net_ctx *ctx, const char *url, const struct http_opts *opts,
@@ -1248,6 +1345,7 @@ void http_response_free(struct http_response *resp)
     }
     DMFM_FREE(resp->final_url);
     DMFM_FREE(resp->content_type);
+    DMFM_FREE(resp->content_disposition);
     DMFM_FREE(resp->body);
     dmfm_memset(resp, 0, sizeof(*resp));
 }

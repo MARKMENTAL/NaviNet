@@ -5,6 +5,7 @@
 #include "html/html_parse.h"
 #include "image/image.h"
 #include "net/charset.h"
+#include "net/download.h"
 #include "net/http.h"
 #include "net/url.h"
 #include "platform/log.h"
@@ -244,6 +245,94 @@ static void load_external_scripts(struct document *doc, struct net_ctx *net)
     }
 }
 
+struct download_sink_ctx {
+    bool active;
+    bool force_download;
+    FILE *file;
+    char saved_path[DOWNLOAD_PATH_MAX];
+    char temp_path[DOWNLOAD_PATH_MAX];
+    char filename[DOWNLOAD_NAME_MAX];
+    size_t bytes;
+};
+
+static bool disposition_is_attachment(const char *cd)
+{
+    if (cd == NULL) {
+        return false;
+    }
+    while (*cd == ' ' || *cd == '\t') {
+        cd++;
+    }
+    return strncasecmp(cd, "attachment", 10) == 0 &&
+           (cd[10] == '\0' || cd[10] == ';' || cd[10] == ' ' || cd[10] == '\t');
+}
+
+static bool response_should_download(const struct http_response *head, bool force)
+{
+    if (head->status < 200 || head->status >= 300) {
+        return false;
+    }
+    if (force || disposition_is_attachment(head->content_disposition)) {
+        return true;
+    }
+    const char *ct = head->content_type;
+    if (ct == NULL || ct[0] == '\0') {
+        return false;
+    }
+    if (contains_ci(ct, "text/html") || contains_ci(ct, "application/xhtml") ||
+        contains_ci(ct, "text/")) {
+        return false;
+    }
+    return true;
+}
+
+static int download_sink_headers(void *vctx, const char *final_url,
+                                 const struct http_response *head, char *err,
+                                 size_t errlen)
+{
+    struct download_sink_ctx *dc = vctx;
+    if (!response_should_download(head, dc->force_download)) {
+        return 0;
+    }
+    if (download_begin(final_url, head->content_type, head->content_disposition,
+                       dc->saved_path, sizeof(dc->saved_path), dc->temp_path,
+                       sizeof(dc->temp_path), dc->filename, sizeof(dc->filename),
+                       &dc->file, err, errlen) != 0) {
+        return -1;
+    }
+    dc->active = true;
+    dc->bytes = 0;
+    return 1;
+}
+
+static int download_sink_write(void *vctx, const unsigned char *data, size_t len,
+                               char *err, size_t errlen)
+{
+    struct download_sink_ctx *dc = vctx;
+    if (!dc->active || dc->file == NULL) {
+        snprintf(err, errlen, "download sink unavailable");
+        return -1;
+    }
+    if (len > DOWNLOAD_MAX_BYTES - dc->bytes) {
+        snprintf(err, errlen, "download exceeds 64 MiB limit");
+        return -1;
+    }
+    if (len > 0 && fwrite(data, 1, len, dc->file) != len) {
+        snprintf(err, errlen, "download write failed");
+        return -1;
+    }
+    dc->bytes += len;
+    return 0;
+}
+
+static void download_sink_cleanup(struct download_sink_ctx *dc)
+{
+    if (dc->active || dc->file != NULL) {
+        download_abort(dc->temp_path, &dc->file);
+        dc->active = false;
+    }
+}
+
 struct document *load_request_document(struct net_ctx *net, const char *url,
                                        const struct load_request *request,
                                        bool images_enabled, char *err, size_t errlen)
@@ -258,11 +347,44 @@ struct document *load_request_document(struct net_ctx *net, const char *url,
         body = request->body;
         body_len = request->body_len;
     }
+    struct download_sink_ctx dc;
+    dmfm_memset(&dc, 0, sizeof(dc));
+    struct http_response_policy policy;
+    dmfm_memset(&policy, 0, sizeof(policy));
+    policy.ctx = &dc;
+    policy.on_headers = download_sink_headers;
+    policy.on_write = download_sink_write;
     struct http_response resp;
-    if (http_request(net, method, url, content_type, body, body_len, NULL, &resp,
-                     err, errlen) != 0) {
+    if (http_request_ex(net, method, url, content_type, body, body_len, NULL,
+                        &policy, &resp, err, errlen) != 0) {
+        download_sink_cleanup(&dc);
         return NULL;
     }
+
+    if (dc.active) {
+        if (download_commit(dc.temp_path, dc.saved_path, &dc.file, err, errlen) != 0) {
+            dc.active = false;
+            char message[256];
+            snprintf(message, sizeof(message), "%s",
+                     err[0] != '\0' ? err : "could not save download");
+            struct document *doc = error_document(resp.final_url, message);
+            http_response_free(&resp);
+            if (doc == NULL) {
+                snprintf(err, errlen, "out of memory");
+            }
+            return doc;
+        }
+        dc.active = false;
+        struct document *doc =
+            download_result_document(resp.final_url, dc.saved_path, dc.filename,
+                                     dc.bytes);
+        http_response_free(&resp);
+        if (doc == NULL) {
+            snprintf(err, errlen, "out of memory");
+        }
+        return doc;
+    }
+    download_sink_cleanup(&dc);
 
     if (resp.status >= 400) {
         char message[160];
@@ -350,4 +472,51 @@ struct document *load_url_document(struct net_ctx *net, const char *url,
                                    bool images_enabled, char *err, size_t errlen)
 {
     return load_request_document(net, url, NULL, images_enabled, err, errlen);
+}
+
+int download_url_request(struct net_ctx *net, const char *url,
+                         struct download_result *result, char *err, size_t errlen)
+{
+    if (net == NULL || url == NULL || result == NULL) {
+        snprintf(err, errlen, "invalid download request");
+        return -1;
+    }
+    dmfm_memset(result, 0, sizeof(*result));
+    struct download_sink_ctx dc;
+    dmfm_memset(&dc, 0, sizeof(dc));
+    dc.force_download = true;
+    struct http_response_policy policy;
+    dmfm_memset(&policy, 0, sizeof(policy));
+    policy.ctx = &dc;
+    policy.on_headers = download_sink_headers;
+    policy.on_write = download_sink_write;
+    struct http_response resp;
+    if (http_request_ex(net, HTTP_METHOD_GET, url, NULL, NULL, 0, NULL, &policy,
+                        &resp, err, errlen) != 0) {
+        download_sink_cleanup(&dc);
+        return -1;
+    }
+    if (resp.status < 200 || resp.status >= 300) {
+        download_sink_cleanup(&dc);
+        snprintf(err, errlen, "HTTP %d", resp.status);
+        http_response_free(&resp);
+        return -1;
+    }
+    if (!dc.active) {
+        download_sink_cleanup(&dc);
+        snprintf(err, errlen, "download was not started");
+        http_response_free(&resp);
+        return -1;
+    }
+    if (download_commit(dc.temp_path, dc.saved_path, &dc.file, err, errlen) != 0) {
+        download_sink_cleanup(&dc);
+        http_response_free(&resp);
+        return -1;
+    }
+    dc.active = false;
+    snprintf(result->filename, sizeof(result->filename), "%s", dc.filename);
+    snprintf(result->saved_path, sizeof(result->saved_path), "%s", dc.saved_path);
+    result->bytes = dc.bytes;
+    http_response_free(&resp);
+    return 0;
 }

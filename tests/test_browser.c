@@ -1,3 +1,5 @@
+#include "platform/dmfm.h"
+#include "image/image.h"
 #include "net/loader.h"
 #include "ui/browser.h"
 #include "ui/osk.h"
@@ -33,6 +35,86 @@ static struct document *test_page_document(void)
                      "Filler paragraph for scrolling and history tests.");
     }
     return doc;
+}
+
+static void test_manual_download_combo(void)
+{
+    /* Plain Y still opens the address editor. */
+    struct document *doc = doc_create("Page", "http://example.com/page.html");
+    assert(doc != NULL);
+    struct browser b;
+    browser_init(&b, doc, 640, 480);
+    send_key(&b, NK_Y, true, 1.0);
+    send_key(&b, NK_Y, false, 1.01);
+    assert(b.editing);
+    browser_free(&b);
+
+    /* SELECT + Y queues a manual download of the current page. */
+    doc = doc_create("Page", "http://example.com/page.html");
+    assert(doc != NULL);
+    browser_init(&b, doc, 640, 480);
+    send_key(&b, NK_SELECT, true, 2.0);
+    send_key(&b, NK_Y, true, 2.01);
+    send_key(&b, NK_Y, false, 2.02);
+    send_key(&b, NK_SELECT, false, 2.03);
+    assert(!b.editing);
+    struct browser_request req;
+    assert(browser_take_request(&b, &req));
+    assert(req.method == BROWSER_METHOD_GET);
+    assert(req.manual_download);
+    assert(strcmp(req.url, "http://example.com/page.html") == 0);
+    assert(strstr(b.status, "Downloading") != NULL);
+    assert(!browser_take_request(&b, &req));
+    browser_free(&b);
+
+    /* SELECT + Y over an inline image targets the image URL. */
+    doc = doc_create("Gallery", "http://example.com/gallery.html");
+    assert(doc != NULL);
+    struct image *img = doc_add_image(doc);
+    assert(img != NULL);
+    img->src_width = 20;
+    img->src_height = 10;
+    img->pixels = dmfm_calloc(20 * 10, sizeof(uint32_t));
+    assert(img->pixels != NULL);
+    img->loaded = true;
+    image_set_url(img, "http://example.com/pic.png");
+    struct block *block = doc_add_block(doc, BLOCK_P);
+    assert(block != NULL);
+    block_add_image_run(block, img, NULL);
+    browser_init(&b, doc, 640, 480);
+    int idx = -1;
+    for (int i = 0; i < b.layout.nops; i++) {
+        if (b.layout.ops[i].type == OP_IMAGE) {
+            idx = i;
+            break;
+        }
+    }
+    assert(idx >= 0);
+    const struct draw_op *op = &b.layout.ops[idx];
+    b.pointer_x = op->x + op->w / 2 - b.viewport_x;
+    b.pointer_y = op->y + op->h / 2 - b.scroll_y;
+    browser_tick(&b, 3.0);
+    send_key(&b, NK_SELECT, true, 3.1);
+    send_key(&b, NK_Y, true, 3.11);
+    send_key(&b, NK_Y, false, 3.12);
+    send_key(&b, NK_SELECT, false, 3.13);
+    assert(!b.editing);
+    assert(browser_take_request(&b, &req));
+    assert(req.manual_download);
+    assert(strcmp(req.url, "http://example.com/pic.png") == 0);
+    browser_free(&b);
+
+    /* Internal pages cannot be downloaded. */
+    doc = doc_create("Home", "navinet://start");
+    assert(doc != NULL);
+    browser_init(&b, doc, 640, 480);
+    send_key(&b, NK_SELECT, true, 4.0);
+    send_key(&b, NK_Y, true, 4.01);
+    send_key(&b, NK_Y, false, 4.02);
+    send_key(&b, NK_SELECT, false, 4.03);
+    assert(!browser_take_request(&b, &req));
+    assert(strstr(b.status, "Cannot download") != NULL);
+    browser_free(&b);
 }
 
 int main(void)
@@ -347,6 +429,7 @@ int main(void)
     assert(b.quit);
 
     browser_free(&b);
+    test_manual_download_combo();
     printf("test_browser: ok\n");
     return 0;
 }

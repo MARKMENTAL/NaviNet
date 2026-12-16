@@ -258,6 +258,16 @@ statically linked; only libc/libm/libpthread should be dynamic.
   passed on-device, including delayed-response timeout tests; host all 23
   suites pass normal and `NAVINET_DMFM_GUARD=1`; deployed package ~4.06 MB
   stripped.
+- DLI1 device test: ARM package deployed (~4.07 MB stripped). Cross-compiled
+  `test_http` (including chunked/large 2.5 MiB stream/collision/filename tests),
+  `test_browser` (SELECT+Y page/image/internal-page cases) and `test_form`
+  passed on-device. A live target harness ran POST `loading.php` -> JDFC1
+  `generate.php` -> `result.php`, then auto-downloaded the result image URL to
+  the default `/mnt/SDCARD/NaviNetDownloads/generated_*.jpg` (streamed, 1548
+  bytes) and force-downloaded the result HTML via `download_url_request` to
+  `/mnt/SDCARD/NaviNetDownloads/result.php` (streamed, 23 bytes); both files
+  verified and cleaned up. Host all 23 suites pass normal and
+  `NAVINET_DMFM_GUARD=1`.
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
   mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,

@@ -207,6 +207,14 @@ static void render_browser(struct app *app, struct browser *b, struct canvas *c)
     }
 }
 
+static bool ensure_net(struct app *app)
+{
+    if (app->net == NULL) {
+        app->net = net_init(find_ca_bundle(), app->timeout_ms, app->insecure);
+    }
+    return app->net != NULL;
+}
+
 static void load_request_into_browser(struct app *app, struct browser *b,
                                       struct canvas *c, const char *input,
                                       const struct browser_request *request)
@@ -243,10 +251,7 @@ static void load_request_into_browser(struct app *app, struct browser *b,
         browser_commit_document(b, error_document(absolute, message));
         return;
     }
-    if (app->net == NULL) {
-        app->net = net_init(find_ca_bundle(), app->timeout_ms, app->insecure);
-    }
-    if (app->net == NULL) {
+    if (!ensure_net(app)) {
         browser_commit_document(b, error_document(absolute, "Network is not available"));
         return;
     }
@@ -332,7 +337,36 @@ static void run_browser(struct app *app)
 
         struct browser_request pending;
         if (browser_take_request(&browser, &pending)) {
-            load_request_into_browser(app, &browser, &c, pending.url, &pending);
+            if (pending.manual_download) {
+                double dnow = now_seconds();
+                browser_show_status(&browser, dnow, "Downloading...");
+                render_browser(app, &browser, &c);
+                struct download_result dl;
+                char derr[200];
+                derr[0] = '\0';
+                int rc = -1;
+                if (ensure_net(app)) {
+                    rc = download_url_request(app->net, pending.url, &dl, derr,
+                                              sizeof(derr));
+                } else {
+                    snprintf(derr, sizeof(derr), "network is not available");
+                }
+                char status[256];
+                if (rc == 0) {
+                    snprintf(status, sizeof(status), "Saved: %s (%zu bytes)",
+                             dl.filename, dl.bytes);
+                    log_info("download %s -> %s (%zu bytes)", pending.url,
+                             dl.saved_path, dl.bytes);
+                } else {
+                    snprintf(status, sizeof(status), "Download failed: %s",
+                             derr[0] != '\0' ? derr : "unknown error");
+                    log_error("download %s: %s", pending.url,
+                              derr[0] != '\0' ? derr : "unknown error");
+                }
+                browser_show_status(&browser, now_seconds(), status);
+            } else {
+                load_request_into_browser(app, &browser, &c, pending.url, &pending);
+            }
         }
 
         now = now_seconds();

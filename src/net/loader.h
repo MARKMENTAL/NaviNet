@@ -1,6 +1,7 @@
 #ifndef NAVINET_NET_LOADER_H
 #define NAVINET_NET_LOADER_H
 
+#include "net/download.h"
 #include "net/http.h"
 
 #include <stdbool.h>
@@ -31,5 +32,11 @@ struct document *load_request_document(struct net_ctx *net, const char *url,
 /* GET convenience wrapper for load_request_document. */
 struct document *load_url_document(struct net_ctx *net, const char *url,
                                    bool images_enabled, char *err, size_t errlen);
+
+/* Downloads a URL to the download directory regardless of response type.
+ * Returns 0 on success and fills result; HTTP error statuses do not save a
+ * file and return -1 with err set. */
+int download_url_request(struct net_ctx *net, const char *url,
+                         struct download_result *result, char *err, size_t errlen);
 
 #endif

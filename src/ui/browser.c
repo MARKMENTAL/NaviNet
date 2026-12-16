@@ -341,6 +341,7 @@ static void clear_pending_request(struct browser *b)
     b->pending_url[0] = '\0';
     b->has_pending = false;
     b->pending_method = BROWSER_METHOD_GET;
+    b->pending_manual_download = false;
     b->pending_body[0] = '\0';
     b->pending_body_len = 0;
 }
@@ -351,6 +352,7 @@ static void request_navigation(struct browser *b, const char *url,
     snprintf(b->pending_url, sizeof(b->pending_url), "%s", url != NULL ? url : "");
     b->has_pending = b->pending_url[0] != '\0';
     b->pending_method = BROWSER_METHOD_GET;
+    b->pending_manual_download = false;
     b->pending_body[0] = '\0';
     b->pending_body_len = 0;
     b->nav_mode = mode;
@@ -370,6 +372,7 @@ static bool request_post_navigation(struct browser *b, const char *url,
     snprintf(b->pending_url, sizeof(b->pending_url), "%s", url);
     b->has_pending = b->pending_url[0] != '\0';
     b->pending_method = BROWSER_METHOD_POST;
+    b->pending_manual_download = false;
     if (len > 0) {
         dmfm_memcpy(b->pending_body, data, len);
     }
@@ -377,6 +380,42 @@ static bool request_post_navigation(struct browser *b, const char *url,
     b->pending_body_len = len;
     b->nav_mode = mode;
     return b->has_pending;
+}
+
+static bool request_manual_download(struct browser *b, const char *url)
+{
+    if (b == NULL || url == NULL || url[0] == '\0' ||
+        strlen(url) >= sizeof(b->pending_url)) {
+        return false;
+    }
+    snprintf(b->pending_url, sizeof(b->pending_url), "%s", url);
+    b->has_pending = true;
+    b->pending_method = BROWSER_METHOD_GET;
+    b->pending_manual_download = true;
+    b->pending_body[0] = '\0';
+    b->pending_body_len = 0;
+    b->nav_mode = NAV_NORMAL;
+    return true;
+}
+
+static const char *image_url_under_pointer(struct browser *b)
+{
+    if (b == NULL || b->layout.nops <= 0) {
+        return NULL;
+    }
+    int px = b->viewport_x + b->pointer_x;
+    int py = b->pointer_y + b->scroll_y;
+    for (int i = b->layout.nops - 1; i >= 0; i--) {
+        const struct draw_op *op = &b->layout.ops[i];
+        if (op->type != OP_IMAGE || op->image == NULL) {
+            continue;
+        }
+        if (px >= op->x && px < op->x + op->w && py >= op->y && py < op->y + op->h &&
+            op->image->url != NULL && op->image->url[0] != '\0') {
+            return op->image->url;
+        }
+    }
+    return NULL;
 }
 
 static void browser_relayout(struct browser *b);
@@ -1725,6 +1764,7 @@ bool browser_take_request(struct browser *b, struct browser_request *out)
     dmfm_memset(out, 0, sizeof(*out));
     snprintf(out->url, sizeof(out->url), "%s", b->pending_url);
     out->method = b->pending_method;
+    out->manual_download = b->pending_manual_download;
     if (out->method == BROWSER_METHOD_POST) {
         size_t len = b->pending_body_len;
         if (len >= sizeof(out->body)) {
@@ -1749,6 +1789,14 @@ bool browser_take_pending(struct browser *b, char *out, size_t outlen)
     snprintf(out, outlen, "%s", b->pending_url);
     clear_pending_request(b);
     return true;
+}
+
+void browser_show_status(struct browser *b, double now, const char *message)
+{
+    if (b == NULL) {
+        return;
+    }
+    set_status(b, now, "%s", message != NULL ? message : "");
 }
 
 static void open_editor(struct browser *b)
@@ -2360,7 +2408,23 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         }
         break;
     case NK_Y:
-        open_editor(b);
+        if (b->select_held) {
+            const char *image_url = image_url_under_pointer(b);
+            const char *target =
+                image_url != NULL
+                    ? image_url
+                    : ((b->doc != NULL && b->doc->url != NULL) ? b->doc->url : "");
+            if (strncmp(target, "http://", 7) != 0 &&
+                strncmp(target, "https://", 8) != 0) {
+                set_status(b, now, "Cannot download this page");
+            } else if (!request_manual_download(b, target)) {
+                set_status(b, now, "Download URL is too long");
+            } else {
+                set_status(b, now, "Downloading...");
+            }
+        } else {
+            open_editor(b);
+        }
         break;
     case NK_START:
         if (b->find_active) {

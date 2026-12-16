@@ -57,6 +57,7 @@ enum browser_request_method {
 struct browser_request {
     char url[BROWSER_URL_MAX];
     enum browser_request_method method;
+    bool manual_download;
     char body[BROWSER_FORM_BODY_MAX];
     size_t body_len;
 };
@@ -136,6 +137,7 @@ struct browser {
     char pending_url[BROWSER_URL_MAX];
     bool has_pending;
     enum browser_request_method pending_method;
+    bool pending_manual_download;
     char pending_body[BROWSER_FORM_BODY_MAX];
     size_t pending_body_len;
     enum browser_nav_mode nav_mode;
@@ -163,6 +165,7 @@ void browser_load_document(struct browser *b, struct document *doc);
 void browser_commit_document(struct browser *b, struct document *doc);
 bool browser_take_request(struct browser *b, struct browser_request *out);
 bool browser_take_pending(struct browser *b, char *out, size_t outlen);
+void browser_show_status(struct browser *b, double now, const char *message);
 void browser_open_editor(struct browser *b);
 bool browser_images_enabled(const struct browser *b);
 
