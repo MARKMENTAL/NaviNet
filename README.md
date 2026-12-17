@@ -153,7 +153,15 @@ make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross-compile build/arm/navinet
 make test-host         # 27 native test suites + 180-degree blit check
 make package           # copy stripped ARM binary into app/
-make dist              # build release zip
+make dist              # build versioned release zip + notes + SHA-256 sums
+make release-notes     # regenerate notes/checksums for the existing zip
+```
+
+`make dist` writes `dist/NaviNet-0.1.0.zip`, `dist/NaviNet-v0.1.0.md` and
+`dist/NaviNet-v0.1.0-SHA256SUMS.txt`. Verify a release from `dist/` with:
+
+```sh
+sha256sum -c NaviNet-v0.1.0-SHA256SUMS.txt
 ```
 
 Host preview without a device: `make host-smoke`. Optional generated data targets: `make fonts` (Terminus), `make nerd-fonts` (Pillow/FreeType) and `make themes` (`themes.toml`).

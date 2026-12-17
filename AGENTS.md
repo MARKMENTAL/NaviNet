@@ -54,7 +54,7 @@ third_party/mbedtls/   vendored mbedTLS 3.6.2 (library/, include/, LICENSE)
 nerd-fonts/           source TTF/OTF for selectable Nerd Font families
 themes.toml           source terminal color themes (39)
 app/                   OnionOS app (config.json, launch.sh, icon.png, res/cacert.pem, licenses/)
-scripts/               toolchain, font/theme generators, mbedTLS, deploy, run, screenshot, icon
+scripts/               toolchain, font/theme generators, mbedTLS, release notes, deploy, run, screenshot, icon
 editors/               CRustScript Vim/Neovim syntax definitions (VSR1)
 docs/                  CRustScript syntax reference, device notes and plan
 ```
@@ -77,7 +77,7 @@ make deploy            # scp app/ (binary, res/, licenses/) -> /mnt/SDCARD/App/N
 make run               # run over SSH with MainUI stopped; SELECT+MENU quits
 make shot              # autoshot on device + pull build/shot/shot.png
 NAVINET_URL=https://example.com make shot   # live page autoshot
-make dist              # dist/NaviNet.zip
+make dist              # versioned zip + release notes + SHA256SUMS
 ```
 
 Useful runtime flags/env: `--url URL` (`NAVINET_URL`), `--test-pattern`
@@ -683,6 +683,23 @@ dynamically; vendor everything else statically.
   syntax/builtin reference. Verified headlessly in Neovim: `gt_text_race.crs`
   and a token-coverage fixture detected as `crustscript` with expected groups
   and no syntax errors.
+- RNT1 release notes/checksum tooling: `scripts/release-notes.sh` (bash +
+  POSIX/mawk-compatible `awk`) reads `VERSION` from `Makefile` (or `--version`,
+  normalizing a leading `v`), accepts `--zip` (default
+  `dist/NaviNet-<VERSION>.zip`), validates zip integrity with `unzip -tq`,
+  hashes with `sha256sum`, writes standard `sha256sum -c` checksum output to
+  `dist/NaviNet-v<version>-SHA256SUMS.txt`, verifies with `sha256sum -c`, and
+  generates `dist/NaviNet-v<version>.md`. AWK extracts host OS
+  (`/etc/os-release`), host glibc (`ldd --version`), archive/binary sizes and
+  concise Highlights from README `## Features` bold titles; generated notes
+  contain title, Downloads, SHA-256 verification (with expected `: OK`),
+  Requirements, Highlights, Build details and a `## Release checklist` suffix
+  with Tag/Release title only. `Makefile dist` now builds
+  `dist/NaviNet-$(VERSION).zip` (removing legacy `dist/NaviNet.zip` and old
+  versioned outputs), invokes `scripts/release-notes.sh`, and adds a
+  `release-notes` target for regeneration. Verified via `make dist`,
+  `bash -n`, `sha256sum -c dist/NaviNet-v0.1.0-SHA256SUMS.txt` (`OK`), markdown
+  section/12-highlight checks, and script help/missing-zip failure paths.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 180 s default per-hop deadline (NNTT1;

@@ -44,9 +44,9 @@ ARM_LDFLAGS   := -Wl,--gc-sections
 LDLIBS        := -lm
 STRIP         ?= $(CROSS)strip
 
-.PHONY: all arm host clean package deploy run shot dist icon fetch-toolchain \
-        fetch-mbedtls fetch-gumbo fetch-stb host-smoke test-host print-toolchain \
-        themes nerd-fonts
+.PHONY: all arm host clean package deploy run shot dist release-notes icon \
+        fetch-toolchain fetch-mbedtls fetch-gumbo fetch-stb host-smoke test-host \
+        print-toolchain themes nerd-fonts
 
 all: arm
 
@@ -134,15 +134,19 @@ shot: deploy
 	./scripts/shot.sh
 
 dist: package icon
-	@rm -rf dist/NaviNet dist/NaviNet.zip
+	@rm -rf dist/NaviNet dist/NaviNet.zip dist/NaviNet-*.zip dist/NaviNet-v*.md dist/NaviNet-v*-SHA256SUMS.txt
 	@mkdir -p dist/NaviNet
 	@cp app/config.json app/launch.sh app/icon.png app/navinet dist/NaviNet/
 	@cp -r app/licenses app/res dist/NaviNet/
 	@cp LICENSE README.md THIRD_PARTY.md dist/NaviNet/
 	@chmod 755 dist/NaviNet/launch.sh dist/NaviNet/navinet
 	@mkdir -p dist/NaviNet/data
-	@cd dist && zip -q -r NaviNet.zip NaviNet
-	@echo "dist/NaviNet.zip ($(VERSION))"
+	@cd dist && zip -q -r "NaviNet-$(VERSION).zip" NaviNet
+	@./scripts/release-notes.sh --version "$(VERSION)"
+	@echo "dist/NaviNet-$(VERSION).zip ($(VERSION))"
+
+release-notes:
+	@./scripts/release-notes.sh --version "$(VERSION)"
 
 icon:
 	@python3 scripts/make-icon.py app/icon.png
