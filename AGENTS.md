@@ -705,13 +705,20 @@ dynamically; vendor everything else statically.
   nearest to 74x74, transparent chamfered corners, magenta/violet sunset
   frame and reflections, flattened pedestal surf under the pillar feet) and
   retains the other test variants behind `--variant`. `make icon` now writes
-  both `app/icon.png` and generated `src/ui/chrome_logo_data.h` (13x13 logical
-  -> 26x26 `chrome_logo_pixels` in 0xAARRGGBB). `ui/browser.c` `draw_top_bar`
-  blits the mini logo at (5,2) via `canvas_blit_image`, replacing the old
-  22x22 chrome-accent rectangle and `"N"` glyph; CHROME_TOP 30, title/arrow/
-  address-field positions and theme behavior are unchanged. Verified with
-  host 27 suites and a refreshed device `make shot` (also updating
-  `docs/screenshots/start.png`).
+  `app/icon.png`, generated `src/ui/chrome_logo_data.h` (13x13 logical ->
+  26x26 `chrome_logo_pixels` in 0xAARRGGBB), and `docs/logo.png` (296x296
+  nearest-neighbour README preview). `ui/browser.c` `draw_top_bar` blits the
+  mini logo at (5,2) via `canvas_blit_image`, replacing the old 22x22
+  chrome-accent rectangle and `"N"` glyph; CHROME_TOP 30, title/arrow/
+  address-field positions and theme behavior are unchanged. README header now
+  centers `docs/logo.png` with caption `Sunset Brass — NaviNet launcher emblem`
+  directly beneath it and the centered tagline below. All README screenshots
+  were refreshed showing the new chrome logo: `start.png` (default start
+  page), `themes-fonts.png` (Dracula + ProggyClean CE on local
+  `utf8_nerd.html` served at 127.0.0.1:8765), and `retro-page.png` (Default
+  theme + ProggyClean CE on live `https://mentalnet.xyz/hobby.php` so Nerd
+  glyphs render). Verified with host 27 suites, device `make shot`, and README
+  image-link checks.
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 180 s default per-hop deadline (NNTT1;

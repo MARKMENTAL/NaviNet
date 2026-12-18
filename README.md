@@ -1,6 +1,16 @@
 # NaviNet
 
-**A Pocket PC / Opera Mini–spirited web browser for the static, retro web — built from scratch in pure C for the Miyoo Mini Plus (OnionOS 4.4).**
+<p align="center">
+  <img src="docs/logo.png" alt="NaviNet Sunset Brass logo" width="220">
+</p>
+
+<p align="center">
+  <em>Sunset Brass — NaviNet launcher emblem</em>
+</p>
+
+<p align="center">
+  <strong>A Pocket PC / Opera Mini–spirited web browser for the static, retro web — built from scratch in pure C for the Miyoo Mini Plus (OnionOS 4.4).</strong>
+</p>
 
 NaviNet renders lightweight HTML 3.2 pages directly on the handheld: tables, images, forms, links, bookmarks and a generated start page. No JavaScript, no modern CSS engine, no proxy, no telemetry, no SDL.
 

@@ -149,7 +149,7 @@ release-notes:
 	@./scripts/release-notes.sh --version "$(VERSION)"
 
 icon:
-	@python3 scripts/make-icon.py app/icon.png --chrome-header src/ui/chrome_logo_data.h
+	@python3 scripts/make-icon.py app/icon.png --chrome-header src/ui/chrome_logo_data.h --readme-logo docs/logo.png
 
 fetch-toolchain:
 	./scripts/fetch-toolchain.sh

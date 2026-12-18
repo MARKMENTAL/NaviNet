@@ -801,6 +801,8 @@ def main():
                         help="icon variant (default: %(default)s)")
     parser.add_argument("--chrome-header", metavar="PATH",
                         help="also write the 26x26 top-bar C logo header")
+    parser.add_argument("--readme-logo", metavar="PATH",
+                        help="also write the 296x296 README preview logo PNG")
     args = parser.parse_args()
 
     variant = {"1": "horizon", "2": "compass", "3": "beacon",
@@ -813,6 +815,10 @@ def main():
     if args.chrome_header:
         write_chrome_header(args.chrome_header)
         print(f"wrote {args.chrome_header} ({26}x{26} chrome logo)")
+    if args.readme_logo:
+        preview = logical.resize((SIZE * 4, SIZE * 4), Image.NEAREST)
+        preview.save(args.readme_logo)
+        print(f"wrote {args.readme_logo} ({SIZE * 4}x{SIZE * 4} README logo)")
 
 
 if __name__ == "__main__":
