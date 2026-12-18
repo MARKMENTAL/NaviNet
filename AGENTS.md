@@ -700,6 +700,18 @@ dynamically; vendor everything else statically.
   `release-notes` target for regeneration. Verified via `make dist`,
   `bash -n`, `sha256sum -c dist/NaviNet-v0.1.0-SHA256SUMS.txt` (`OK`), markdown
   section/12-highlight checks, and script help/missing-zip failure paths.
+- Sunset Brass icon + chrome logo: `scripts/make-icon.py` defaults to the
+  chosen `sunset` variant (`Beacon — Sunset Brass`: 37x37 pixel grid scaled 2x
+  nearest to 74x74, transparent chamfered corners, magenta/violet sunset
+  frame and reflections, flattened pedestal surf under the pillar feet) and
+  retains the other test variants behind `--variant`. `make icon` now writes
+  both `app/icon.png` and generated `src/ui/chrome_logo_data.h` (13x13 logical
+  -> 26x26 `chrome_logo_pixels` in 0xAARRGGBB). `ui/browser.c` `draw_top_bar`
+  blits the mini logo at (5,2) via `canvas_blit_image`, replacing the old
+  22x22 chrome-accent rectangle and `"N"` glyph; CHROME_TOP 30, title/arrow/
+  address-field positions and theme behavior are unchanged. Verified with
+  host 27 suites and a refreshed device `make shot` (also updating
+  `docs/screenshots/start.png`).
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 180 s default per-hop deadline (NNTT1;

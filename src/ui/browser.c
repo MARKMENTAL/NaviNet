@@ -10,6 +10,7 @@
 #include "script/crs_runtime.h"
 #include "text/font.h"
 #include "ui/bookmarks.h"
+#include "ui/chrome_logo_data.h"
 #include "ui/osk.h"
 #include "ui/pointer.h"
 #include "ui/settings.h"
@@ -3138,9 +3139,8 @@ static void draw_top_bar(struct browser *b, struct canvas *c)
     canvas_fill_rect(c, 0, 0, w, CHROME_TOP, theme->chrome_bg);
     canvas_fill_rect(c, 0, CHROME_TOP - 1, w, 1, theme->chrome_bg2);
 
-    canvas_fill_rect(c, 6, 4, 22, 22, theme->chrome_accent);
-    font_draw_text(c, &font_small_bold, 13, 5 + (&font_small_bold)->ascent, "N", 1,
-                   theme->chrome_bg);
+    canvas_blit_image(c, chrome_logo_pixels, CHROME_LOGO_SIZE, CHROME_LOGO_SIZE,
+                      5, 2, CHROME_LOGO_SIZE, CHROME_LOGO_SIZE);
     int baseline = 6 + (&font_small_bold)->ascent;
     font_draw_text(c, &font_small_bold, 34, baseline, "NaviNet", -1, theme->chrome_text);
     uint32_t back_color = (b->history_index > 0) ? theme->chrome_accent : theme->chrome_dim;
