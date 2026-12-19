@@ -12,7 +12,9 @@ ARM_CC        := $(CROSS)gcc
 HOST_CC       ?= cc
 MBEDTLS_DIR   ?= $(ROOT)/third_party/mbedtls
 GUMBO_DIR     ?= $(ROOT)/third_party/gumbo
-STB_DIR       ?= $(ROOT)/third_party/stb
+JPEG_DIR      ?= $(ROOT)/third_party/libjpeg-turbo
+SPNG_DIR      ?= $(ROOT)/third_party/spng
+ZLIB_DIR      ?= $(ROOT)/third_party/zlib
 
 MBEDTLS_USER_CONFIG := -DMBEDTLS_USER_CONFIG_FILE=\"net/mbedtls_navinet_config.h\"
 DMFM_DISABLED ?= 0
@@ -22,7 +24,8 @@ endif
 COMMON_CFLAGS := -std=c11 -O2 -g -MMD -MP \
                  -Wall -Wextra -Wshadow -Wpointer-arith -Wstrict-prototypes \
                  -Wmissing-prototypes -Wno-unused-parameter \
-                 -Isrc -I$(MBEDTLS_DIR)/include -I$(GUMBO_DIR)/src -I$(STB_DIR) -D_GNU_SOURCE \
+                 -Isrc -I$(MBEDTLS_DIR)/include -I$(GUMBO_DIR)/src \
+                 -I$(JPEG_DIR)/src -I$(SPNG_DIR) -I$(ZLIB_DIR) -D_GNU_SOURCE \
                  $(DMFM_CFLAGS) $(MBEDTLS_USER_CONFIG) -DNAVINET_VERSION=\"$(VERSION)\"
 ARM_CFLAGS    := -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard
 HOST_CFLAGS   :=
@@ -39,13 +42,28 @@ HOST_MBEDTLS_OBJ := $(patsubst $(MBEDTLS_DIR)/library/%.c,build/host/obj/mbedtls
 GUMBO_SRC     := $(sort $(wildcard $(GUMBO_DIR)/src/*.c))
 ARM_GUMBO_OBJ := $(patsubst $(GUMBO_DIR)/src/%.c,build/arm/obj/gumbo/%.o,$(GUMBO_SRC))
 HOST_GUMBO_OBJ := $(patsubst $(GUMBO_DIR)/src/%.c,build/host/obj/gumbo/%.o,$(GUMBO_SRC))
+JPEG_CORE     := jdapimin.c jdinput.c jdmarker.c jdmaster.c jdtrans.c jdhuff.c \
+                 jdphuff.c jdarith.c jaricom.c jerror.c jcomapi.c jmemmgr.c \
+                 jpeg_nbits.c jdatasrc.c jdlhuff.c jdicc.c
+JPEG_SRC      := $(addprefix $(JPEG_DIR)/src/,$(JPEG_CORE)) \
+                 $(sort $(wildcard $(JPEG_DIR)/src/wrapper/*.c))
+ARM_JPEG_OBJ  := $(patsubst $(JPEG_DIR)/src/%.c,build/arm/obj/jpeg/%.o,$(JPEG_SRC))
+HOST_JPEG_OBJ := $(patsubst $(JPEG_DIR)/src/%.c,build/host/obj/jpeg/%.o,$(JPEG_SRC))
+SPNG_SRC      := $(SPNG_DIR)/spng.c
+ARM_SPNG_OBJ  := build/arm/obj/spng/spng.o
+HOST_SPNG_OBJ := build/host/obj/spng/spng.o
+ZLIB_SRC      := adler32.c crc32.c inflate.c inffast.c inftrees.c zutil.c \
+                 deflate.c trees.c compress.c
+ARM_ZLIB_OBJ  := $(addprefix build/arm/obj/zlib/,$(ZLIB_SRC:.c=.o))
+HOST_ZLIB_OBJ := $(addprefix build/host/obj/zlib/,$(ZLIB_SRC:.c=.o))
 
 ARM_LDFLAGS   := -Wl,--gc-sections
 LDLIBS        := -lm
 STRIP         ?= $(CROSS)strip
 
 .PHONY: all arm host clean package deploy run shot dist release-notes icon \
-        fetch-toolchain fetch-mbedtls fetch-gumbo fetch-stb host-smoke test-host \
+        fetch-toolchain fetch-mbedtls fetch-gumbo fetch-jpeg fetch-spng \
+        fetch-zlib host-smoke test-host \
         print-toolchain themes nerd-fonts
 
 all: arm
@@ -68,7 +86,23 @@ build/arm/obj/gumbo/%.o: $(GUMBO_DIR)/src/%.c Makefile
 	$(ARM_CC) -O2 -g $(ARM_CFLAGS) -I$(GUMBO_DIR)/src -w \
 		-ffunction-sections -fdata-sections -c $< -o $@
 
-build/arm/navinet: $(ARM_OBJ) $(ARM_MBEDTLS_OBJ) $(ARM_GUMBO_OBJ)
+build/arm/obj/jpeg/%.o: $(JPEG_DIR)/src/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(ARM_CC) -O2 -g $(ARM_CFLAGS) -D_GNU_SOURCE -I$(JPEG_DIR)/src -w \
+		-ffunction-sections -fdata-sections -c $< -o $@
+
+build/arm/obj/spng/%.o: $(SPNG_DIR)/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(ARM_CC) -O2 -g $(ARM_CFLAGS) -D_GNU_SOURCE -I$(SPNG_DIR) -I$(ZLIB_DIR) -w \
+		-ffunction-sections -fdata-sections -c $< -o $@
+
+build/arm/obj/zlib/%.o: $(ZLIB_DIR)/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(ARM_CC) -O2 -g $(ARM_CFLAGS) -I$(ZLIB_DIR) -w \
+		-ffunction-sections -fdata-sections -c $< -o $@
+
+build/arm/navinet: $(ARM_OBJ) $(ARM_MBEDTLS_OBJ) $(ARM_GUMBO_OBJ) \
+                  $(ARM_JPEG_OBJ) $(ARM_SPNG_OBJ) $(ARM_ZLIB_OBJ)
 	@mkdir -p $(dir $@)
 	$(ARM_CC) $(ARM_CFLAGS) $(ARM_LDFLAGS) $^ -o $@ $(LDLIBS)
 
@@ -84,7 +118,20 @@ build/host/obj/gumbo/%.o: $(GUMBO_DIR)/src/%.c Makefile
 	@mkdir -p $(dir $@)
 	$(HOST_CC) -O2 -g -I$(GUMBO_DIR)/src -w -c $< -o $@
 
-build/host/navinet: $(HOST_OBJ) $(HOST_MBEDTLS_OBJ) $(HOST_GUMBO_OBJ)
+build/host/obj/jpeg/%.o: $(JPEG_DIR)/src/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -O2 -g -D_GNU_SOURCE -I$(JPEG_DIR)/src -w -c $< -o $@
+
+build/host/obj/spng/%.o: $(SPNG_DIR)/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -O2 -g -D_GNU_SOURCE -I$(SPNG_DIR) -I$(ZLIB_DIR) -w -c $< -o $@
+
+build/host/obj/zlib/%.o: $(ZLIB_DIR)/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -O2 -g -I$(ZLIB_DIR) -w -c $< -o $@
+
+build/host/navinet: $(HOST_OBJ) $(HOST_MBEDTLS_OBJ) $(HOST_GUMBO_OBJ) \
+                    $(HOST_JPEG_OBJ) $(HOST_SPNG_OBJ) $(HOST_ZLIB_OBJ)
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@ $(LDLIBS)
 
@@ -99,13 +146,17 @@ HOST_TESTS   := build/host/test_text build/host/test_layout \
                 build/host/test_font build/host/test_find build/host/test_dmfm \
                 build/host/test_crs build/host/test_crs2 build/host/test_crs3 \
                 build/host/test_http build/host/test_image_view \
-                build/host/test_offline_pages build/host/test_crs4 build/host/test_crs5
+                build/host/test_offline_pages build/host/test_crs4 build/host/test_crs5 \
+                build/host/test_stream_image
 
 -include $(ARM_OBJ:.o=.d) $(HOST_OBJ:.o=.d) $(HOST_TESTS:=.d)
 
-build/host/test_%: tests/test_%.c $(HOST_LIB_OBJ) $(HOST_MBEDTLS_OBJ) $(HOST_GUMBO_OBJ) Makefile
+HOST_VENDOR_OBJ := $(HOST_MBEDTLS_OBJ) $(HOST_GUMBO_OBJ) $(HOST_JPEG_OBJ) \
+                   $(HOST_SPNG_OBJ) $(HOST_ZLIB_OBJ)
+
+build/host/test_%: tests/test_%.c $(HOST_LIB_OBJ) $(HOST_VENDOR_OBJ) Makefile
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(COMMON_CFLAGS) $< $(HOST_LIB_OBJ) $(HOST_MBEDTLS_OBJ) $(HOST_GUMBO_OBJ) -o $@ $(LDLIBS)
+	$(HOST_CC) $(COMMON_CFLAGS) $< $(HOST_LIB_OBJ) $(HOST_VENDOR_OBJ) -o $@ $(LDLIBS)
 
 test-host: build/host/navinet $(HOST_TESTS)
 	./scripts/test-host.sh
@@ -169,8 +220,14 @@ fetch-mbedtls:
 fetch-gumbo:
 	./scripts/fetch-gumbo.sh
 
-fetch-stb:
-	./scripts/fetch-stb.sh
+fetch-jpeg:
+	./scripts/fetch-jpeg.sh
+
+fetch-spng:
+	./scripts/fetch-spng.sh
+
+fetch-zlib:
+	./scripts/fetch-zlib.sh
 
 print-toolchain:
 	@echo "$(ARM_CC)"

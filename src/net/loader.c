@@ -139,14 +139,25 @@ static void load_document_images(struct document *doc, struct net_ctx *net, bool
                 DMFM_FREE(data);
                 continue;
             }
-            size_t need = (size_t)w * (size_t)h * sizeof(uint32_t);
+            int ow = 0;
+            int oh = 0;
+            if (image_plan_size(w, h, IMAGE_INLINE_MAX_WIDTH, IMAGE_INLINE_MAX_HEIGHT,
+                                (size_t)IMAGE_INLINE_MAX_WIDTH *
+                                    (size_t)IMAGE_INLINE_MAX_HEIGHT,
+                                &ow, &oh) != 0) {
+                log_info("image %s: unsupported or too large", img->url);
+                img->failed = true;
+                DMFM_FREE(data);
+                continue;
+            }
+            size_t need = (size_t)ow * (size_t)oh * sizeof(uint32_t);
             if (need > budget) {
                 log_info("image %s: page image budget exceeded", img->url);
                 img->failed = true;
                 DMFM_FREE(data);
                 continue;
             }
-            if (image_decode(img, data, data_len, ierr, sizeof(ierr)) != 0) {
+            if (image_decode_inline(img, data, data_len, ierr, sizeof(ierr)) != 0) {
                 log_info("image %s: %s", img->url,
                          ierr[0] != '\0' ? ierr : "decode failed");
                 img->failed = true;
@@ -185,14 +196,25 @@ static void load_document_images(struct document *doc, struct net_ctx *net, bool
             http_response_free(&resp);
             continue;
         }
-        size_t need = (size_t)w * (size_t)h * sizeof(uint32_t);
+        int ow = 0;
+        int oh = 0;
+        if (image_plan_size(w, h, IMAGE_INLINE_MAX_WIDTH, IMAGE_INLINE_MAX_HEIGHT,
+                            (size_t)IMAGE_INLINE_MAX_WIDTH *
+                                (size_t)IMAGE_INLINE_MAX_HEIGHT,
+                            &ow, &oh) != 0) {
+            log_info("image %s: unsupported or too large", img->url);
+            img->failed = true;
+            http_response_free(&resp);
+            continue;
+        }
+        size_t need = (size_t)ow * (size_t)oh * sizeof(uint32_t);
         if (need > budget) {
             log_info("image %s: page image budget exceeded", img->url);
             img->failed = true;
             http_response_free(&resp);
             continue;
         }
-        if (image_decode(img, resp.body, resp.body_len, ierr, sizeof(ierr)) != 0) {
+        if (image_decode_inline(img, resp.body, resp.body_len, ierr, sizeof(ierr)) != 0) {
             log_info("image %s: %s", img->url, ierr[0] != '\0' ? ierr : "decode failed");
             img->failed = true;
             http_response_free(&resp);

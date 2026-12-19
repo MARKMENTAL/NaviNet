@@ -3363,12 +3363,14 @@ static void draw_content(struct browser *b, struct canvas *c)
     if (b->viewer.active && b->viewer.image != NULL) {
         const struct image *img = b->viewer.image;
         canvas_fill_rect(c, vx, vy, vw, vh, theme->page_bg);
-        if (img->pixels != NULL && img->src_width > 0 && img->src_height > 0) {
+        if (img->pixels != NULL && img->src_width > 0 && img->src_height > 0 &&
+            image_pixel_width(img) > 0 && image_pixel_height(img) > 0) {
             int dw = 1;
             int dh = 1;
             viewer_dimensions(b, &dw, &dh);
-            canvas_blit_image(c, img->pixels, img->src_width, img->src_height,
-                              vx + b->viewer.pan_x, vy + b->viewer.pan_y, dw, dh);
+            canvas_blit_image(c, img->pixels, image_pixel_width(img),
+                              image_pixel_height(img), vx + b->viewer.pan_x,
+                              vy + b->viewer.pan_y, dw, dh);
         }
         canvas_restore_clip(c, &saved);
         return;
@@ -3411,9 +3413,10 @@ static void draw_content(struct browser *b, struct canvas *c)
                 continue;
             }
             if (op->image->pixels != NULL && op->image->src_width > 0 &&
-                op->image->src_height > 0) {
-                canvas_blit_image(c, op->image->pixels, op->image->src_width,
-                                  op->image->src_height, op->x, y, op->w, op->h);
+                op->image->src_height > 0 && image_pixel_width(op->image) > 0 &&
+                image_pixel_height(op->image) > 0) {
+                canvas_blit_image(c, op->image->pixels, image_pixel_width(op->image),
+                                  image_pixel_height(op->image), op->x, y, op->w, op->h);
                 if (op->image->border) {
                     canvas_rect(c, op->x, y, op->w, op->h, theme->text);
                 }
