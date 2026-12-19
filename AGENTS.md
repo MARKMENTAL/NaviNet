@@ -22,7 +22,7 @@ Executable Breakdown by Directory
 A from-scratch C browser for HTML 3.2 pages. M3 (Gumbo parsing, rich layout,
 link hit-testing, history) is complete. M4 is complete: 4a (recursive
 block/image/form foundation + float-aware layout), 4b (image fetching,
-stb_image decoding, floats/alt fallback, SELECT+X image toggle), 4c (real
+streaming bounded image decoding, floats/alt fallback, SELECT+X image toggle), 4c (real
 table layout), 4d (interactive forms + GET submission) and 4e (bookmarks +
 generated start page) are done. M5 is complete (NaviNet v0.1.0): 5a
 (dirty-rect rendering, partial presents, scroll-shifting backbuffer redraws),
@@ -42,9 +42,11 @@ src/canvas/            clipping canvas, PPM screenshots, VGA canvas_text helper
 src/text/              UTF-8, font metrics/draw, Terminus/Nerd generated data, font-family/text-size enums
 src/doc/               recursive block_list document tree; owns text/urls/images/forms
 src/layout/            recursive layout, float context, line breaking, OP_TEXT/RECT/HLINE/IMAGE/CONTROL
-src/image/             image model, stb_image decode/probe, fallback/attrs; fetch in loader (4b)
+src/image/             image model, bounded streaming JPEG/PNG/GIF/BMP codecs, DMFM libjpeg memory manager
 src/form/              form/form_control model, options, defaults/reset, query encoding
-third_party/stb/       vendored stb_image.h v2.34 + LICENSE
+third_party/libjpeg-turbo/ vendored 3.2.2 C-only decoder src + wrapper/ (decoder only)
+third_party/spng/      vendored spng 0.7.4 PNG decoder
+third_party/zlib/      vendored zlib 1.4 inflate/deflate runtime
 src/net/               url, charset, HTTP/1.1 (GET/POST, bounded cookie jar), downloads, offline pages, mbedTLS TLS/config, loader
 src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names, JDFC1 onload forms shim
 src/ui/                browser chrome/state, image viewer, OSK, start page, playground, themes, bookmarks, settings, storage, pointer, test pattern
@@ -64,14 +66,16 @@ docs/                  CRustScript syntax reference, device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 27 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, image_view, offline_pages, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, crs4, crs5, http, input, 180° blit)
+make test-host         # native tests: 28 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, image_view, offline_pages, stream_image, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, crs4, crs5, http, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1 (all BMP glyphs)
 make nerd-fonts        # regenerate src/text/nerd_fonts_data.c from nerd-fonts/ (Pillow)
 make themes            # regenerate src/ui/themes_data.c from themes.toml
 make fetch-mbedtls     # re-vendor third_party/mbedtls from pinned mbedTLS 3.6.2
 make fetch-gumbo       # re-vendor third_party/gumbo from pinned Gumbo 0.10.1
-make fetch-stb         # re-vendor third_party/stb/stb_image.h (pinned v2.34)
+make fetch-jpeg        # re-vendor third_party/libjpeg-turbo 3.2.2 (pinned tarball)
+make fetch-spng        # re-vendor third_party/spng 0.7.4 (pinned tarball)
+make fetch-zlib        # re-vendor third_party/zlib 1.4 (pinned tarball)
 make package           # copy stripped ARM binary into app/
 make deploy            # scp app/ (binary, res/, licenses/) -> /mnt/SDCARD/App/NaviNet
 make run               # run over SSH with MainUI stopped; SELECT+MENU quits
@@ -165,9 +169,11 @@ dynamically; vendor everything else statically.
 - 4b images: Gumbo `<img>` creates `struct image` entries (deduped by URL +
   alt + attrs) with resolved URL, alt/fallback, width/height, align left/right,
   hspace/vspace, border. Loader fetches images after HTML sequentially:
-  1.5 MB download cap, 1.5 MP per image, max 20 fetches, 8 MB decoded budget;
-  failures mark `failed` and layout renders the fallback text instead of
-  `OP_IMAGE`. Decoded pixels are 0xAARRGGBB via stb_image (`src/image/image_stb.c`).
+  1.5 MB download cap, 4096 px natural dimension cap, max 20 fetches, 8 MB
+  decoded budget (inline targets plan to <=640×480; direct viewer docs decode
+  to <=1.5 MP while preserving natural dimensions); failures mark `failed` and
+  layout renders the fallback text instead of `OP_IMAGE`. Decoded pixels are
+  0xAARRGGBB via the SDI1 streaming codecs (`src/image/image_*.c`; see below).
   `src/ui/settings.*` stores `images=0/1` and `text_size=0/1/2` in
   `<NAVINET_DATA_DIR or data>/settings.txt`; browser_init reads them, SELECT+X
   toggles images and requests a reload, L2/R2 changes page text size.
@@ -719,15 +725,49 @@ dynamically; vendor everything else statically.
   theme + ProggyClean CE on live `https://mentalnet.xyz/hobby.php` so Nerd
   glyphs render). Verified with host 27 suites, device `make shot`, and README
   image-link checks.
+- SDI1 streaming/downsampling images: removed `stb_image` and replaced it with
+  first-party row-pipeline codecs plus statically linked vendored libraries.
+  `src/image/image.h` keeps natural `src_width`/`src_height`, adds decoded
+  `pixel_width`/`pixel_height` (renderer/viewer blits use pixel dimensions;
+  layout, aspect ratio and viewer coordinates use natural dimensions), caps
+  natural dimensions at 4096 and decoded targets at 1.5 MP for viewer/model
+  `image_decode()` calls or 640×480 / 640*480 px for `image_decode_inline()`.
+  `image_plan_size` preserves aspect with nearest-neighbour top-left row/column
+  mapping (`image_source_to_dest`/`image_store_row`); `image_probe` checks
+  header/natural dimensions only (natural images >1.5 MP are accepted and
+  decoded down to the target). Loader inline image paths use
+  `image_decode_inline` and budget planned decoded bytes; direct image
+  documents/viewer still use `image_decode` with the 1.5 MP cap.
+  Codecs: `image_jpeg.c` uses libjpeg-turbo C-only decoder sources (8/12/16
+  wrappers needed by libjpeg-turbo 3.2.2) with DCT scaling `scale_num/8`
+  (baseline rounds up, progressive rounds down to bound coefficient memory),
+  nearest-neighbour residual downsample, setjmp/longjmp error manager and
+  `JWRN_JPEG_EOF` truncation rejection; `src/image/jpeg_dmfm_mem.c` replaces
+  `jmemnobs.c` with DMFM allocators. `image_png.c` drives spng progressive
+  scanline decode (`SPNG_FMT_RGBA8|SPNG_DECODE_TRNS`), DMFM allocator callbacks,
+  bounded chunk/image limits and Adam7 per-pass inverse sampling;
+  `image_gif.c` implements first-frame GIF87a/89a LZW/GCE transparency/
+  interlace/background/palette decoding; `image_bmp.c` implements 12/40/52/56/
+  108/124 headers, 1/4/8/16/24/32 bpp, palettes, bitfield masks, top-down rows
+  and alpha-all-zero normalization. zlib 1.4 (inflate+deflate symbols for
+  spng's single object) is vendored; `spng`/`zlib` allocations route through
+  spng's DMFM allocator struct. Makefile adds host/ARM vendor objects and
+  `test_stream_image` (28th suite). Fixtures under `tests/fixtures/stream/`
+  cover baseline/progressive large JPEG, >1.5 MP PNG/JPEG natural images,
+  Adam7/palette+tRNS/16-bit PNG, interlaced/transparent/256-color GIF and
+  large/paletted/top-down-alpha/16-bit BMP plus truncated streams and
+  DMFM live-byte/peak checks; all host suites pass normal and
+  `NAVINET_DMFM_GUARD=1` (test_dmfm itself is designed to toggle guard mode).
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 180 s default per-hop deadline (NNTT1;
   image/script fetches 15 s) and a 2 MB page-body cap; DLI1 file downloads
   stream up to 64 MiB.
 - Gumbo uses its default build; mbedTLS uses the NaviNet user config above.
-  After M6 `build/arm/navinet` is ~6.8 MB unstripped and `app/navinet` ~3.9 MB
-  stripped (font bitmap data dominates rodata); release zip ~1.6 MB. Peak RAM
-  remains dominated by image decoded budget (8 MB cap).
+  After SDI1 `build/arm/navinet` is ~9.3 MB unstripped and `app/navinet` ~4.2 MB
+  stripped (font bitmap data dominates rodata, plus static codec code); release
+  zip remains under 2 MB. Peak RAM is bounded by the 8 MB page image budget,
+  1.5 MP viewer target (6 MB) and codec row/progressive working sets.
 - Project license: GNU GPLv3 (`LICENSE`; packaged in
   `app/licenses/NaviNet-GPL-3.0.txt`). Bundled third-party components are
   GPLv3-compatible and documented in `THIRD_PARTY.md` / `app/licenses/`.

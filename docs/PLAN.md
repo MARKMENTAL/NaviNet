@@ -56,7 +56,7 @@ Charsets: UTF-8, ISO-8859-1, Windows-1252, detected from the HTTP header or a
 
 Links: relative resolution, `<base>`, fragments/anchors.
 
-Images: GIF/PNG/JPEG/BMP via `stb_image`, `alt` fallback, width/height,
+Images: GIF (first frame)/PNG/JPEG/BMP via streaming bounded decoders (libjpeg-turbo, spng/zlib, custom GIF/BMP), `alt` fallback, width/height,
 left/right floats, fit-to-width, images on/off.
 
 Tables: auto layout, colspan/rowspan, border/cellspacing/cellpadding,

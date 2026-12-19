@@ -311,8 +311,24 @@ statically linked; only libc/libm/libpthread should be dynamic.
   passes with `NAVINET_DMFM_GUARD=1`.
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
-  mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, stb_image v2.34,
-  `--gc-sections`. Project license: GPLv3 (`LICENSE` and
+  mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, libjpeg-turbo 3.2.2
+  (C-only decoder), spng 0.7.4, zlib 1.4, `--gc-sections`. Project license: GPLv3 (`LICENSE` and
   `licenses/NaviNet-GPL-3.0.txt`); Nerd font licenses/notice also in
   `licenses/`.
+- SDI1 image decoding host verification: the 28-suite host run passes both in
+  normal mode and with `NAVINET_DMFM_GUARD=1` (the dedicated `test_dmfm` suite
+  toggles guard mode itself). `test_stream_image` exercises baseline and
+  progressive JPEG (including a 2000x1500 natural progressive image decoded
+  under the 1.5 MP viewer cap), >1.5 MP PNG, Adam7/palette+tRNS/16-bit PNG,
+  interlaced/transparent/256-color GIFs, BMP 1/4/8/16/24/32-bit/core/bitfield/
+  top-down/alpha variants, truncated streams and guarded DMFM cleanup; it
+  asserts bounded live DMFM bytes while huge PNG and progressive JPEG decodes
+  are held (no full-resolution RGBA temporary). Inline loader paths are
+  verified to produce 640×480-bounded buffers from a 1600×1200 offline asset
+  while keeping natural dimensions for layout/viewer coordinates. ARM
+  cross-build succeeds (`build/arm/navinet` ~9.3 MB unstripped, `app/navinet`
+  ~4.2 MB stripped, release zip ~1.9 MB). Device deploy/autoshot rerun was not
+  completed for this pass because the configured Miyoo host had no network
+  route at verification time.
+
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).
