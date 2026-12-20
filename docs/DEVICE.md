@@ -1,16 +1,20 @@
 # Device notes
 
 Facts collected from the Miyoo Mini Plus running OnionOS 4.4.0 beta
-(2026-01-20 build). Keep this file updated when new quirks are found.
+(2026-01-20 build), and rechecked on the Red Onion fork v4.6.0-20261212.
+Keep this file updated when new quirks are found.
 
 ## Access
 
-SSH is provided by the OnionOS dropbear setup. Device host/user/password live
+SSH is provided by the OnionOS/Red Onion dropbear setup. Device host/user/password live
 outside git in `env/miyoo-creds.md` (see `env/miyoo-creds.example.md`); the
 deploy/run/shot scripts load it via `scripts/device-env.sh`, or set
 `MIYOO_HOST` and `MIYOO_PASS` in the environment. The device gets its address
 over Wi-Fi (`wlan0`), has working DNS, and `ntpd` exists. The clock was correct
-at the time of testing (important for TLS certificate validation).
+at the time of testing (important for TLS certificate validation). On Red Onion
+v4.6.0 an SSH login starts in `/` rather than `/mnt/SDCARD`; use absolute
+paths or `cd /mnt/SDCARD` manually. The deploy/run/shot scripts already use
+absolute `/mnt/SDCARD/App/NaviNet` paths and work unchanged.
 
 ## Hardware
 
@@ -70,6 +74,9 @@ FIFOs under `/tmp` (tmpfs) and keep app data writes in `data/`.
 - OnionOS stops MainUI while an app runs and resumes it when `launch.sh`
   exits. When testing over SSH, do it manually:
   `killall -STOP MainUI`, run the app, then `killall -CONT MainUI`.
+- Red Onion v4.6.0 keeps the `MainUI` process name (binary under
+  `.tmp_update/mainui-test/MainUI`) and the same STOP/CONT lifecycle;
+  `launch.sh` logs the installed `onionVersion` file (`v4.6.0-20261212`).
 - `launch.sh` should always exit 0; OnionOS treats status ≥ 128 as a fatal
   error.
 - Write logs/data inside the app folder (`./data`), not to `/tmp`, so they
@@ -400,4 +407,19 @@ statically linked; only libc/libm/libpthread should be dynamic.
   screenshots. This confirms cooperative loading avoids the 5–14 s UI freeze;
   the final body still commits after assets finish (no progressive reveal),
   and parsing/decode/layout plus libc DNS remain synchronous bounded phases.
+- Release 0.2.0 verification (Red Onion v4.6.0-20261212): `Makefile` version
+  bumped to 0.2.0, host and ARM builds report `NaviNet 0.2.0`, and all 30 host
+  suites pass normal and with `NAVINET_DMFM_GUARD=1`; `make host-smoke` passes.
+  `make dist` produced `dist/NaviNet-0.2.0.zip` (1,808,775 bytes), stripped
+  `app/navinet` (4,065,128 bytes), `dist/NaviNet-v0.2.0.md` and
+  `dist/NaviNet-v0.2.0-SHA256SUMS.txt`; zip integrity and `sha256sum -c`
+  verified. On the Red Onion device (SSH login cwd `/`), `make deploy` and
+  `make shot` worked unchanged (absolute paths), the screenshot autoshot
+  exited 0, and `./navinet --version` printed `NaviNet 0.2.0`. Running
+  `launch.sh` with `NAVINET_AUTOSHOT=1` exited 0 and appended a new log block
+  showing `onion: v4.6.0-20261212`, `NaviNet 0.2.0` and clean shutdown;
+  `MainUI` was resumed to sleeping state after `killall -CONT MainUI`. A local
+  async page (HTML + BMP image + external `.crs`, 150 ms delays) autoshot
+  exited 0 in 0.75 s wall with `VmHWM` 4164 KB, DMFM peak 36 blocks / 1.75 MB
+  and `live=0`.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).

@@ -1,5 +1,5 @@
 # AGENTS.MD
-This file is a guide to the codebase/workspace for AI Agents and humans as well. It is a light web rbwoser for the miyoo mini Plus Linux handheld, running the OnionOS 4.4.0 beta.
+This file is a guide to the codebase/workspace for AI Agents and humans as well. It is a light web browser for the Miyoo Mini Plus Linux handheld, tested on OnionOS 4.4.0 beta and the Red Onion 4.6 fork.
 
 # Connecting to the miyoo mini plus via ssh
 
@@ -111,8 +111,11 @@ dynamically; vendor everything else statically.
 - Search `res/cacert.pem`: the device app folder ships the CA bundle there;
   host runs fall back to `app/res/cacert.pem`. Lazy-init TLS on first fetch.
 - Apps are `/mnt/SDCARD/App/<Name>/` with `config.json` (relative `icon` and
-  `iconsel` work; 74x74 PNG) and `launch.sh`. OnionOS suspends MainUI while the
-  app runs. When testing over SSH, do `killall -STOP MainUI` / `-CONT` around it.
+  `iconsel` work; 74x74 PNG) and `launch.sh`. OnionOS and Red Onion suspend
+  MainUI while the app runs. When testing over SSH, do `killall -STOP MainUI` /
+  `-CONT` around it. Red Onion v4.6.0 SSH logins start in `/` instead of
+  `/mnt/SDCARD`; use absolute paths or `cd /mnt/SDCARD` for manual commands
+  (the deploy/run/shot scripts already use absolute paths).
 - No CA certificate bundle is installed by OnionOS; NaviNet bundles its own.
 - Screenshot helper: `make shot` runs `NAVINET_AUTOSHOT=1` and pulls the PPM;
   set `NAVINET_URL` in the environment to autoshot a live page.

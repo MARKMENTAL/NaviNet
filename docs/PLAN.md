@@ -92,7 +92,7 @@ HTTP/2, authentication, media, tabs, SVG, progressive page reveal.
 | 6 | done | Start-page settings, terminal color themes (page + chrome), selectable Terminus/Nerd font families, BMP UTF-8/Nerd glyph coverage |
 | 7 | optional | Minimal CSS subset, gzip, cookies, POST, meta-refresh, downloads |
 | 8 | done | 0.2: SDI1 bounded streaming image codecs + ADP1 direct-to-arena HTML parser replacing Gumbo |
-| 9 | done | LDR1 responsive cooperative loading: stackless task macros, incremental HTTP, async page/script/image/download jobs, cancel and superseded navigation |
+| 9 | done | 0.2.0: LDR1 responsive cooperative loading — stackless task macros, incremental HTTP, async page/script/image/download jobs, cancel and superseded navigation |
 
 ## Planned controls
 
