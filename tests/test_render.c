@@ -256,6 +256,7 @@ static void test_render_equivalence(void)
     send_key(&b, NK_Y, true, 4.0);
     release_key(&b, NK_Y, 4.01);
     assert(b.editing);
+    assert(b.viewport_h == SCREEN_H - 30 - 20 - 192);
     n = render_incremental(&b, &inc, rects);
     assert(n >= 1);
     check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
@@ -290,6 +291,7 @@ static void test_render_equivalence(void)
     send_key(&b, NK_X, true, 4.5);
     release_key(&b, NK_X, 4.51);
     assert(!b.editing);
+    assert(b.viewport_h == SCREEN_H - 30 - 20);
     n = render_incremental(&b, &inc, rects);
     assert(n >= 1);
     check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
@@ -298,6 +300,7 @@ static void test_render_equivalence(void)
     send_key(&b, NK_X, true, 4.6);
     release_key(&b, NK_X, 4.61);
     assert(b.find_active && b.find_editing && b.editing);
+    assert(b.viewport_h == SCREEN_H - 30 - 20 - 192);
     n = render_incremental(&b, &inc, rects);
     assert(n >= 1);
     check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
@@ -319,6 +322,7 @@ static void test_render_equivalence(void)
     release_key(&b, NK_B, 4.701);
     assert(!b.editing && !b.find_editing);
     assert(b.find_active && b.nfind_matches > 0);
+    assert(b.viewport_h == SCREEN_H - 30 - 20);
     n = render_incremental(&b, &inc, rects);
     assert(n >= 1);
     check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
@@ -403,6 +407,7 @@ static void test_render_equivalence(void)
     send_key(&b, NK_A, true, 9.2);
     release_key(&b, NK_A, 9.21);
     assert(b.editing && b.edit_control == q);
+    assert(b.viewport_h == SCREEN_H - 30 - 20 - 192);
     n = render_incremental(&b, &inc, rects);
     assert(n >= 1);
     check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
@@ -414,6 +419,7 @@ static void test_render_equivalence(void)
     send_key(&b, NK_B, true, 9.4);
     release_key(&b, NK_B, 9.41);
     assert(!b.editing && !browser_inline_edit_active(&b));
+    assert(b.viewport_h == SCREEN_H - 30 - 20);
     assert(strcmp(q->value, "abc1") == 0);
     n = render_incremental(&b, &inc, rects);
     assert(n >= 1);

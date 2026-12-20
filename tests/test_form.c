@@ -956,6 +956,223 @@ static void test_inline_block_cursor_newline(void)
     browser_free(&b);
 }
 
+static void test_osk_viewport_scroll(void)
+{
+    char html[8192];
+    size_t used = (size_t)snprintf(html, sizeof(html),
+                                   "<form action=\"/s\" method=\"get\">");
+    for (int i = 0; i < 16; i++) {
+        used += (size_t)snprintf(html + used, sizeof(html) - used,
+                                 "<p>Filler paragraph %d to push the field down.</p>",
+                                 i);
+    }
+    snprintf(html + used, sizeof(html) - used,
+             "<p><textarea name=\"t\" rows=\"3\" cols=\"12\">line</textarea></p>"
+             "</form>");
+    struct document *doc = html_parse_document(html, strlen(html),
+                                               "https://example.com/view",
+                                               "view");
+    assert(doc != NULL && doc->nforms == 1);
+    struct form_control *ta = find_named(doc->forms[0], "t");
+    assert(ta != NULL);
+
+    struct browser b;
+    browser_init(&b, doc, 640, 480);
+    assert(b.viewport_h == 430);
+    int idx = find_control_op(&b, ta);
+    assert(idx >= 0);
+    const struct draw_op *op = &b.layout.ops[idx];
+    browser_set_scroll(&b, b.max_scroll);
+    b.pointer_x = op->x + op->w / 2 - b.viewport_x;
+    b.pointer_y = op->y + op->h / 2 - b.scroll_y;
+    browser_tick(&b, 1.0);
+    assert(b.hover_control_op == idx);
+    send_key(&b, NK_A, true, 1.01);
+    send_key(&b, NK_A, false, 1.02);
+    assert(!b.editing && browser_inline_edit_active(&b));
+    int old_scroll = b.scroll_y;
+    int bottom_before = b.viewport_y + op->y + op->h - b.scroll_y;
+    assert(bottom_before > b.screen_h - 20 - 192);
+
+    /* Opening the OSK reserves the keyboard area and scrolls the field into
+     * the visible viewport above it. */
+    send_key(&b, NK_A, true, 1.03);
+    send_key(&b, NK_A, false, 1.04);
+    assert(b.editing);
+    assert(b.viewport_h == 238);
+    assert(b.scroll_y > old_scroll);
+    int top_after = b.viewport_y + op->y - b.scroll_y;
+    int bottom_after = top_after + op->h;
+    assert(top_after >= b.viewport_y);
+    assert(bottom_after <= b.viewport_y + b.viewport_h);
+
+    send_key(&b, NK_B, true, 1.1);
+    send_key(&b, NK_B, false, 1.11);
+    assert(!b.editing && !browser_inline_edit_active(&b));
+    assert(b.viewport_h == 430);
+    browser_free(&b);
+
+    /* A textarea taller than the OSK viewport keeps its active caret line
+     * visible above the keyboard. */
+    char tall_html[2048];
+    size_t tall_used = (size_t)snprintf(tall_html, sizeof(tall_html),
+                                        "<form action=\"/s\"><p><textarea name=\"t\" rows=\"20\" cols=\"12\">");
+    for (int i = 0; i < 30; i++) {
+        tall_used += (size_t)snprintf(tall_html + tall_used,
+                                      sizeof(tall_html) - tall_used,
+                                      "%sline%d", i == 0 ? "" : "\n", i);
+    }
+    snprintf(tall_html + tall_used, sizeof(tall_html) - tall_used,
+             "</textarea></p></form>");
+    struct document *tall_doc =
+        html_parse_document(tall_html, strlen(tall_html),
+                            "https://example.com/tall", "tall");
+    assert(tall_doc != NULL && tall_doc->nforms == 1);
+    struct form_control *tall = find_named(tall_doc->forms[0], "t");
+    assert(tall != NULL);
+    browser_init(&b, tall_doc, 640, 480);
+    click_control(&b, tall, 2.0);
+    assert(!b.editing && browser_inline_edit_active(&b));
+    for (int i = 0; i < 300; i++) {
+        send_key(&b, NK_RIGHT, true, 2.1 + i * 0.001);
+        send_key(&b, NK_RIGHT, false, 2.1005 + i * 0.001);
+    }
+    send_key(&b, NK_A, true, 3.0);
+    send_key(&b, NK_A, false, 3.01);
+    assert(b.editing);
+    assert(b.viewport_h == 238);
+    idx = find_control_op(&b, tall);
+    assert(idx >= 0);
+    op = &b.layout.ops[idx];
+    const struct font *f =
+        layout_fonts_for_family(b.text_size, b.font_family)->small;
+    int line_idx = b.inline_edit_nlines - 1;
+    for (int i = 0; i < b.inline_edit_nlines; i++) {
+        if (b.inline_edit_cursor >= b.inline_edit_lines[i].start &&
+            b.inline_edit_cursor <= b.inline_edit_lines[i].end) {
+            line_idx = i;
+            break;
+        }
+    }
+    int row = line_idx - b.inline_edit_scroll_line;
+    if (row < 0) {
+        row = 0;
+    }
+    int caret_top = b.viewport_y + op->y + 2 + row * f->line_height - b.scroll_y;
+    assert(caret_top >= b.viewport_y);
+    assert(caret_top + f->line_height <= b.viewport_y + b.viewport_h);
+    send_key(&b, NK_B, true, 3.1);
+    send_key(&b, NK_B, false, 3.11);
+    assert(!b.editing && !browser_inline_edit_active(&b));
+    assert(b.viewport_h == 430);
+    browser_free(&b);
+}
+
+static void test_inline_selection_x_delete(void)
+{
+    const char *html =
+        "<form action=\"/s\" method=\"get\">"
+        "<p><textarea name=\"t\" rows=\"3\" cols=\"10\">ab\ncd</textarea></p>"
+        "<p><input type=\"text\" name=\"s\" value=\"xy\" size=\"10\"></p>"
+        "<p><input type=\"text\" name=\"k\" value=\"keep\" size=\"10\"></p>"
+        "</form>";
+    struct document *doc = html_parse_document(html, strlen(html),
+                                               "https://example.com/xdelete",
+                                               "xdelete");
+    assert(doc != NULL && doc->nforms == 1);
+    struct form *form = doc->forms[0];
+    struct form_control *ta = find_named(form, "t");
+    struct form_control *single = find_named(form, "s");
+    struct form_control *keep = find_named(form, "k");
+    assert(ta && single && keep);
+
+    struct browser b;
+    browser_init(&b, doc, 640, 480);
+
+    /* X deletes a highlighted selection spanning a newline in selection mode
+     * without cancelling the field edit. */
+    click_control(&b, ta, 1.0);
+    for (int i = 0; i < 10; i++) {
+        send_key(&b, NK_LEFT, true, 1.1 + i * 0.01);
+        send_key(&b, NK_LEFT, false, 1.105 + i * 0.01);
+    }
+    assert(b.inline_edit_cursor == 0);
+    send_key(&b, NK_A, true, 2.0);
+    browser_tick(&b, 4.01);
+    assert(b.inline_edit_selecting);
+    send_key(&b, NK_A, false, 4.02);
+    for (int i = 0; i < 3; i++) {
+        send_key(&b, NK_RIGHT, true, 4.1 + i * 0.01);
+        send_key(&b, NK_RIGHT, false, 4.105 + i * 0.01);
+    }
+    assert(strcmp(browser_inline_edit_selection_text(&b), "ab\n") == 0);
+    send_key(&b, NK_X, true, 4.2);
+    send_key(&b, NK_X, false, 4.21);
+    assert(browser_inline_edit_active(&b));
+    assert(b.inline_edit_selecting);
+    assert(strcmp(browser_inline_edit_text(&b), "cd") == 0);
+    assert(b.inline_edit_cursor == 0 && b.inline_edit_anchor == 0);
+    assert(strstr(b.status, "Deleted selection") != NULL);
+    send_key(&b, NK_B, true, 4.3);
+    send_key(&b, NK_B, false, 4.31);
+    assert(!b.inline_edit_selecting);
+    send_key(&b, NK_B, true, 4.4);
+    send_key(&b, NK_B, false, 4.41);
+    assert(!browser_inline_edit_active(&b));
+    assert(strcmp(ta->value, "cd") == 0);
+
+    /* Single-line selection deletion behaves the same way. */
+    click_control(&b, single, 5.0);
+    for (int i = 0; i < 10; i++) {
+        send_key(&b, NK_LEFT, true, 5.1 + i * 0.01);
+        send_key(&b, NK_LEFT, false, 5.105 + i * 0.01);
+    }
+    send_key(&b, NK_A, true, 6.0);
+    browser_tick(&b, 8.01);
+    send_key(&b, NK_A, false, 8.02);
+    send_key(&b, NK_RIGHT, true, 8.1);
+    send_key(&b, NK_RIGHT, false, 8.11);
+    assert(strcmp(browser_inline_edit_selection_text(&b), "x") == 0);
+    send_key(&b, NK_X, true, 8.2);
+    send_key(&b, NK_X, false, 8.21);
+    assert(b.inline_edit_selecting);
+    assert(strcmp(browser_inline_edit_text(&b), "y") == 0);
+    send_key(&b, NK_B, true, 8.3);
+    send_key(&b, NK_B, false, 8.31);
+    send_key(&b, NK_B, true, 8.4);
+    send_key(&b, NK_B, false, 8.41);
+    assert(strcmp(single->value, "y") == 0);
+
+    /* X with no highlighted text still cancels the field edit. */
+    click_control(&b, keep, 9.0);
+    send_key(&b, NK_A, true, 10.0);
+    browser_tick(&b, 12.01);
+    assert(b.inline_edit_selecting);
+    send_key(&b, NK_A, false, 12.02);
+    send_key(&b, NK_X, true, 12.1);
+    send_key(&b, NK_X, false, 12.11);
+    assert(!browser_inline_edit_active(&b));
+    assert(strcmp(keep->value, "keep") == 0);
+
+    /* MENU still cancels even with a highlighted selection. */
+    click_control(&b, keep, 13.0);
+    for (int i = 0; i < 10; i++) {
+        send_key(&b, NK_LEFT, true, 13.1 + i * 0.01);
+        send_key(&b, NK_LEFT, false, 13.105 + i * 0.01);
+    }
+    send_key(&b, NK_A, true, 14.0);
+    browser_tick(&b, 16.01);
+    send_key(&b, NK_A, false, 16.02);
+    send_key(&b, NK_RIGHT, true, 16.1);
+    send_key(&b, NK_RIGHT, false, 16.11);
+    send_key(&b, NK_MENU, true, 16.2);
+    send_key(&b, NK_MENU, false, 16.21);
+    assert(!browser_inline_edit_active(&b));
+    assert(strcmp(keep->value, "keep") == 0);
+
+    browser_free(&b);
+}
+
 static void test_osk_newline_del_done(void)
 {
     const char *html =
@@ -1137,6 +1354,8 @@ int main(void)
     test_inline_block_cursor_paste();
     test_inline_block_cursor_newline();
     test_osk_newline_del_done();
+    test_osk_viewport_scroll();
+    test_inline_selection_x_delete();
     test_onload_compat();
     printf("test_form: ok\n");
     return 0;

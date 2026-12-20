@@ -479,6 +479,7 @@ static void browser_relayout(struct browser *b);
 static void desktop_selection_reset(struct browser *b);
 static void inline_edit_reset_state(struct browser *b);
 static void inline_edit_tick(struct browser *b, double now);
+static void inline_edit_scroll_into_view(struct browser *b);
 static void inline_edit_damage(struct browser *b);
 static void clipboard_copy(struct browser *b, const char *text, size_t len);
 static void clipboard_free(struct browser *b);
@@ -764,6 +765,30 @@ static void clamp_pointer(struct browser *b)
     if (b->pointer_y > max_y) {
         b->pointer_y = max_y;
     }
+}
+
+static void browser_sync_viewport_for_osk(struct browser *b)
+{
+    if (b == NULL || b->desktop_mode) {
+        return;
+    }
+    int h = b->screen_h - CHROME_TOP - STATUS_H;
+    if (b->editing) {
+        h -= OSK_PANEL_H;
+    }
+    if (h < 1) {
+        h = 1;
+    }
+    if (h == b->viewport_h) {
+        return;
+    }
+    b->viewport_h = h;
+    b->max_scroll = b->layout.height - b->viewport_h;
+    if (b->max_scroll < 0) {
+        b->max_scroll = 0;
+    }
+    clamp_scroll(b);
+    damage_viewport(b);
 }
 
 static void clear_held(struct browser *b)
@@ -1587,6 +1612,7 @@ static void find_open_editor(struct browser *b)
     b->find_active = true;
     b->find_editing = true;
     b->editing = true;
+    browser_sync_viewport_for_osk(b);
     b->edit_control = NULL;
     snprintf(b->edit_url, sizeof(b->edit_url), "%s", b->find_query);
     b->edit_cursor = (int)strlen(b->edit_url);
@@ -1618,6 +1644,7 @@ static void find_execute(struct browser *b, double now)
     b->find_query[qlen] = '\0';
     b->find_editing = false;
     b->editing = false;
+    browser_sync_viewport_for_osk(b);
     b->edit_control = NULL;
     b->edit_url[0] = '\0';
     b->edit_cursor = 0;
@@ -1663,6 +1690,7 @@ static void find_close_results(struct browser *b, double now)
     b->find_active = false;
     b->find_editing = false;
     b->editing = false;
+    browser_sync_viewport_for_osk(b);
     b->edit_control = NULL;
     b->edit_url[0] = '\0';
     b->edit_cursor = 0;
@@ -1685,6 +1713,7 @@ static void find_cancel_edit(struct browser *b, double now)
     }
     b->find_editing = false;
     b->editing = false;
+    browser_sync_viewport_for_osk(b);
     b->edit_control = NULL;
     b->find_active = false;
     b->edit_url[0] = '\0';
@@ -2095,6 +2124,12 @@ void browser_set_viewport_size(struct browser *b, int width, int height)
     b->viewport_y = b->desktop_mode ? 0 : CHROME_TOP;
     b->viewport_w = width;
     b->viewport_h = b->desktop_mode ? height : height - CHROME_TOP - STATUS_H;
+    if (!b->desktop_mode && b->editing) {
+        b->viewport_h -= OSK_PANEL_H;
+    }
+    if (b->viewport_h < 1) {
+        b->viewport_h = 1;
+    }
     clamp_pointer(b);
     browser_relayout(b);
     damage_all(b);
@@ -2160,6 +2195,7 @@ void browser_load_document(struct browser *b, struct document *doc)
     b->doc = doc;
     inline_edit_reset_state(b);
     b->editing = false;
+    browser_sync_viewport_for_osk(b);
     b->edit_control = NULL;
     b->edit_url[0] = '\0';
     b->edit_cursor = 0;
@@ -2301,6 +2337,7 @@ static void open_editor(struct browser *b)
 {
     find_abort_for_editor(b);
     b->editing = true;
+    browser_sync_viewport_for_osk(b);
     b->edit_control = NULL;
     b->edit_url[0] = '\0';
     b->edit_cursor = 0;
@@ -2330,6 +2367,8 @@ static void open_inline_osk(struct browser *b, double now)
     b->inline_edit_a_focus_press = false;
     b->inline_edit_selecting = false;
     b->editing = true;
+    browser_sync_viewport_for_osk(b);
+    inline_edit_scroll_into_view(b);
     b->edit_control = b->inline_edit_control;
     b->edit_url[0] = '\0';
     b->edit_cursor = 0;
@@ -2596,6 +2635,14 @@ static void handle_inline_field_key(struct browser *b, const struct key_event *e
         }
         break;
     case NK_X:
+        if (b->inline_edit_selecting &&
+            b->inline_edit_cursor != b->inline_edit_anchor) {
+            browser_inline_edit_replace_selection(b, "", now);
+            set_status(b, now, "Deleted selection");
+        } else {
+            browser_inline_edit_cancel(b, now);
+        }
+        break;
     case NK_MENU:
         browser_inline_edit_cancel(b, now);
         break;
@@ -2697,6 +2744,9 @@ static void handle_editing_key(struct browser *b, const struct key_event *ev, do
         break;
     }
 
+    if (!b->editing) {
+        browser_sync_viewport_for_osk(b);
+    }
     if (edit_ctrl_before != NULL && !b->editing && b->edit_control == NULL) {
         browser_dispatch_control_event(b, "blur", edit_ctrl_before);
     }
@@ -3879,6 +3929,64 @@ static void inline_edit_ensure_caret(struct browser *b)
             b->inline_edit_scroll_x = 0;
         }
     }
+    inline_edit_scroll_into_view(b);
+}
+
+static void inline_edit_scroll_into_view(struct browser *b)
+{
+    if (b == NULL || b->desktop_mode || !b->editing ||
+        !b->inline_edit_active) {
+        return;
+    }
+    const struct draw_op *op = inline_edit_op(b);
+    if (op == NULL) {
+        return;
+    }
+    const int margin = 4;
+    int visible_top = b->viewport_y;
+    int visible_bottom = b->viewport_y + b->viewport_h;
+    int new_scroll = b->scroll_y;
+    if (op->h <= b->viewport_h - 2 * margin) {
+        int top = b->viewport_y + op->y - new_scroll;
+        int bottom = top + op->h;
+        if (top < visible_top + margin) {
+            new_scroll = op->y - margin;
+        } else if (bottom > visible_bottom - margin) {
+            new_scroll = op->y + op->h - b->viewport_h + margin;
+        }
+    } else {
+        const struct font *f = inline_edit_font(b);
+        int inner_w = op->w - 8 > 0 ? op->w - 8 : 1;
+        inline_edit_rebuild_lines(b, inner_w);
+        int line_idx = 0;
+        int x = 0;
+        inline_edit_line_of(b, b->inline_edit_cursor, &line_idx, &x);
+        (void)x;
+        int row = line_idx - b->inline_edit_scroll_line;
+        if (row < 0) {
+            row = 0;
+        }
+        int line_top_page = op->y + 2 + row * f->line_height;
+        int top = b->viewport_y + line_top_page - new_scroll;
+        int bottom = top + f->line_height;
+        if (top < visible_top + margin) {
+            new_scroll = line_top_page - margin;
+        } else if (bottom > visible_bottom - margin) {
+            new_scroll = line_top_page + f->line_height - b->viewport_h + margin;
+        }
+    }
+    if (new_scroll < 0) {
+        new_scroll = 0;
+    }
+    if (new_scroll > b->max_scroll) {
+        new_scroll = b->max_scroll;
+    }
+    if (new_scroll != b->scroll_y) {
+        int old_scroll = b->scroll_y;
+        b->scroll_y = new_scroll;
+        clamp_scroll(b);
+        note_scroll_change(b, old_scroll);
+    }
 }
 
 static void inline_edit_touch_caret(struct browser *b, double now)
@@ -3935,6 +4043,7 @@ static void inline_edit_close_osk(struct browser *b)
         return;
     }
     b->editing = false;
+    browser_sync_viewport_for_osk(b);
     b->edit_control = NULL;
     b->edit_url[0] = '\0';
     b->edit_cursor = 0;
@@ -4482,7 +4591,7 @@ static void inline_edit_tick(struct browser *b, double now)
             DMFM_FREE(b->inline_edit_sel_text);
             b->inline_edit_sel_text = NULL;
             set_status(b, now,
-                       "Selection: D-pad select, L1 copy, R1 paste, B exit");
+                       "Selection: D-pad select, L1 copy, R1 paste, X del, B exit");
             inline_edit_damage(b);
         }
     }
@@ -5800,6 +5909,7 @@ void browser_find_set(struct browser *b, const char *query, double now)
     b->find_query[len] = '\0';
     b->find_editing = false;
     b->editing = false;
+    browser_sync_viewport_for_osk(b);
     b->find_active = true;
     find_search(b);
     if (b->nfind_matches > 0) {
