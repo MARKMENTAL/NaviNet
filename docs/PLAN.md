@@ -24,8 +24,9 @@ evdev ──► input ──► browser state (history, pointer, viewport)
 
 Design constraints:
 
-- Single-threaded event loop; network reads use timeouts and keep the UI
-  responsive without threads.
+- Single-threaded event loop; network reads, asset fetches and downloads use
+  stackless cooperative tasks and an I/O poll driver, keeping the UI responsive
+  without threads.
 - Framebuffer is 640×480×32bpp XRGB, panel mounted upside down. Keep a logical
   backbuffer, rotate dirty rectangles when blitting.
 - Raw evdev, no input grab, so OnionOS `keymon` hotkeys keep working.
@@ -72,10 +73,11 @@ Bookmarks/start page: SELECT+A toggles the current http(s) page in
 form, saved bookmark links and quick links.
 
 HTTP: GET/POST, redirects, chunked transfer, content-type charset, timeouts,
-size caps, TLS with a bundled CA root store and hostname verification.
+size caps, TLS with a bundled CA root store and hostname verification;
+cooperative incremental transfers keep input, timers and rendering live.
 
 Out of scope for v0.1: JavaScript, frames, applets/objects, CSS layout,
-cookies, HTTP/2, authentication, downloads, media, tabs, SVG.
+HTTP/2, authentication, media, tabs, SVG, progressive page reveal.
 
 ## Milestones
 
@@ -90,6 +92,7 @@ cookies, HTTP/2, authentication, downloads, media, tabs, SVG.
 | 6 | done | Start-page settings, terminal color themes (page + chrome), selectable Terminus/Nerd font families, BMP UTF-8/Nerd glyph coverage |
 | 7 | optional | Minimal CSS subset, gzip, cookies, POST, meta-refresh, downloads |
 | 8 | done | 0.2: SDI1 bounded streaming image codecs + ADP1 direct-to-arena HTML parser replacing Gumbo |
+| 9 | done | LDR1 responsive cooperative loading: stackless task macros, incremental HTTP, async page/script/image/download jobs, cancel and superseded navigation |
 
 ## Planned controls
 
@@ -105,7 +108,7 @@ cookies, HTTP/2, authentication, downloads, media, tabs, SVG.
 | SELECT + A | Toggle bookmark for current page |
 | SELECT + D-pad | Scroll without moving pointer |
 | START | Reload |
-| SELECT + START | Stop loading |
+| SELECT + START | Stop loading / cancel active download |
 | MENU | Start page |
 | SELECT + MENU | Quit |
 
@@ -129,7 +132,8 @@ recolor page and browser chrome (header/footer/controls/OSK/scrollbars).
 - Peak RAM: < 24 MB; page cap 4 MB; image cap 8 MB.
 - Binary: < 2 MB through M5; M6 expanded the approved binary budget to 3–4 MB
   for bundled Nerd/Terminus glyph data; after ADP1/SDI1 ~4.0 MB stripped
-  (~8.4 MB unstripped) with Gumbo removed. Release zip remains < 2 MB.
+  (~8.5 MB unstripped) with Gumbo removed and LDR1 cooperative loading.
+  Release zip remains < 2 MB.
 
 ## Testing
 
@@ -149,7 +153,10 @@ exercise the measure-only height pass. `tests/test_textsize.c` covers
 settings persistence, Compact/Normal/Large font presets, L2/R2 behavior and
 fit-to-width bounds across presets; `tests/test_html_arena.c` covers direct
 arena HTML parsing, implicit tag recovery, entities/base/DOM/scripts, limits
-and malformed-document fuzzing (29 host suites total). M6 adds `tests/test_theme.c` (theme table,
+and malformed-document fuzzing; `tests/test_async_load.c` covers stackless
+resume/wait propagation, incremental HTTP, staged page/image/script order,
+cooperative downloads, cancellation cleanup and browser stop/Back activity
+handling (30 host suites total). M6 adds `tests/test_theme.c` (theme table,
 settings, start-page apply/theme links, color override layout/browser chrome)
 and `tests/test_font.c` (UTF-8 sparse glyph lookup, four families, Nerd glyphs
 and Terminus fallback, synthetic bold), plus `tests/fixtures/utf8_nerd.html`. M5e device soak ran a 12-URL remote/local

@@ -31,14 +31,15 @@ generated start page) are done. M5 is complete (NaviNet v0.1.0): 5a
 release binary), 5d (text size presets + fit-to-width polish) and 5e
 (packaging polish, GPLv3 licensing and device soak) are done. M6 is complete:
 start-page settings, terminal color themes (page + chrome), selectable
-Terminus/Nerd font families and broader BMP UTF-8/Nerd glyph support. See
-`docs/PLAN.md` for the full architecture, feature scope and roadmap.
+Terminus/Nerd font families and broader BMP UTF-8/Nerd glyph support. LDR1
+completes cooperative non-blocking page/asset/download loading on stackless
+tasks. See `docs/PLAN.md` for the full architecture, feature scope and roadmap.
 
 ## Layout
 
 ```
 src/main.c             app modes, navigation glue, loading/error flow
-src/platform/          fbdev, evdev, logging, DMFM checked memory runtime
+src/platform/          fbdev, evdev, logging, DMFM checked memory runtime, stackless task macros
 src/canvas/            clipping canvas, PPM screenshots, VGA canvas_text helper
 src/text/              UTF-8, font metrics/draw, Terminus/Nerd generated data, font-family/text-size enums
 src/doc/               recursive block model + document chunk/bump arena (arena.*)
@@ -48,7 +49,7 @@ src/form/              form/form_control model, options, defaults/reset, query e
 third_party/libjpeg-turbo/ vendored 3.2.2 C-only decoder src + wrapper/ (decoder only)
 third_party/spng/      vendored spng 0.7.4 PNG decoder
 third_party/zlib/      vendored zlib 1.4 inflate/deflate runtime
-src/net/               url, charset, HTTP/1.1 (GET/POST, bounded cookie jar), downloads, offline pages, mbedTLS TLS/config, loader
+src/net/               url, charset, incremental HTTP/1.1 jobs (GET/POST, bounded cookie jar), cooperative downloads, offline pages, mbedTLS TLS/config, async/sync loader
 src/html/              first-party pull HTML tokenizer/direct builder, entities, color parsing, JDFC1 onload shim
 src/ui/                browser chrome/state, image viewer, OSK, start page, playground, themes, bookmarks, settings, storage, pointer, test pattern
 src/script/            CRustScript: value model, lexer, AST/parser, type checker, bytecode compiler, VM/builtins, DOM host, runtime arenas
@@ -66,7 +67,7 @@ docs/                  CRustScript syntax reference, device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 29 suites (fonts, layout, browser/OSK, URL, charset, HTML, html_arena, foundation, image, image_view, offline_pages, stream_image, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, crs4, crs5, http, input, 180° blit)
+make test-host         # native tests: 30 suites (fonts, layout, browser/OSK, URL, charset, HTML, html_arena, async_load, foundation, image, image_view, offline_pages, stream_image, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, crs4, crs5, http, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1 (all BMP glyphs)
 make nerd-fonts        # regenerate src/text/nerd_fonts_data.c from nerd-fonts/ (Pillow)
@@ -767,6 +768,56 @@ dynamically; vendor everything else statically.
   autoshots verified start/tables/forms/utf8 fixtures and a 110 KB 1200-
   paragraph page (see `docs/DEVICE.md`). After ADP1: `build/arm/navinet` ~8.4
   MB unstripped, `app/navinet` ~3.9 MB stripped, release zip under 2 MB.
+- LDR1 cooperative responsive loading: `src/platform/stackless.h` provides
+  Protothreads-style Duff's-device continuation macros (`SL_BEGIN`,
+  `SL_WAIT_FD`, `SL_PAUSE`, `SL_AWAIT`, `SL_END`) with no threads and no
+  allocation per resume. Every coroutine keeps all cross-yield state in its
+  frame struct; waits propagate a fd/events/monotonic deadline or a run-again
+  hint to the driver. `src/net/http.c` now implements HTTP/1.1 GET/POST as an
+  incremental `http_job`: nonblocking connect, nonblocking mbedTLS BIO
+  callbacks (`WANT_READ`/`WANT_WRITE` yields), incremental buffered headers and
+  chunked/content-length/EOF body parsing, redirects/cookies/streaming
+  callbacks/caps/timeouts/error formatting preserved. Existing
+  `http_request_ex`/`http_get`/`http_post` remain sync wrappers that pump the
+  same job with blocking `poll`, so all prior HTTP tests exercise the
+  incremental core.
+  `src/net/loader.c` adds stackless `page_load_job` and `download_job` frames;
+  `load_request_document`/`download_url_request` stay synchronous wrappers.
+  Page jobs preserve phase order (HTML fetch/decode/parse, sequential inline
+  images within the 20-fetch/8 MB budgets, sequential external scripts within
+  64 KB/8 caps) and yield to the main loop during every network wait and
+  streaming write; image decode/parse remain bounded synchronous phases.
+  Offline image/script reads and internal/offline page loads stay synchronous.
+  Main loop (`src/main.c`) runs one foreground network job at a time with a
+  4 ms step budget, polling input plus the job wait fd/deadline at frame cadence
+  (30 Hz) so keys/timers/rendering continue during loads; new navigation cancels
+  and supersedes old jobs and autoshot pumps jobs to completion.
+  `SELECT + START` cancels page loading (commits a non-partial “Loading
+  stopped” retry page using the original nav mode) or a manual download
+  (aborts `.part`). Back while loading cancels and reloads the origin history
+  entry; reload/image-toggle/manual-download keys are suppressed while loading
+  to avoid losing the original history mode. `browser` gains persistent
+  activity/label state plus `browser_set_activity`/`browser_take_stop_request`;
+  the status bar shows loading/downloading with cancel hint, and manual new
+  navigation cancels an active download. Asynchronous aborts free child HTTP,
+  TLS/fd, partial response, document arena and download sink/temp files;
+  `NAVINET_DMFM_GUARD=1` checks cleanup. `tests/test_async_load.c` (30th suite)
+  covers continuation/wait propagation with no DMFM allocation, incremental
+  HTTP, page asset ordering, manual download success and download/page
+  auto-download cancellation cleanup (including `.part` and zero dir residue),
+  DMFM baseline restoration and browser activity/stop/Back behavior. Host 30 suites pass normal and
+  `NAVINET_DMFM_GUARD=1`; host async-URL and HTTPS `example.com` TLS 1.3
+  autoshots exit 0 with `live=0`; host FIFO-input slow-load harness stops and
+  quits in ~0.42 s while the server delays 5 s. On-device verification: async
+  device page autoshot (~0.77 s, VmHWM 4164 KB, live=0), 5 s delayed-page
+  FIFO interaction test stopped at 0.35 s and quit at 0.86 s total with
+  VmHWM 4212 KB and `live=0`; Hacker News item 50971112 (232 KB, 159 comments)
+  autoshot succeeded in ~10–14 s (20 sequential TLS image fetches, including
+  9 `s.gif`; VmHWM 7204 KB, DMFM peak 222 blocks/4.86 MB, live=0 and clean
+  screenshot). Residual limits: libc `getaddrinfo()` is still a blocking call,
+  HTML parse/layout/image decode are synchronous bounded phases, progressive
+  page reveal is not implemented, and offline/internal loads are still
+  synchronous. Device notes and release sizes are in `docs/DEVICE.md`.
 - SDI1 streaming/downsampling images: removed `stb_image` and replaced it with
   first-party row-pipeline codecs plus statically linked vendored libraries.
   `src/image/image.h` keeps natural `src_width`/`src_height`, adds decoded
@@ -814,7 +865,7 @@ dynamically; vendor everything else statically.
   image/script fetches 15 s) and a 2 MB page-body cap; DLI1 file downloads
   stream up to 64 MiB.
 - HTML parsing is first-party (ADP1); mbedTLS uses the NaviNet user config
-  above. After ADP1/SDI1 `build/arm/navinet` is ~8.4 MB unstripped and
+  above. After ADP1/SDI1/LDR1 `build/arm/navinet` is ~8.5 MB unstripped and
   `app/navinet` ~3.9 MB stripped (font bitmap data dominates rodata, plus
   static codec code); release zip remains under 2 MB. Peak RAM is bounded by
   the 8 MB document arena, 8 MB page image budget, 1.5 MP viewer target (6 MB)

@@ -38,7 +38,9 @@ at the time of testing (important for TLS certificate validation).
 
 `/proc/bus/input/devices` exposes `soc:gpio_keys` as `/dev/input/event0`.
 App reads must not use `EVIOCGRAB`; OnionOS `keymon` reads the same device for
-global hotkeys.
+global hotkeys. For automated tests `NAVINET_INPUT` can point at a FIFO, but
+FAT on `/mnt/SDCARD` rejects `mkfifo` (`Operation not permitted`); create test
+FIFOs under `/tmp` (tmpfs) and keep app data writes in `data/`.
 
 | Physical | Linux keycode | evdev code |
 |---|---|---|
@@ -366,4 +368,36 @@ statically linked; only libc/libm/libpthread should be dynamic.
   - 110 KB / 1200-paragraph page: 0.42 s wall, `VmHWM` 6072 KB, DMFM peak
     36 blocks / 4.67 MB (layout working set dominates; 7289 short alloc/free
     calls, live returns to zero).
+- LDR1 cooperative loading verification: all 30 host suites pass in normal
+  mode and with `NAVINET_DMFM_GUARD=1` (the dedicated `test_dmfm` suite toggles
+  guard mode itself). `test_async_load` covers stackless continuation/wait
+  propagation with no DMFM allocation, incremental HTTP (delayed headers/body),
+  staged page → images → external script order, sync wrappers over the same
+  jobs, manual download success, cancellation during page assets and `.part`
+  download streaming (zero DMFM live blocks/bytes vs baseline, temp files
+  removed, empty download dir), and browser activity stop/Back behavior.
+  Host `make host-smoke` passes; host autoshot of a delayed local HTTP page with
+  an image and external `.crs` succeeded (`live=0`); live host HTTPS
+  `https://example.com/` negotiated TLS 1.3 and exited 0 (`live=0`). A host
+  FIFO-input slow-page harness (server delays 5 s) processed SELECT+START stop
+  at ~0.3 s and SELECT+MENU quit ~0.42 s later, proving input/render continued
+  while the fetch was pending. ARM build/package/dist succeeded with stripped
+  package ~3.9 MB and release zip ~1.8 MB, no new warnings.
+- LDR1 device verification: ARM package deployed to the Miyoo. Local async page
+  `http://192.168.86.26:8765/async.html` (HTML + BMP image + external `.crs`,
+  150 ms delays) autoshot exited 0 in 0.77 s wall with `VmHWM` 4164 KB, DMFM
+  peak 36 blocks / 1.75 MB, `live=0`, confirming image and script fetched after
+  HTML. Interaction test used a 5 s delayed local page, `NAVINET_INPUT` pointed
+  at a FIFO in `/tmp` tmpfs (FAT `/mnt/SDCARD` rejects `mkfifo` with EPERM), and
+  a cross-compiled ARM writer sent SELECT+START at ~0.35 s then SELECT+MENU;
+  NaviNet exited 0 in 0.86 s total (before the 5 s response) with `VmHWM`
+  4212 KB, DMFM peak 36 blocks / 1.75 MB, `live=0`, proving stop/cancel and
+  quit were handled while the load was pending. Real-network autoshot test:
+  `https://news.ycombinator.com/item?id=50971112` (232 KB HTML, 159 comment
+  heads) loaded and rendered cleanly; two runs took ~14.1 s and 9.93 s due to
+  the existing 20 sequential TLS image fetches (nine `s.gif` plus icons),
+  with `VmHWM` 7204 KB, DMFM peak 222 blocks / 4.86 MB, `live=0`, and clean
+  screenshots. This confirms cooperative loading avoids the 5–14 s UI freeze;
+  the final body still commits after assets finish (no progressive reveal),
+  and parsing/decode/layout plus libc DNS remain synchronous bounded phases.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).

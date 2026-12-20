@@ -58,6 +58,7 @@ NaviNet keeps settings, bookmarks, screenshots and logs under `NaviNet/data/`. D
 - **Images** — streaming bounded PNG, JPEG, GIF and BMP decoding with inline screen-sized and viewer 1.5 MP pixel caps that preserve natural dimensions for layout and zoom; scaling, borders, floats, alt fallback and an images on/off setting; direct image URLs open a zoomable, pannable viewer.
 - **Forms** — text, password, textarea, checkbox, radio, select, submit, reset, button and image controls, edited with the on-screen keyboard; GET and POST submission.
 - **HTTPS and networking** — HTTP/1.1 with redirects, chunked transfers, TLS 1.2/1.3, a bundled CA store, and a small in-memory session cookie jar.
+- **Responsive loading** — network page/script/image fetches and downloads run cooperatively on stackless tasks, so input, timers, scrolling and rendering stay responsive; `SELECT + START` stops loading or cancels a download.
 - **File downloads** — large responses stream to `/mnt/SDCARD/NaviNetDownloads`; `SELECT + Y` saves the current page or image under the pointer.
 - **Offline device pages** — browse local HTML, text, directories and images under `navinet://pages/...` from `/mnt/SDCARD/NaviNetPages`, including local images and external `.crs` scripts.
 - **Bookmarks and start page** — `SELECT + A` toggles a bookmark; the generated start page offers search, bookmarks, quick links, settings and themes.
@@ -118,6 +119,7 @@ CRustScript is deliberately small: user-defined structs/enums, user generics, tr
 | SELECT + A | Add/remove bookmark for the current page |
 | SELECT + X | Toggle image loading on/off and reload |
 | SELECT + Y | Download current page or inline image under pointer |
+| SELECT + START | Stop loading the current page or cancel an active download |
 | START | Reload current URL (or cycle to the next find match when find is active) |
 | MENU | Start page (`navinet://start`) |
 | SELECT + MENU | Quit |
@@ -150,7 +152,7 @@ theme=Default
 
 - No general JavaScript (only a narrow `<body onload="document.forms[...].submit()">` compatibility shim); JavaScript-heavy sites and app-like pages will not work.
 - No modern CSS engine, SVG, WebP, animated GIF (first frame only), EXIF rotation, PDF/video playback, file uploads, `multipart/form-data` or general emoji/CJK text. Bitmap fonts cover BMP Unicode only and do no complex shaping.
-- Networking is synchronous with bounded page, image and download sizes; downloads have no progress bar, cancel or resume. Cookies are in-memory only for the current app run.
+- Page, asset and download transfers are cooperative and non-blocking, with bounded page/image/download sizes and cancel; HTML parsing, image decoding, layout, DNS resolution and offline-page reads remain synchronous bounded phases. Downloads have no progress bar or resume, progressive bodies/images are not revealed before load completion, and cookies are in-memory only for the current app run.
 - Only local `navinet://pages/...` paths are supported for offline content; there is no `file://` browser, and unknown direct file types show an error page.
 - CRustScript is intentionally small: no user-defined structs/enums, user generics, traits, `for` loops, exceptions or JavaScript interop yet. Timers tick at browser frame rate (~30 Hz) with page-scoped limits, and `rand::rng()` is non-cryptographic.
 
@@ -161,7 +163,7 @@ Implementation details, exact caps and diagnostic notes are in [`AGENTS.md`](AGE
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross-compile build/arm/navinet
-make test-host         # 29 native test suites + 180-degree blit check
+make test-host         # 30 native test suites + 180-degree blit check
 make package           # copy stripped ARM binary into app/
 make dist              # build versioned release zip + notes + SHA-256 sums
 make release-notes     # regenerate notes/checksums for the existing zip
@@ -180,10 +182,11 @@ Device helpers (`make deploy`, `make run`, `make shot`) load SSH credentials fro
 
 ## Under the hood
 
-- **Pure C11** — no C++, no JavaScript engine, no SDL or UI toolkit; single stripped ARMv7 binary (~4.0 MB, release zip ~1.6 MB), only libc/libm linked dynamically.
+- **Pure C11** — no C++, no JavaScript engine, no SDL or UI toolkit; single stripped ARMv7 binary (~4.0 MB, release zip ~1.8 MB), only libc/libm linked dynamically.
 - **Vendored static dependencies** — mbedTLS 3.6.2 (client-only TLS config), libjpeg-turbo 3.2.2 (C-only streaming JPEG decoder), spng 0.7.4 and zlib 1.4 (streaming PNG/inflate). GIF (first frame), BMP row decoders and the HTML tokenizer/parser are first-party.
 - **Direct HTML arena** — the first-party HTML 3.2 pull tokenizer builds blocks, runs, tables, forms, DOM metadata and scripts directly into a document-owned chunk arena; no Gumbo DOM or per-node parser heap trees, with bounded depth, attribute, node and arena caps.
 - **Bounded image decode** — JPEG/PNG/GIF/BMP decode via streamed rows without full-resolution RGBA temporaries; inline page images target a 640×480 screen-bounded buffer, direct image-viewer documents cap decoded pixels at 1.5 MP, and natural dimensions are preserved for layout, aspect ratio and viewer coordinates.
+- **Stackless cooperative tasks** — Protothreads-style switch continuations drive incremental HTTP/1.1, the staged page loader and downloads without threads or per-resume allocation; synchronous APIs remain thin drivers over the same state machines.
 - **Handheld rendering** — 640×480 32bpp framebuffer with 180° panel rotation, dirty-rect partial redraws, scroll-shift updates, raw evdev input without grabbing keymon.
 - **Memory safety** — first-party code (including the document arena and HTML parser) uses the DMFM checked memory layer (headers/canaries, bounds checks, quarantine and optional guard-page mode); libjpeg-turbo, spng and zlib receive DMFM allocator hooks, while the framebuffer mmap remains on raw memory.
 - **CRustScript VM** — lexer, parser/AST, static type checker, bytecode compiler and bounded stack VM with page-scoped arenas; see [`docs/CRUSTSCRIPT.md`](docs/CRUSTSCRIPT.md) and [`AGENTS.md`](AGENTS.md).
