@@ -145,6 +145,7 @@ struct desktop_ui {
     int drag_y;
     bool page_pressed;
     bool press_on_field;
+    bool field_dragging;
     int press_x;
     int press_y;
     bool drag_selecting;
@@ -1320,6 +1321,14 @@ static void drawing_event_cb(Widget w, XtPointer client, XEvent *ev, Boolean *co
         ui_resize_page(ui, ev->xconfigure.width, ev->xconfigure.height);
         break;
     case MotionNotify:
+        if (ui->field_dragging && browser_desktop_edit_active(ui->browser)) {
+            if (browser_desktop_edit_drag_to(ui->browser, ev->xmotion.x,
+                                             ev->xmotion.y, now)) {
+                ui_render(ui);
+            }
+            ui_refresh_chrome(ui);
+            break;
+        }
         if (ui->viewer_dragging && browser_viewer_active(ui->browser)) {
             int dx = ev->xmotion.x - ui->drag_x;
             int dy = ev->xmotion.y - ui->drag_y;
@@ -1395,11 +1404,23 @@ static void drawing_event_cb(Widget w, XtPointer client, XEvent *ev, Boolean *co
                 ui->pending_select = ctrl;
                 break;
             }
-            ui->page_pressed = true;
-            ui->press_on_field =
-                ctrl != NULL && !ctrl->disabled &&
+            if (ctrl != NULL && !ctrl->disabled &&
                 (ctrl->kind == FC_TEXT || ctrl->kind == FC_PASSWORD ||
-                 ctrl->kind == FC_TEXTAREA);
+                 ctrl->kind == FC_TEXTAREA)) {
+                browser_desktop_click(ui->browser, ev->xbutton.x,
+                                      ev->xbutton.y, now);
+                ui->field_dragging = true;
+                ui->press_on_field = true;
+                ui->page_pressed = false;
+                ui->drag_selecting = false;
+                ui->press_x = ev->xbutton.x;
+                ui->press_y = ev->xbutton.y;
+                ui_render(ui);
+                ui_refresh_chrome(ui);
+                break;
+            }
+            ui->page_pressed = true;
+            ui->press_on_field = false;
             ui->drag_selecting = false;
             ui->press_x = ev->xbutton.x;
             ui->press_y = ev->xbutton.y;
@@ -1407,6 +1428,16 @@ static void drawing_event_cb(Widget w, XtPointer client, XEvent *ev, Boolean *co
         break;
     case ButtonRelease:
         if (ev->xbutton.button == Button1) {
+            if (ui->field_dragging) {
+                ui->field_dragging = false;
+                if (browser_desktop_edit_active(ui->browser)) {
+                    browser_desktop_edit_drag_to(ui->browser, ev->xbutton.x,
+                                                 ev->xbutton.y, now);
+                }
+                ui_render(ui);
+                ui_refresh_chrome(ui);
+                break;
+            }
             if (ui->pending_select != NULL) {
                 struct form_control *ctrl = ui->pending_select;
                 ui->pending_select = NULL;

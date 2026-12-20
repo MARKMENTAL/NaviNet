@@ -228,11 +228,30 @@ static void test_desktop_inline_edit_engine(void)
     assert(!browser_desktop_edit_active(&b));
     assert(strcmp(text_ctrl->value, "new") == 0);
 
+    /* Mouse drag selection inside an inline field. */
+    const struct draw_op *top = NULL;
+    for (int i = 0; i < b.layout.nops; i++) {
+        const struct draw_op *op = &b.layout.ops[i];
+        if (op->type == OP_CONTROL && op->control == text_ctrl) {
+            top = op;
+            break;
+        }
+    }
+    assert(top != NULL);
+    assert(browser_desktop_edit_begin_at(&b, text_ctrl, top->x + 4,
+                                         top->y + top->h / 2, 1.5));
+    assert(browser_desktop_edit_drag_to(&b, top->x + top->w - 2,
+                                        top->y + top->h / 2, 1.5));
+    assert(strcmp(browser_desktop_edit_selection_text(&b), "new") == 0);
+    browser_desktop_edit_replace_selection(&b, "drag", 1.5);
+    browser_desktop_edit_commit(&b, 1.5);
+    assert(strcmp(text_ctrl->value, "drag") == 0);
+
     /* Cancel restores old value. */
     assert(browser_desktop_edit_begin(&b, text_ctrl, 2.0));
     browser_desktop_edit_insert(&b, "ignored", 2.0);
     browser_desktop_edit_cancel(&b, 2.0);
-    assert(strcmp(text_ctrl->value, "new") == 0);
+    assert(strcmp(text_ctrl->value, "drag") == 0);
 
     /* Password field keeps the real value internally. */
     assert(browser_desktop_edit_begin(&b, pass_ctrl, 3.0));
@@ -259,7 +278,7 @@ static void test_desktop_inline_edit_engine(void)
     browser_desktop_edit_insert(&b, "!", 5.0);
     assert(browser_desktop_edit_next_field(&b, true, 5.0));
     assert(browser_desktop_edit_control(&b) != text_ctrl);
-    assert(strcmp(text_ctrl->value, "new!") == 0);
+    assert(strcmp(text_ctrl->value, "drag!") == 0);
     browser_desktop_edit_commit(&b, 5.0);
     assert(browser_desktop_edit_begin_at(&b, text_ctrl, 0, 0, 6.0));
     bool initial_caret = b.desktop_inline_caret_on;

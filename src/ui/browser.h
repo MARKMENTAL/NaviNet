@@ -260,6 +260,7 @@ bool browser_desktop_edit_begin_at(struct browser *b, struct form_control *contr
 void browser_desktop_edit_insert(struct browser *b, const char *text, double now);
 void browser_desktop_edit_backspace(struct browser *b, double now);
 void browser_desktop_edit_delete(struct browser *b, double now);
+bool browser_desktop_edit_drag_to(struct browser *b, int x, int y, double now);
 void browser_desktop_edit_move_left(struct browser *b, bool extend, double now);
 void browser_desktop_edit_move_right(struct browser *b, bool extend, double now);
 void browser_desktop_edit_move_up(struct browser *b, bool extend, double now);

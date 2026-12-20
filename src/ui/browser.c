@@ -3856,6 +3856,52 @@ static void desktop_inline_cancel_internal(struct browser *b, double now)
     set_status(b, now, "Field edit cancelled");
 }
 
+static bool desktop_inline_point_pos(struct browser *b, int x, int y, int *pos_out)
+{
+    const struct draw_op *op = desktop_inline_op(b);
+    if (op == NULL || b->desktop_inline_control == NULL) {
+        return false;
+    }
+    const struct font *f = desktop_inline_font(b);
+    int inner_x = op->x + 4;
+    int inner_y = op->y + 2;
+    int inner_w = op->w - 8 > 0 ? op->w - 8 : 1;
+    int inner_h = op->h - 4 > 0 ? op->h - 4 : 1;
+    desktop_inline_rebuild_lines(b, inner_w);
+    if (b->desktop_inline_lines == NULL || b->desktop_inline_nlines <= 0) {
+        return false;
+    }
+    int line_idx = 0;
+    int target_x = x - inner_x;
+    if (b->desktop_inline_control->kind == FC_TEXTAREA) {
+        int visible = inner_h / f->line_height;
+        if (visible < 1) {
+            visible = 1;
+        }
+        int row = (y + b->scroll_y - inner_y) / f->line_height;
+        if (row < 0) {
+            row = 0;
+        }
+        if (row >= visible) {
+            row = visible - 1;
+        }
+        line_idx = b->desktop_inline_scroll_line + row;
+        if (line_idx < 0) {
+            line_idx = 0;
+        }
+        if (line_idx >= b->desktop_inline_nlines) {
+            line_idx = b->desktop_inline_nlines - 1;
+        }
+    } else {
+        target_x += b->desktop_inline_scroll_x;
+    }
+    int pos = desktop_inline_line_offset(b, line_idx, target_x);
+    if (pos_out != NULL) {
+        *pos_out = pos;
+    }
+    return true;
+}
+
 static bool desktop_inline_begin_internal(struct browser *b, struct form_control *control,
                                           int x, int y, bool has_point, double now)
 {
@@ -3866,31 +3912,8 @@ static bool desktop_inline_begin_internal(struct browser *b, struct form_control
     if (b->desktop_inline_active) {
         if (b->desktop_inline_control == control) {
             if (has_point) {
-                const struct draw_op *op = desktop_inline_op(b);
-                if (op != NULL) {
-                    int inner_x = op->x + 4;
-                    int inner_y = op->y + 2;
-                    int inner_w = op->w - 8 > 0 ? op->w - 8 : 1;
-                    desktop_inline_rebuild_lines(b, inner_w);
-                    int line_idx = 0;
-                    int target_x = x - inner_x;
-                    if (control->kind == FC_TEXTAREA) {
-                        int row = (y + b->scroll_y - inner_y) /
-                                  (desktop_inline_font(b)->line_height);
-                        if (row < 0) {
-                            row = 0;
-                        }
-                        line_idx = b->desktop_inline_scroll_line + row;
-                        if (line_idx >= b->desktop_inline_nlines) {
-                            line_idx = b->desktop_inline_nlines - 1;
-                        }
-                        if (line_idx < 0) {
-                            line_idx = 0;
-                        }
-                    } else {
-                        target_x += b->desktop_inline_scroll_x;
-                    }
-                    int pos = desktop_inline_line_offset(b, line_idx, target_x);
+                int pos = 0;
+                if (desktop_inline_point_pos(b, x, y, &pos)) {
                     b->desktop_inline_cursor = pos;
                     b->desktop_inline_anchor = pos;
                     DMFM_FREE(b->desktop_inline_sel_text);
@@ -3938,26 +3961,8 @@ static bool desktop_inline_begin_internal(struct browser *b, struct form_control
     desktop_inline_touch_caret(b, now);
     desktop_inline_free_lines(b);
     if (has_point) {
-        const struct draw_op *op = desktop_inline_op(b);
-        if (op != NULL) {
-            desktop_inline_rebuild_lines(b, op->w - 8 > 0 ? op->w - 8 : 1);
-            int line_idx = 0;
-            int target_x = x - (op->x + 4);
-            if (control->kind == FC_TEXTAREA) {
-                int row = (y + b->scroll_y - (op->y + 2)) /
-                          (desktop_inline_font(b)->line_height);
-                if (row < 0) {
-                    row = 0;
-                }
-                line_idx = row;
-                if (line_idx >= b->desktop_inline_nlines) {
-                    line_idx = b->desktop_inline_nlines - 1;
-                }
-                if (line_idx < 0) {
-                    line_idx = 0;
-                }
-            }
-            int pos = desktop_inline_line_offset(b, line_idx, target_x);
+        int pos = 0;
+        if (desktop_inline_point_pos(b, x, y, &pos)) {
             b->desktop_inline_cursor = pos;
             b->desktop_inline_anchor = pos;
         }
@@ -5688,6 +5693,27 @@ void browser_desktop_edit_delete(struct browser *b, double now)
     int next = desktop_cp_next(b->desktop_inline_text, (int)b->desktop_inline_len,
                                b->desktop_inline_cursor);
     desktop_inline_delete_range(b, b->desktop_inline_cursor, next, now);
+}
+
+bool browser_desktop_edit_drag_to(struct browser *b, int x, int y, double now)
+{
+    if (b == NULL || !b->desktop_inline_active) {
+        return false;
+    }
+    int pos = 0;
+    if (!desktop_inline_point_pos(b, x, y, &pos)) {
+        return false;
+    }
+    if (pos == b->desktop_inline_cursor) {
+        return false;
+    }
+    b->desktop_inline_cursor = pos;
+    DMFM_FREE(b->desktop_inline_sel_text);
+    b->desktop_inline_sel_text = NULL;
+    desktop_inline_touch_caret(b, now);
+    desktop_inline_ensure_caret(b);
+    desktop_inline_damage(b);
+    return true;
 }
 
 void browser_desktop_edit_move_left(struct browser *b, bool extend, double now)
