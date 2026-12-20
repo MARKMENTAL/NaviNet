@@ -294,39 +294,52 @@ static void test_form_interaction(void)
     struct canvas canvas;
     canvas_init(&canvas, pixels, 640, 480);
 
-    /* Edit a text control through the OSK and commit with START. */
+    /* A tap on a text control places the block cursor; a second A opens the OSK. */
     click_control(&b, q, 1.0);
+    assert(!b.editing);
+    assert(browser_inline_edit_active(&b));
+    assert(browser_inline_edit_control(&b) == q);
+    assert(strcmp(browser_inline_edit_text(&b), "abc") == 0);
+    send_key(&b, NK_A, true, 1.03);
+    send_key(&b, NK_A, false, 1.04);
     assert(b.editing);
     assert(b.edit_control == q);
-    assert(strcmp(b.edit_url, "abc") == 0);
+    assert(strcmp(browser_inline_edit_text(&b), "abc") == 0);
     send_key(&b, NK_B, true, 1.1);
     send_key(&b, NK_B, false, 1.11);
     send_key(&b, NK_A, true, 1.12); /* US OSK starts on '1'. */
     send_key(&b, NK_A, false, 1.13);
-    assert(strcmp(b.edit_url, "ab1") == 0);
+    assert(strcmp(browser_inline_edit_text(&b), "ab1") == 0);
     send_key(&b, NK_START, true, 1.14);
     send_key(&b, NK_START, false, 1.15);
     assert(!b.editing);
+    assert(!browser_inline_edit_active(&b));
     assert(strcmp(q->value, "ab1") == 0);
 
     /* Password editing is cancelled with X and leaves the value intact. */
     click_control(&b, pw, 2.0);
+    assert(!b.editing && browser_inline_edit_active(&b));
+    send_key(&b, NK_A, true, 2.02);
+    send_key(&b, NK_A, false, 2.03);
     assert(b.editing && b.edit_control == pw);
     send_key(&b, NK_B, true, 2.1);
     send_key(&b, NK_B, false, 2.11);
-    assert(strcmp(b.edit_url, "ol") == 0);
+    assert(strcmp(browser_inline_edit_text(&b), "ol") == 0);
     send_key(&b, NK_X, true, 2.12);
     send_key(&b, NK_X, false, 2.13);
-    assert(!b.editing);
+    assert(!b.editing && !browser_inline_edit_active(&b));
     assert(strcmp(pw->value, "old") == 0);
 
     /* Textarea editing. */
     click_control(&b, ta, 3.0);
+    assert(!b.editing && browser_inline_edit_active(&b));
+    send_key(&b, NK_A, true, 3.02);
+    send_key(&b, NK_A, false, 3.03);
     assert(b.editing && b.edit_control == ta);
-    assert(strcmp(b.edit_url, "line") == 0);
+    assert(strcmp(browser_inline_edit_text(&b), "line") == 0);
     send_key(&b, NK_MENU, true, 3.1);
     send_key(&b, NK_MENU, false, 3.11);
-    assert(!b.editing);
+    assert(!b.editing && !browser_inline_edit_active(&b));
 
     /* Checkbox toggles, radio selects exclusively, select cycles. */
     assert(!cb->checked);
@@ -494,6 +507,155 @@ static void test_form_interaction(void)
 }
 
 
+static void test_inline_selection_clipboard(void)
+{
+    const char *html =
+        "<form action=\"/s\" method=\"get\">"
+        "<p><input type=\"text\" name=\"a\" value=\"abc\" size=\"12\"></p>"
+        "<p><input type=\"text\" name=\"b\" value=\"xy\" size=\"12\"></p>"
+        "<p><textarea name=\"t\" rows=\"2\" cols=\"10\">one\ntwo</textarea></p>"
+        "</form>";
+    struct document *doc = html_parse_document(html, strlen(html),
+                                               "https://example.com/form", "form");
+    assert(doc != NULL && doc->nforms == 1);
+    struct form *form = doc->forms[0];
+    struct form_control *a = find_named(form, "a");
+    struct form_control *bfield = find_named(form, "b");
+    struct form_control *ta = find_named(form, "t");
+    assert(a && bfield && ta);
+
+    struct browser b;
+    browser_init(&b, doc, 640, 480);
+    click_control(&b, a, 1.0);
+    assert(!b.editing && browser_inline_edit_active(&b));
+    assert(browser_inline_edit_control(&b) == a);
+    assert(strcmp(browser_inline_edit_text(&b), "abc") == 0);
+    assert(!b.inline_edit_selecting);
+    assert(!b.inline_edit_a_focus_press);
+
+    for (int i = 0; i < 10; i++) {
+        send_key(&b, NK_LEFT, true, 1.1 + i * 0.01);
+        send_key(&b, NK_LEFT, false, 1.105 + i * 0.01);
+    }
+    assert(b.inline_edit_cursor == 0);
+
+    /* Holding A for less than two seconds does not enter selection mode. */
+    send_key(&b, NK_A, true, 2.0);
+    browser_tick(&b, 3.9);
+    assert(!b.inline_edit_selecting);
+    browser_tick(&b, 4.01);
+    assert(b.inline_edit_selecting);
+    send_key(&b, NK_A, false, 4.02);
+    assert(b.inline_edit_selecting);
+
+    /* Empty clipboard paste reports a status message. */
+    send_key(&b, NK_R1, true, 4.03);
+    send_key(&b, NK_R1, false, 4.04);
+    assert(strstr(b.status, "Clipboard is empty") != NULL);
+
+    /* Extend selection to "ab", copy with L1, exit with B. */
+    send_key(&b, NK_RIGHT, true, 4.1);
+    send_key(&b, NK_RIGHT, false, 4.11);
+    send_key(&b, NK_RIGHT, true, 4.12);
+    send_key(&b, NK_RIGHT, false, 4.13);
+    assert(strcmp(browser_inline_edit_selection_text(&b), "ab") == 0);
+    send_key(&b, NK_L1, true, 4.2);
+    send_key(&b, NK_L1, false, 4.21);
+    assert(b.clipboard_text != NULL && strcmp(b.clipboard_text, "ab") == 0);
+    assert(strstr(b.status, "Copied selection") != NULL);
+    send_key(&b, NK_B, true, 4.3);
+    send_key(&b, NK_B, false, 4.31);
+    assert(!b.inline_edit_selecting);
+    assert(b.inline_edit_cursor == 2);
+    assert(strcmp(browser_inline_edit_selection_text(&b), "") == 0);
+
+    /* Select "abc" and paste over it, then commit the field with B. */
+    for (int i = 0; i < 2; i++) {
+        send_key(&b, NK_LEFT, true, 4.4 + i * 0.01);
+        send_key(&b, NK_LEFT, false, 4.405 + i * 0.01);
+    }
+    assert(b.inline_edit_cursor == 0);
+    send_key(&b, NK_A, true, 5.0);
+    browser_tick(&b, 7.01);
+    assert(b.inline_edit_selecting);
+    send_key(&b, NK_A, false, 7.02);
+    for (int i = 0; i < 3; i++) {
+        send_key(&b, NK_RIGHT, true, 7.1 + i * 0.01);
+        send_key(&b, NK_RIGHT, false, 7.105 + i * 0.01);
+    }
+    assert(strcmp(browser_inline_edit_selection_text(&b), "abc") == 0);
+    send_key(&b, NK_R1, true, 7.2);
+    send_key(&b, NK_R1, false, 7.21);
+    assert(strcmp(browser_inline_edit_text(&b), "ab") == 0);
+    send_key(&b, NK_B, true, 7.3);
+    send_key(&b, NK_B, false, 7.31);
+    assert(!b.inline_edit_selecting);
+    send_key(&b, NK_B, true, 7.4);
+    send_key(&b, NK_B, false, 7.41);
+    assert(!browser_inline_edit_active(&b));
+    assert(strcmp(a->value, "ab") == 0);
+
+    /* Paste at the start of another field without an active selection. */
+    click_control(&b, bfield, 8.0);
+    assert(!b.editing && browser_inline_edit_active(&b));
+    for (int i = 0; i < 10; i++) {
+        send_key(&b, NK_LEFT, true, 8.1 + i * 0.01);
+        send_key(&b, NK_LEFT, false, 8.105 + i * 0.01);
+    }
+    assert(b.inline_edit_cursor == 0);
+    send_key(&b, NK_A, true, 9.0);
+    browser_tick(&b, 11.01);
+    assert(b.inline_edit_selecting);
+    send_key(&b, NK_A, false, 11.02);
+    send_key(&b, NK_R1, true, 11.1);
+    send_key(&b, NK_R1, false, 11.11);
+    assert(strcmp(browser_inline_edit_text(&b), "abxy") == 0);
+    send_key(&b, NK_B, true, 11.2);
+    send_key(&b, NK_B, false, 11.21);
+    send_key(&b, NK_B, true, 11.3);
+    send_key(&b, NK_B, false, 11.31);
+    assert(strcmp(bfield->value, "abxy") == 0);
+
+    /* Selection survives opening the OSK; typing replaces it. */
+    click_control(&b, ta, 12.0);
+    assert(!b.editing && browser_inline_edit_active(&b));
+    for (int i = 0; i < 20; i++) {
+        send_key(&b, NK_LEFT, true, 12.1 + i * 0.005);
+        send_key(&b, NK_LEFT, false, 12.102 + i * 0.005);
+    }
+    assert(b.inline_edit_cursor == 0);
+    send_key(&b, NK_A, true, 13.0);
+    browser_tick(&b, 15.01);
+    assert(b.inline_edit_selecting);
+    send_key(&b, NK_A, false, 15.02);
+    for (int i = 0; i < 3; i++) {
+        send_key(&b, NK_RIGHT, true, 15.1 + i * 0.01);
+        send_key(&b, NK_RIGHT, false, 15.105 + i * 0.01);
+    }
+    assert(strcmp(browser_inline_edit_selection_text(&b), "one") == 0);
+    send_key(&b, NK_A, true, 15.2);
+    send_key(&b, NK_A, false, 15.21);
+    assert(b.editing && b.edit_control == ta);
+    assert(strcmp(browser_inline_edit_selection_text(&b), "one") == 0);
+    send_key(&b, NK_A, true, 15.3); /* US OSK starts on '1'. */
+    send_key(&b, NK_A, false, 15.31);
+    assert(strcmp(browser_inline_edit_text(&b), "1\ntwo") == 0);
+    send_key(&b, NK_START, true, 15.4);
+    send_key(&b, NK_START, false, 15.41);
+    assert(!b.editing && !browser_inline_edit_active(&b));
+    assert(strcmp(ta->value, "1\ntwo") == 0);
+
+    /* The in-app clipboard survives page loads until browser_free. */
+    const char *html2 = "<form action=\"/x\"><input name=\"c\" value=\"z\"></form>";
+    struct document *doc2 = html_parse_document(html2, strlen(html2),
+                                                "https://example.com/next", "next");
+    assert(doc2 != NULL);
+    browser_load_document(&b, doc2);
+    assert(b.clipboard_text != NULL && strcmp(b.clipboard_text, "ab") == 0);
+
+    browser_free(&b);
+}
+
 static void test_onload_compat(void)
 {
     /* Exact loading-page pattern: body onload submits a hidden POST form. */
@@ -592,6 +754,7 @@ int main(void)
     test_form_parse();
     test_form_query();
     test_form_interaction();
+    test_inline_selection_clipboard();
     test_onload_compat();
     printf("test_form: ok\n");
     return 0;

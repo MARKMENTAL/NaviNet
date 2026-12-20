@@ -375,15 +375,39 @@ static void test_render_equivalence(void)
     check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
     send_key(&b, NK_A, true, 7.1);
     release_key(&b, NK_A, 7.11);
+    assert(!b.editing && browser_inline_edit_active(&b));
+    n = render_incremental(&b, &inc, rects);
+    assert(n >= 1);
+    check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
+    send_key(&b, NK_A, true, 7.12);
+    browser_tick(&b, 9.13);
+    assert(b.inline_edit_selecting);
+    release_key(&b, NK_A, 9.14);
+    n = render_incremental(&b, &inc, rects);
+    assert(n >= 1);
+    check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
+    send_key(&b, NK_RIGHT, true, 9.15);
+    release_key(&b, NK_RIGHT, 9.151);
+    n = render_incremental(&b, &inc, rects);
+    assert(n >= 1);
+    check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
+    send_key(&b, NK_B, true, 9.16);
+    release_key(&b, NK_B, 9.161);
+    assert(!b.inline_edit_selecting);
+    n = render_incremental(&b, &inc, rects);
+    assert(n >= 1);
+    check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
+    send_key(&b, NK_A, true, 9.2);
+    release_key(&b, NK_A, 9.21);
     assert(b.editing && b.edit_control == q);
     n = render_incremental(&b, &inc, rects);
     assert(n >= 1);
     check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
-    send_key(&b, NK_A, true, 7.2);
-    release_key(&b, NK_A, 7.21);
-    send_key(&b, NK_START, true, 7.3);
-    release_key(&b, NK_START, 7.31);
-    assert(!b.editing);
+    send_key(&b, NK_A, true, 9.3);
+    release_key(&b, NK_A, 9.31);
+    send_key(&b, NK_START, true, 9.4);
+    release_key(&b, NK_START, 9.41);
+    assert(!b.editing && !browser_inline_edit_active(&b));
     assert(strcmp(q->value, "abc1") == 0);
     n = render_incremental(&b, &inc, rects);
     assert(n >= 1);
@@ -391,7 +415,7 @@ static void test_render_equivalence(void)
 
     /* Let hover settle after leaving the field edit, then check that status
      * message expiry redraws only the status bar. */
-    browser_tick(&b, 7.5);
+    browser_tick(&b, 9.5);
     n = render_incremental(&b, &inc, rects);
     assert(n >= 1);
     check_full_equiv(&b, &inc, &full, inc_pix, full_pix);

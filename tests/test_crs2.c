@@ -353,7 +353,7 @@ static void test_events(void)
     struct form_control *txt_ctrl = (struct form_control *)txt->control;
     point_at_control(&b, txt_ctrl);
     tap_key(&b, NK_A, 4.0);
-    assert(b.editing);
+    assert(browser_inline_edit_active(&b));
     all = document_text(doc);
     assert(strstr(all, "ev_focus") != NULL);
     DMFM_FREE(all);

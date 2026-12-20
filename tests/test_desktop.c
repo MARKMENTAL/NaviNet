@@ -102,12 +102,12 @@ static void test_desktop_browser_api(void)
     assert(text != NULL);
     struct form_control *text_ctrl = (struct form_control *)text->control;
     browser_desktop_click(&b, text->x + 4, text->y + text->h / 2, 2.0);
-    assert(browser_desktop_edit_active(&b));
-    assert(browser_desktop_edit_control(&b) == text_ctrl);
-    browser_desktop_edit_select_all(&b);
-    browser_desktop_edit_replace_selection(&b, "new value", 2.1);
-    browser_desktop_edit_commit(&b, 2.1);
-    assert(!browser_desktop_edit_active(&b));
+    assert(browser_inline_edit_active(&b));
+    assert(browser_inline_edit_control(&b) == text_ctrl);
+    browser_inline_edit_select_all(&b);
+    browser_inline_edit_replace_selection(&b, "new value", 2.1);
+    browser_inline_edit_commit(&b, 2.1);
+    assert(!browser_inline_edit_active(&b));
     assert(text_ctrl->value != NULL && strcmp(text_ctrl->value, "new value") == 0);
 
     /* Select option API. */
@@ -176,7 +176,7 @@ static void test_desktop_browser_api(void)
     rmdir(dir);
 }
 
-static void test_desktop_inline_edit_engine(void)
+static void test_inline_edit_edit_engine(void)
 {
     char tmpl[] = "/tmp/opencode/navinet_inline_XXXXXX";
     char *dir = mkdtemp(tmpl);
@@ -214,18 +214,18 @@ static void test_desktop_inline_edit_engine(void)
     assert(text_ctrl != NULL && pass_ctrl != NULL && area_ctrl != NULL);
 
     /* Basic insert, backspace, caret movement, selection and commit. */
-    assert(browser_desktop_edit_begin(&b, text_ctrl, 1.0));
-    assert(browser_desktop_edit_active(&b));
-    assert(browser_desktop_edit_control(&b) == text_ctrl);
-    browser_desktop_edit_insert(&b, "XY", 1.0);
-    browser_desktop_edit_backspace(&b, 1.0);
-    browser_desktop_edit_move_left(&b, false, 1.0);
-    browser_desktop_edit_insert(&b, "Z", 1.0);
-    browser_desktop_edit_select_all(&b);
-    assert(strcmp(browser_desktop_edit_selection_text(&b), "abcZX") == 0);
-    browser_desktop_edit_replace_selection(&b, "new", 1.0);
-    browser_desktop_edit_commit(&b, 1.0);
-    assert(!browser_desktop_edit_active(&b));
+    assert(browser_inline_edit_begin(&b, text_ctrl, 1.0));
+    assert(browser_inline_edit_active(&b));
+    assert(browser_inline_edit_control(&b) == text_ctrl);
+    browser_inline_edit_insert(&b, "XY", 1.0);
+    browser_inline_edit_backspace(&b, 1.0);
+    browser_inline_edit_move_left(&b, false, 1.0);
+    browser_inline_edit_insert(&b, "Z", 1.0);
+    browser_inline_edit_select_all(&b);
+    assert(strcmp(browser_inline_edit_selection_text(&b), "abcZX") == 0);
+    browser_inline_edit_replace_selection(&b, "new", 1.0);
+    browser_inline_edit_commit(&b, 1.0);
+    assert(!browser_inline_edit_active(&b));
     assert(strcmp(text_ctrl->value, "new") == 0);
 
     /* Mouse drag selection inside an inline field. */
@@ -238,62 +238,62 @@ static void test_desktop_inline_edit_engine(void)
         }
     }
     assert(top != NULL);
-    assert(browser_desktop_edit_begin_at(&b, text_ctrl, top->x + 4,
+    assert(browser_inline_edit_begin_at(&b, text_ctrl, top->x + 4,
                                          top->y + top->h / 2, 1.5));
-    assert(browser_desktop_edit_drag_to(&b, top->x + top->w - 2,
+    assert(browser_inline_edit_drag_to(&b, top->x + top->w - 2,
                                         top->y + top->h / 2, 1.5));
-    assert(strcmp(browser_desktop_edit_selection_text(&b), "new") == 0);
-    browser_desktop_edit_replace_selection(&b, "drag", 1.5);
-    browser_desktop_edit_commit(&b, 1.5);
+    assert(strcmp(browser_inline_edit_selection_text(&b), "new") == 0);
+    browser_inline_edit_replace_selection(&b, "drag", 1.5);
+    browser_inline_edit_commit(&b, 1.5);
     assert(strcmp(text_ctrl->value, "drag") == 0);
 
     /* Cancel restores old value. */
-    assert(browser_desktop_edit_begin(&b, text_ctrl, 2.0));
-    browser_desktop_edit_insert(&b, "ignored", 2.0);
-    browser_desktop_edit_cancel(&b, 2.0);
+    assert(browser_inline_edit_begin(&b, text_ctrl, 2.0));
+    browser_inline_edit_insert(&b, "ignored", 2.0);
+    browser_inline_edit_cancel(&b, 2.0);
     assert(strcmp(text_ctrl->value, "drag") == 0);
 
     /* Password field keeps the real value internally. */
-    assert(browser_desktop_edit_begin(&b, pass_ctrl, 3.0));
-    browser_desktop_edit_select_all(&b);
-    browser_desktop_edit_replace_selection(&b, "secret", 3.0);
-    browser_desktop_edit_commit(&b, 3.0);
+    assert(browser_inline_edit_begin(&b, pass_ctrl, 3.0));
+    browser_inline_edit_select_all(&b);
+    browser_inline_edit_replace_selection(&b, "secret", 3.0);
+    browser_inline_edit_commit(&b, 3.0);
     assert(strcmp(pass_ctrl->value, "secret") == 0);
 
     /* Textarea multiline editing, newline, vertical movement and scrolling. */
-    assert(browser_desktop_edit_begin(&b, area_ctrl, 4.0));
-    browser_desktop_edit_insert(&b, "line1\nline2\nline3\nline4\nline5", 4.0);
-    assert(browser_desktop_edit_active(&b));
-    browser_desktop_edit_move_up(&b, false, 4.0);
-    browser_desktop_edit_home(&b, false, 4.0);
-    browser_desktop_edit_insert(&b, ">", 4.0);
-    browser_desktop_edit_move_down(&b, false, 4.0);
-    browser_desktop_edit_end(&b, false, 4.0);
-    browser_desktop_edit_commit(&b, 4.0);
+    assert(browser_inline_edit_begin(&b, area_ctrl, 4.0));
+    browser_inline_edit_insert(&b, "line1\nline2\nline3\nline4\nline5", 4.0);
+    assert(browser_inline_edit_active(&b));
+    browser_inline_edit_move_up(&b, false, 4.0);
+    browser_inline_edit_home(&b, false, 4.0);
+    browser_inline_edit_insert(&b, ">", 4.0);
+    browser_inline_edit_move_down(&b, false, 4.0);
+    browser_inline_edit_end(&b, false, 4.0);
+    browser_inline_edit_commit(&b, 4.0);
     assert(strstr(area_ctrl->value, "\n") != NULL);
     assert(strstr(area_ctrl->value, ">line4") != NULL);
 
     /* Tab/commit to next field, click-to-position and caret blinking. */
-    assert(browser_desktop_edit_begin(&b, text_ctrl, 5.0));
-    browser_desktop_edit_insert(&b, "!", 5.0);
-    assert(browser_desktop_edit_next_field(&b, true, 5.0));
-    assert(browser_desktop_edit_control(&b) != text_ctrl);
+    assert(browser_inline_edit_begin(&b, text_ctrl, 5.0));
+    browser_inline_edit_insert(&b, "!", 5.0);
+    assert(browser_inline_edit_next_field(&b, true, 5.0));
+    assert(browser_inline_edit_control(&b) != text_ctrl);
     assert(strcmp(text_ctrl->value, "drag!") == 0);
-    browser_desktop_edit_commit(&b, 5.0);
-    assert(browser_desktop_edit_begin_at(&b, text_ctrl, 0, 0, 6.0));
-    bool initial_caret = b.desktop_inline_caret_on;
+    browser_inline_edit_commit(&b, 5.0);
+    assert(browser_inline_edit_begin_at(&b, text_ctrl, 0, 0, 6.0));
+    bool initial_caret = b.inline_edit_caret_on;
     browser_tick(&b, 6.6);
-    assert(b.desktop_inline_caret_on != initial_caret);
+    assert(b.inline_edit_caret_on != initial_caret);
     browser_tick(&b, 7.2);
-    assert(b.desktop_inline_caret_on == initial_caret);
-    browser_desktop_edit_cancel(&b, 7.2);
+    assert(b.inline_edit_caret_on == initial_caret);
+    browser_inline_edit_cancel(&b, 7.2);
 
     browser_free(&b);
     unsetenv("NAVINET_DATA_DIR");
     rmdir(dir);
 }
 
-static void test_desktop_inline_scrolled_textarea(void)
+static void test_inline_edit_scrolled_textarea(void)
 {
     char tmpl[] = "/tmp/opencode/navinet_scroll_XXXXXX";
     char *dir = mkdtemp(tmpl);
@@ -336,9 +336,9 @@ static void test_desktop_inline_scrolled_textarea(void)
     assert(target_scroll > 20);
     browser_set_scroll(&b, target_scroll);
     struct form_control *ctrl = (struct form_control *)area->control;
-    assert(browser_desktop_edit_begin(&b, ctrl, 1.0));
-    browser_desktop_edit_select_all(&b);
-    browser_desktop_edit_replace_selection(&b, "first\nsecond", 1.0);
+    assert(browser_inline_edit_begin(&b, ctrl, 1.0));
+    browser_inline_edit_select_all(&b);
+    browser_inline_edit_replace_selection(&b, "first\nsecond", 1.0);
     uint32_t *pixels = dmfm_calloc((size_t)320 * 210, sizeof(uint32_t));
     assert(pixels != NULL);
     struct canvas c;
@@ -362,17 +362,17 @@ static void test_desktop_inline_scrolled_textarea(void)
     DMFM_FREE(pixels);
 
     /* Clicking inside the scrolled textarea maps to the second line. */
-    browser_desktop_edit_commit(&b, 1.1);
+    browser_inline_edit_commit(&b, 1.1);
     int click_y = screen_y + 2 + f->line_height + 4;
     browser_desktop_click(&b, area->x + 5, click_y, 1.2);
-    assert(browser_desktop_edit_active(&b));
-    assert(browser_desktop_edit_control(&b) == ctrl);
-    browser_desktop_edit_insert(&b, "Z", 1.2);
-    browser_desktop_edit_commit(&b, 1.3);
+    assert(browser_inline_edit_active(&b));
+    assert(browser_inline_edit_control(&b) == ctrl);
+    browser_inline_edit_insert(&b, "Z", 1.2);
+    browser_inline_edit_commit(&b, 1.3);
     assert(strstr(ctrl->value, "\nZsecond") != NULL);
 
     /* Page scrolling while active keeps the field content anchored. */
-    assert(browser_desktop_edit_begin(&b, ctrl, 2.0));
+    assert(browser_inline_edit_begin(&b, ctrl, 2.0));
     int old_scroll = b.scroll_y;
     browser_desktop_scroll(&b, -10, 2.0);
     assert(b.scroll_y != old_scroll);
@@ -392,7 +392,7 @@ static void test_desktop_inline_scrolled_textarea(void)
     }
     assert(fg_count2 > 0);
     DMFM_FREE(pixels2);
-    browser_desktop_edit_cancel(&b, 2.1);
+    browser_inline_edit_cancel(&b, 2.1);
 
     browser_free(&b);
     unsetenv("NAVINET_DATA_DIR");
@@ -438,8 +438,8 @@ static void test_desktop_controller(void)
 int main(void)
 {
     test_desktop_browser_api();
-    test_desktop_inline_edit_engine();
-    test_desktop_inline_scrolled_textarea();
+    test_inline_edit_edit_engine();
+    test_inline_edit_scrolled_textarea();
     test_desktop_controller();
     printf("test_desktop: ok\n");
     return 0;
