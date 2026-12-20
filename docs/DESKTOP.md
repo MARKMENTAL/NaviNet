@@ -23,8 +23,9 @@ make desktop
 ./build/desktop/navinet
 ```
 
-`make desktop` builds `build/desktop/navinet`; `make desktop-smoke` checks the
-binary version. `make host` / `make test-host` and the ARM target are unchanged.
+`make desktop` builds `build/desktop/navinet` and copies the TLS CA bundle to
+`build/desktop/res/cacert.pem`; `make desktop-smoke` checks the binary version.
+`make host` / `make test-host` and the ARM target are unchanged.
 
 ## Run
 
@@ -39,9 +40,11 @@ all overridable with the existing environment variables:
   `~/.local/share/navinet`) — settings, bookmarks and runtime data.
 - `NAVINET_DOWNLOAD_DIR` or `~/Downloads/NaviNet` — downloads.
 - `NAVINET_PAGES_DIR` or `<data-dir>/pages` — `navinet://pages/...` offline files.
-- `NAVINET_CA_BUNDLE` or `app/res/cacert.pem`, `res/cacert.pem`,
-  executable-relative `res/cacert.pem` / `../share/navinet/cacert.pem`, or
-  `<data-dir>/cacert.pem` — TLS CA bundle.
+- CA bundle lookup: `NAVINET_CA_BUNDLE`, then `<exe-dir>/res/cacert.pem`
+  (installed by `make desktop`), executable-relative repo paths such as
+  `../../app/res/cacert.pem`, `../share/navinet/cacert.pem`, current-directory
+  `app/res/cacert.pem`/`res/cacert.pem`, or `<data-dir>/cacert.pem`. If moving
+  the binary, copy `res/` beside it or set `NAVINET_CA_BUNDLE`.
 
 ## Features
 
@@ -56,6 +59,10 @@ all overridable with the existing environment variables:
 - Mouse hover/click on links, controls and images; wheel and scrollbar scrolling.
 - Native Motif dialogs for text/password/textarea form editing, select option
   popups, Find with highlighted matches, About, Controls and Security info.
+- Clipboard support: Ctrl+C/X/V/A in location/find/form text fields, Edit menu
+  Cut/Copy/Paste/Select All, X11 CLIPBOARD interop with external apps, and
+  click-drag page text selection with canvas highlighting; Ctrl+C copies the
+  selected page text (or the hovered/page URL when nothing is selected).
 - CRustScript scripts, DOM events, timers, settings, themes and fonts work as on
   the handheld.
 - Direct and inline image viewer with drag pan, wheel/`+`/`-` zoom, `0` Fit/100%,
@@ -76,6 +83,9 @@ all overridable with the existing environment variables:
 | Ctrl+D | Toggle bookmark |
 | Ctrl+S | Download current page |
 | Ctrl+Q | Quit |
+| Ctrl+C / Ctrl+X | Copy / cut selected text (or copy page/link URL when no page selection) |
+| Ctrl+V | Paste into the focused text field/dialog |
+| Ctrl+A | Select all text in the focused field or the page |
 | Arrows / PageUp / PageDown / Home / End | Scroll the page |
 
 ## Architecture
@@ -92,6 +102,8 @@ all overridable with the existing environment variables:
   timer/input event loop and page-area events.
 - `src/desktop/x11_surface.{c,h}` — canvas → `XImage` presentation for the
   drawing area (direct 32-bit TrueColor fast path, conversion fallback).
+- `src/desktop/clipboard.{c,h}` — X11 CLIPBOARD owner/request handling for
+  copy/paste with Motif widgets and external X clients.
 - `src/desktop/icons.{c,h}` — original 24×24 Xlib-drawn toolbar icons and
   NaviNet emblem (no Netscape assets).
 - `src/desktop/main.c` — desktop CLI, XDG paths and CA lookup.
@@ -107,16 +119,23 @@ bundled in the release zip.
   APIs, page-only rendering, link/form/select/scroll/find/text-size/controller
   behavior); all pass normal and with `NAVINET_DMFM_GUARD=1`.
 - `make desktop` builds warning-clean with Motif 2.3.8 on Debian 13.
-- Manual X11 verification: start page and local HTTP page with images, external
-  CRustScript, links, form editing/submission, select popup, find highlighting,
-  download, history Back, and window resize were exercised with XTest input and
-  `import` screenshots. The device build was regression-tested after extracting
-  the shared session (Red Onion async page autoshot exit 0, DMFM `live=0`).
+- Manual X11 verification: start page, local HTTP and local HTTPS pages with
+  inline BMP/JPEG/PNG/GIF images, direct HTTPS PNG viewer, external CRustScript,
+  links, form editing/submission, select popup, find highlighting, download,
+  history Back, and window resize were exercised with XTest input and `import`
+  screenshots. Launching from `/tmp` with no environment overrides found
+  `build/desktop/res/cacert.pem` and negotiated TLS 1.3 with `example.com`.
+- Clipboard verification: click-drag page selection + Ctrl+C was read by an
+  external X11 CLIPBOARD client, an external client's text pasted via Ctrl+V
+  into the location field, and Ctrl+C from the location field was retrieved
+  externally.
+- The device build was regression-tested after extracting the shared session
+  (Red Onion async page autoshot exit 0, DMFM `live=0`).
 
 ## Limitations
 
-- No printing or page-text selection/copy yet; text editing dialogs are native
-  Motif text widgets (password fields are not masked).
+- No printing yet; text editing dialogs are native Motif text widgets (password
+  fields are not masked). Clipboard text is capped at ~200 KB per copy.
 - Desktop uses the same bounded HTML 3.2 / CSS-free engine and has the same
   rendering/scripting limitations as the handheld build.
 - Offline/internal page loads remain synchronous; network page/asset/download

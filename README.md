@@ -170,10 +170,14 @@ shared canvas engine as the handheld build.
 
 Desktop dependencies (Debian/Ubuntu names): `libmotif-dev`, `libx11-dev`,
 `libxt-dev`, `libxext-dev`. Build and run with `make desktop` then
-`./build/desktop/navinet`; use `--url URL` or `--geometry WxH` as needed. Desktop
-data defaults to XDG paths (`~/.local/share/navinet`, `~/Downloads/NaviNet`),
-overridable with `NAVINET_DATA_DIR`/`NAVINET_DOWNLOAD_DIR`/`NAVINET_PAGES_DIR`.
-See [`docs/DESKTOP.md`](docs/DESKTOP.md) for controls, architecture and limits.
+`./build/desktop/navinet`; use `--url URL` or `--geometry WxH` as needed.
+`make desktop` copies the CA bundle to `build/desktop/res/cacert.pem` so HTTPS
+and HTTPS images work regardless of working directory. Desktop data defaults to
+XDG paths (`~/.local/share/navinet`, `~/Downloads/NaviNet`), overridable with
+`NAVINET_DATA_DIR`/`NAVINET_DOWNLOAD_DIR`/`NAVINET_PAGES_DIR`. Text fields,
+dialogs and selected page text support Ctrl+C/X/V/A clipboard operations
+(including external X11 clipboard apps). See [`docs/DESKTOP.md`](docs/DESKTOP.md)
+for controls, architecture and limits.
 
 ## Build from source
 

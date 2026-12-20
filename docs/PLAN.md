@@ -94,7 +94,7 @@ HTTP/2, authentication, media, tabs, SVG, progressive page reveal.
 | 7 | optional | Minimal CSS subset, gzip, cookies, POST, meta-refresh, downloads |
 | 8 | done | 0.2: SDI1 bounded streaming image codecs + ADP1 direct-to-arena HTML parser replacing Gumbo |
 | 9 | done | 0.2.0: LDR1 responsive cooperative loading — stackless task macros, incremental HTTP, async page/script/image/download jobs, cancel and superseded navigation |
-| 10 | done | DESKTOP1 Linux/Motif desktop port — shared session extraction, desktop browser APIs, Motif chrome/toolbars/dialogs, X11 page surface, cooperative loading, forms/find/downloads |
+| 10 | done | DESKTOP1 Linux/Motif desktop port — shared session extraction, desktop browser APIs, Motif chrome/toolbars/dialogs, X11 page surface, cooperative loading, forms/find/downloads, CA packaging/TLS+image verification, clipboard and page selection |
 
 ## Planned controls
 

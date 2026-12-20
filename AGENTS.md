@@ -860,6 +860,21 @@ dynamically; vendor everything else statically.
   `~/Downloads/NaviNet`, `NAVINET_PAGES_DIR` or `<data>/pages`; CA from
   `NAVINET_CA_BUNDLE`, `app/res/cacert.pem`, `res/cacert.pem`, executable-relative
   `res/cacert.pem`/`../share/navinet/cacert.pem`, or `<data>/cacert.pem`.
+  `make desktop` also copies `app/res/cacert.pem` to
+  `build/desktop/res/cacert.pem`; desktop CA lookup checks `NAVINET_CA_BUNDLE`,
+  `<exe>/res/cacert.pem`, executable-relative repo/share paths, cwd
+  `app/res`/`res`, then `<data>/cacert.pem` (fixes HTTPS/image failures when
+  launched outside the repo root, including FrogFind article images on HTTPS
+  hosts). Desktop clipboard support: `src/desktop/clipboard.{c,h}` owns/requests
+  X11 CLIPBOARD, Motif text fields/dialogs support Ctrl+C/X/V/A, Edit menu has
+  Cut/Copy/Paste/Select All, and browser desktop selection APIs
+  (`browser_desktop_selection_begin/update/clear/select_all/active/text`) add
+  click-drag page text selection with canvas highlighting and text extraction.
+  `test_desktop` covers page selection/all/clear and desktop APIs. Verified
+  HTTPS inline BMP/JPEG/PNG/GIF images and direct PNG viewer using a local TLS
+  fixture, TLS 1.3 to `example.com` launched from `/tmp` with no env, and
+  clipboard exchange with an external X11 client (page selection Ctrl+C,
+  external Ctrl+V into location, location Ctrl+C retrieved externally).
   Desktop dependencies are system Motif 2.3/X11 only (not bundled in release
   zip). Verified on Debian 13/Xorg with Motif 2.3.8: `make desktop` warning-
   clean, `--version` 0.2.0, X11 screenshots of start page and a local HTTP page
