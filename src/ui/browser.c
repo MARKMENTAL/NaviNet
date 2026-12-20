@@ -2073,6 +2073,9 @@ void browser_load_document(struct browser *b, struct document *doc)
     b->hover_control_op = -1;
     b->status[0] = '\0';
     b->status_until = 0.0;
+    b->activity = BROWSER_ACTIVITY_NONE;
+    b->activity_label[0] = '\0';
+    b->stop_requested = false;
     clear_held(b);
     b->scroll_y = 0;
     b->hover_event_element = 0;
@@ -2169,6 +2172,36 @@ void browser_show_status(struct browser *b, double now, const char *message)
         return;
     }
     set_status(b, now, "%s", message != NULL ? message : "");
+}
+
+void browser_set_activity(struct browser *b, enum browser_activity activity,
+                          const char *label, double now)
+{
+    if (b == NULL) {
+        return;
+    }
+    if (b->activity != activity) {
+        b->stop_requested = false;
+    }
+    b->activity = activity;
+    if (label != NULL) {
+        snprintf(b->activity_label, sizeof(b->activity_label), "%s", label);
+    } else {
+        b->activity_label[0] = '\0';
+    }
+    if (now > 0.0) {
+        b->last_now = now;
+    }
+    damage_status_bar(b);
+}
+
+bool browser_take_stop_request(struct browser *b)
+{
+    if (b == NULL || !b->stop_requested) {
+        return false;
+    }
+    b->stop_requested = false;
+    return true;
 }
 
 static void open_editor(struct browser *b)
@@ -2679,6 +2712,13 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         return;
     }
 
+    if (ev->pressed && ev->key == NK_START && b->select_held &&
+        b->activity != BROWSER_ACTIVITY_NONE) {
+        b->stop_requested = true;
+        set_status(b, now, "Stopping...");
+        return;
+    }
+
     if (b->editing) {
         handle_editing_key(b, ev, now);
         return;
@@ -2900,6 +2940,16 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
             find_close_results(b, now);
             break;
         }
+        if (!b->select_held && b->activity == BROWSER_ACTIVITY_LOADING) {
+            if (b->history_count <= 0 || b->history_index < 0 ||
+                b->history_index >= b->history_count) {
+                set_status(b, now, "No previous page");
+                break;
+            }
+            request_navigation(b, b->history[b->history_index], NAV_RELOAD);
+            set_status(b, now, "Stopping...");
+            break;
+        }
         if (b->select_held) {
             if (b->history_index + 1 >= b->history_count) {
                 set_status(b, now, "No next page");
@@ -2918,6 +2968,10 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         break;
     case NK_X:
         if (b->select_held) {
+            if (b->activity == BROWSER_ACTIVITY_LOADING) {
+                set_status(b, now, "Loading...");
+                break;
+            }
             b->images_enabled = !b->images_enabled;
             settings_set_images_enabled(b->images_enabled);
             if (b->doc != NULL && b->doc->url != NULL && b->doc->url[0] != '\0') {
@@ -2930,6 +2984,10 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
         break;
     case NK_Y:
         if (b->select_held) {
+            if (b->activity == BROWSER_ACTIVITY_LOADING) {
+                set_status(b, now, "Loading...");
+                break;
+            }
             const char *image_url = image_url_under_pointer(b);
             const char *target =
                 image_url != NULL
@@ -2950,6 +3008,10 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
     case NK_START:
         if (b->find_active) {
             find_cycle(b, now);
+            break;
+        }
+        if (b->activity == BROWSER_ACTIVITY_LOADING) {
+            set_status(b, now, "Loading...");
             break;
         }
         if (b->doc != NULL && b->doc->url != NULL && b->doc->url[0] != '\0') {
@@ -3622,6 +3684,10 @@ static void draw_status_bar(struct browser *b, struct canvas *c)
             }
         }
         left = control_status;
+        color = theme->chrome_accent;
+    } else if (b->activity != BROWSER_ACTIVITY_NONE &&
+               b->activity_label[0] != '\0') {
+        left = b->activity_label;
         color = theme->chrome_accent;
     } else {
         left = "D-pad move  A open  SEL+A bookmark  X find  Y address  SEL+MENU quit";

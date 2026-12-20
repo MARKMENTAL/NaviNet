@@ -1,4 +1,5 @@
 #include "platform/dmfm.h"
+#include "platform/stackless.h"
 #include "net/loader.h"
 
 #include "doc/document.h"
@@ -13,12 +14,14 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 
 static const char *own(struct document *doc, const char *text)
 {
@@ -255,18 +258,20 @@ static void load_external_scripts(struct document *doc, struct net_ctx *net)
             script_set_error(doc, script, "missing external script URL");
             continue;
         }
-        struct url parsed;
+        struct url parsed_script;
         char uerr[128];
         uerr[0] = '\0';
-        if (url_parse_absolute(script->src_url, &parsed, uerr, sizeof(uerr)) != 0 ||
-            (!url_is_http(&parsed) && !offline_url_is_pages(&parsed))) {
+        if (url_parse_absolute(script->src_url, &parsed_script, uerr,
+                               sizeof(uerr)) != 0 ||
+            (!url_is_http(&parsed_script) &&
+             !offline_url_is_pages(&parsed_script))) {
             char msg[160];
             snprintf(msg, sizeof(msg), "invalid external script URL: %s",
                      uerr[0] != '\0' ? uerr : script->src_url);
             script_set_error(doc, script, msg);
             continue;
         }
-        if (offline_url_is_pages(&parsed)) {
+        if (offline_url_is_pages(&parsed_script)) {
             unsigned char *data = NULL;
             size_t len = 0;
             char herr[160];
@@ -479,89 +484,213 @@ static void download_sink_cleanup(struct download_sink_ctx *dc)
     }
 }
 
-struct document *load_request_document(struct net_ctx *net, const char *url,
-                                       const struct load_request *request,
-                                       bool images_enabled, char *err, size_t errlen)
-{
-    enum http_method method = HTTP_METHOD_GET;
-    const char *content_type = NULL;
-    const char *body = NULL;
-    size_t body_len = 0;
-    if (request != NULL) {
-        method = request->method;
-        content_type = request->content_type;
-        body = request->body;
-        body_len = request->body_len;
-    }
+struct page_load_job {
+    struct sl_task task;
+    int result_status;
+    bool finished;
+
+    struct net_ctx *net;
+    bool images_enabled;
+    char *url;
+    enum http_method method;
+    char *content_type;
+    unsigned char *body;
+    size_t body_len;
+    char errbuf[256];
+
+    struct http_job *http;
     struct download_sink_ctx dc;
-    dmfm_memset(&dc, 0, sizeof(dc));
-    struct http_response_policy policy;
-    dmfm_memset(&policy, 0, sizeof(policy));
-    policy.ctx = &dc;
-    policy.on_headers = download_sink_headers;
-    policy.on_write = download_sink_write;
     struct http_response resp;
-    if (http_request_ex(net, method, url, content_type, body, body_len, NULL,
-                        &policy, &resp, err, errlen) != 0) {
-        download_sink_cleanup(&dc);
+    struct http_response asset_resp;
+    struct document *doc;
+    struct image *asset_image;
+    struct doc_script *asset_script;
+    int image_index;
+    int image_attempts;
+    size_t image_budget;
+    int script_index;
+    int script_fetched;
+    int child_rc;
+};
+
+struct download_job {
+    struct sl_task task;
+    int result_status;
+    bool finished;
+
+    struct net_ctx *net;
+    char *url;
+    char errbuf[256];
+    struct http_job *http;
+    struct download_sink_ctx dc;
+    struct http_response resp;
+    struct download_result result;
+};
+
+static int64_t loader_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+struct page_load_job *page_load_job_start(struct net_ctx *net, const char *url,
+                                          const struct load_request *request,
+                                          bool images_enabled, char *err,
+                                          size_t errlen)
+{
+    if (err != NULL && errlen > 0) {
+        err[0] = '\0';
+    }
+    if (url == NULL) {
+        snprintf(err, errlen, "invalid request");
         return NULL;
     }
+    struct page_load_job *job = dmfm_calloc(1, sizeof(*job));
+    if (job == NULL) {
+        snprintf(err, errlen, "out of memory");
+        return NULL;
+    }
+    sl_task_init(&job->task);
+    job->net = net;
+    job->images_enabled = images_enabled;
+    job->method = HTTP_METHOD_GET;
+    job->url = dmfm_strdup(url);
+    if (job->url == NULL) {
+        page_load_job_free(job);
+        snprintf(err, errlen, "out of memory");
+        return NULL;
+    }
+    if (request != NULL) {
+        job->method = request->method;
+        job->body_len = request->body_len;
+        if (request->content_type != NULL) {
+            job->content_type = dmfm_strdup(request->content_type);
+            if (job->content_type == NULL) {
+                page_load_job_free(job);
+                snprintf(err, errlen, "out of memory");
+                return NULL;
+            }
+        }
+        if (request->body != NULL && request->body_len > 0) {
+            job->body = dmfm_malloc(request->body_len);
+            if (job->body == NULL) {
+                page_load_job_free(job);
+                snprintf(err, errlen, "out of memory");
+                return NULL;
+            }
+            dmfm_memcpy(job->body, request->body, request->body_len);
+        }
+    }
+    return job;
+}
 
-    if (dc.active) {
-        if (download_commit(dc.temp_path, dc.saved_path, &dc.file, err, errlen) != 0) {
-            dc.active = false;
+const struct sl_task *page_load_job_task(const struct page_load_job *job)
+{
+    return job != NULL ? &job->task : NULL;
+}
+
+const char *page_load_job_url(const struct page_load_job *job)
+{
+    return job != NULL && job->url != NULL ? job->url : "";
+}
+
+static int page_load_job_step_inner(struct page_load_job *job, int budget_ms)
+{
+    SL_BEGIN(&job->task);
+
+    job->dc.force_download = false;
+    struct http_response_policy policy;
+    dmfm_memset(&policy, 0, sizeof(policy));
+    policy.ctx = &job->dc;
+    policy.on_headers = download_sink_headers;
+    policy.on_write = download_sink_write;
+    job->http = http_job_start(job->net, job->method, job->url,
+                               job->content_type, (const char *)job->body,
+                               job->body_len, NULL, &policy, job->errbuf,
+                               sizeof(job->errbuf));
+    if (job->http == NULL) {
+        return SL_ERROR;
+    }
+    SL_AWAIT(&job->task, http_job_task(job->http),
+             http_job_step(job->http, budget_ms), job->child_rc);
+    int take_rc = http_job_take(job->http, &job->resp, job->errbuf,
+                                sizeof(job->errbuf));
+    http_job_free(job->http);
+    job->http = NULL;
+    if (take_rc != 0) {
+        download_sink_cleanup(&job->dc);
+        return SL_ERROR;
+    }
+
+    if (job->dc.active) {
+        if (download_commit(job->dc.temp_path, job->dc.saved_path, &job->dc.file,
+                            job->errbuf, sizeof(job->errbuf)) != 0) {
+            job->dc.active = false;
             char message[256];
             snprintf(message, sizeof(message), "%s",
-                     err[0] != '\0' ? err : "could not save download");
-            struct document *doc = error_document(resp.final_url, message);
-            http_response_free(&resp);
-            if (doc == NULL) {
-                snprintf(err, errlen, "out of memory");
+                     job->errbuf[0] != '\0' ? job->errbuf
+                                            : "could not save download");
+            job->doc = error_document(job->resp.final_url, message);
+            http_response_free(&job->resp);
+            if (job->doc == NULL) {
+                snprintf(job->errbuf, sizeof(job->errbuf), "out of memory");
+                return SL_ERROR;
             }
-            return doc;
+            return SL_DONE;
         }
-        dc.active = false;
-        struct document *doc =
-            download_result_document(resp.final_url, dc.saved_path, dc.filename,
-                                     dc.bytes);
-        http_response_free(&resp);
-        if (doc == NULL) {
-            snprintf(err, errlen, "out of memory");
+        job->dc.active = false;
+        job->doc = download_result_document(
+            job->resp.final_url, job->dc.saved_path, job->dc.filename,
+            job->dc.bytes);
+        http_response_free(&job->resp);
+        if (job->doc == NULL) {
+            snprintf(job->errbuf, sizeof(job->errbuf), "out of memory");
+            return SL_ERROR;
         }
-        return doc;
+        return SL_DONE;
     }
-    download_sink_cleanup(&dc);
+    download_sink_cleanup(&job->dc);
 
-    if (resp.status >= 400) {
+    if (job->resp.status >= 400) {
         char message[160];
         snprintf(message, sizeof(message),
-                 "The server returned HTTP %d for this address.", resp.status);
-        struct document *doc = error_document(resp.final_url, message);
-        http_response_free(&resp);
-        return doc;
+                 "The server returned HTTP %d for this address.",
+                 job->resp.status);
+        job->doc = error_document(job->resp.final_url, message);
+        http_response_free(&job->resp);
+        if (job->doc == NULL) {
+            snprintf(job->errbuf, sizeof(job->errbuf), "out of memory");
+            return SL_ERROR;
+        }
+        return SL_DONE;
     }
 
-    const char *ctype = resp.content_type;
+    const char *ctype = job->resp.content_type;
     if (supported_image_type(ctype)) {
-        struct document *doc = make_image_viewer_document(
-            resp.final_url, resp.body, resp.body_len, ctype, err, errlen);
-        http_response_free(&resp);
-        return doc;
+        job->doc = make_image_viewer_document(
+            job->resp.final_url, job->resp.body, job->resp.body_len, ctype,
+            job->errbuf, sizeof(job->errbuf));
+        http_response_free(&job->resp);
+        return job->doc != NULL ? SL_DONE : SL_ERROR;
     }
     bool is_html = false;
     bool is_plain = false;
     if (ctype == NULL || ctype[0] == '\0') {
-        is_html = starts_with_html(resp.body, resp.body_len);
+        is_html = starts_with_html(job->resp.body, job->resp.body_len);
         int pw = 0;
         int ph = 0;
-        if (!is_html && image_probe(resp.body, resp.body_len, &pw, &ph) == 0) {
-            struct document *doc = make_image_viewer_document(
-            resp.final_url, resp.body, resp.body_len, ctype, err, errlen);
-            http_response_free(&resp);
-            return doc;
+        if (!is_html &&
+            image_probe(job->resp.body, job->resp.body_len, &pw, &ph) == 0) {
+            job->doc = make_image_viewer_document(
+                job->resp.final_url, job->resp.body, job->resp.body_len, ctype,
+                job->errbuf, sizeof(job->errbuf));
+            http_response_free(&job->resp);
+            return job->doc != NULL ? SL_DONE : SL_ERROR;
         }
         is_plain = !is_html;
-    } else if (contains_ci(ctype, "text/html") || contains_ci(ctype, "application/xhtml")) {
+    } else if (contains_ci(ctype, "text/html") ||
+               contains_ci(ctype, "application/xhtml")) {
         is_html = true;
     } else if (contains_ci(ctype, "text/plain")) {
         is_plain = true;
@@ -571,61 +700,492 @@ struct document *load_request_document(struct net_ctx *net, const char *url,
         char message[220];
         snprintf(message, sizeof(message), "Unsupported content type: %s",
                  ctype != NULL ? ctype : "(none)");
-        struct document *doc = error_document(resp.final_url, message);
-        http_response_free(&resp);
-        return doc;
+        job->doc = error_document(job->resp.final_url, message);
+        http_response_free(&job->resp);
+        if (job->doc == NULL) {
+            snprintf(job->errbuf, sizeof(job->errbuf), "out of memory");
+            return SL_ERROR;
+        }
+        return SL_DONE;
     }
 
     char charset[64];
     charset_from_content_type(ctype, charset, sizeof(charset));
     if (is_html && charset[0] == '\0') {
-        charset_sniff_html(resp.body, resp.body_len, charset, sizeof(charset));
+        charset_sniff_html(job->resp.body, job->resp.body_len, charset,
+                           sizeof(charset));
     }
-
     size_t utf8_len = 0;
-    char *utf8 = charset_to_utf8(resp.body, resp.body_len, charset, &utf8_len);
+    char *utf8 = charset_to_utf8(job->resp.body, job->resp.body_len, charset,
+                                 &utf8_len);
     if (utf8 == NULL) {
-        snprintf(err, errlen, "out of memory");
-        http_response_free(&resp);
-        return NULL;
+        snprintf(job->errbuf, sizeof(job->errbuf), "out of memory");
+        http_response_free(&job->resp);
+        return SL_ERROR;
     }
-
     struct url parsed;
-    const char *fallback_title = resp.final_url;
-    if (url_parse_absolute(resp.final_url, &parsed, err, errlen) == 0 &&
+    const char *fallback_title = job->resp.final_url;
+    if (url_parse_absolute(job->resp.final_url, &parsed, job->errbuf,
+                           sizeof(job->errbuf)) == 0 &&
         parsed.host[0] != '\0') {
         fallback_title = parsed.host;
     }
 
-    struct document *doc;
-    if (is_html) {
-        doc = html_parse_document(utf8, utf8_len, resp.final_url, fallback_title);
-        if (doc != NULL) {
-            load_document_images(doc, net, images_enabled);
-            load_external_scripts(doc, net);
-        }
-    } else if (is_plain) {
-        doc = doc_create("", "");
-        if (doc != NULL) {
-            doc->url = own(doc, resp.final_url);
-            doc->title = own(doc, fallback_title);
-            const char *text = doc_strdup_len(doc, utf8, utf8_len);
+    if (is_plain) {
+        job->doc = doc_create("", "");
+        if (job->doc != NULL) {
+            job->doc->url = own(job->doc, job->resp.final_url);
+            job->doc->title = own(job->doc, fallback_title);
+            const char *text = doc_strdup_len(job->doc, utf8, utf8_len);
             if (text != NULL) {
-                doc_add_text(doc, BLOCK_PRE, STYLE_CODE, text);
+                doc_add_text(job->doc, BLOCK_PRE, STYLE_CODE, text);
             }
         }
-    } else {
-        doc = NULL;
+        DMFM_FREE(utf8);
+        http_response_free(&job->resp);
+        if (job->doc == NULL) {
+            snprintf(job->errbuf, sizeof(job->errbuf), "out of memory");
+            return SL_ERROR;
+        }
+        return SL_DONE;
     }
 
+    job->doc = html_parse_document(utf8, utf8_len, job->resp.final_url,
+                                   fallback_title);
     DMFM_FREE(utf8);
-    http_response_free(&resp);
+    http_response_free(&job->resp);
+    if (job->doc == NULL) {
+        snprintf(job->errbuf, sizeof(job->errbuf), "out of memory");
+        return SL_ERROR;
+    }
 
-    if (doc == NULL) {
+    /* Inline images, in document order. */
+    job->image_budget = IMAGE_DECODED_BUDGET;
+    job->image_attempts = 0;
+    for (job->image_index = 0; job->image_index < job->doc->nimages;
+         job->image_index++) {
+        struct image *img = job->doc->images[job->image_index];
+        if (img == NULL) {
+            continue;
+        }
+        if (!job->images_enabled) {
+            img->failed = true;
+            continue;
+        }
+        if (img->loaded && img->pixels != NULL) {
+            continue;
+        }
+        if (img->url == NULL || img->url[0] == '\0') {
+            img->failed = true;
+            continue;
+        }
+        if (job->image_attempts >= IMAGE_MAX_FETCHES) {
+            img->failed = true;
+            continue;
+        }
+        job->image_attempts++;
+
+        char ierr[160];
+        ierr[0] = '\0';
+        struct url parsed_img;
+        bool img_offline =
+            url_parse_absolute(img->url, &parsed_img, ierr, sizeof(ierr)) == 0 &&
+            offline_url_is_pages(&parsed_img);
+        if (img_offline) {
+            unsigned char *data = NULL;
+            size_t data_len = 0;
+            if (offline_read_url(img->url, IMAGE_MAX_DOWNLOAD, &data, &data_len,
+                                 ierr, sizeof(ierr)) != 0) {
+                log_info("image %s: %s", img->url,
+                         ierr[0] != '\0' ? ierr : "offline read failed");
+                img->failed = true;
+                continue;
+            }
+            int w = 0;
+            int h = 0;
+            if (image_probe(data, data_len, &w, &h) != 0) {
+                log_info("image %s: unsupported or too large", img->url);
+                img->failed = true;
+                DMFM_FREE(data);
+                continue;
+            }
+            int ow = 0;
+            int oh = 0;
+            if (image_plan_size(w, h, IMAGE_INLINE_MAX_WIDTH,
+                                IMAGE_INLINE_MAX_HEIGHT,
+                                (size_t)IMAGE_INLINE_MAX_WIDTH *
+                                    (size_t)IMAGE_INLINE_MAX_HEIGHT,
+                                &ow, &oh) != 0) {
+                log_info("image %s: unsupported or too large", img->url);
+                img->failed = true;
+                DMFM_FREE(data);
+                continue;
+            }
+            size_t need = (size_t)ow * (size_t)oh * sizeof(uint32_t);
+            if (need > job->image_budget) {
+                log_info("image %s: page image budget exceeded", img->url);
+                img->failed = true;
+                DMFM_FREE(data);
+                continue;
+            }
+            if (image_decode_inline(img, data, data_len, ierr,
+                                    sizeof(ierr)) != 0) {
+                log_info("image %s: %s", img->url,
+                         ierr[0] != '\0' ? ierr : "decode failed");
+                img->failed = true;
+                DMFM_FREE(data);
+                continue;
+            }
+            job->image_budget -= need;
+            DMFM_FREE(data);
+            continue;
+        }
+        if (job->net == NULL) {
+            img->failed = true;
+            continue;
+        }
+        job->asset_image = img;
+        struct http_opts opts;
+        dmfm_memset(&opts, 0, sizeof(opts));
+        opts.timeout_ms = 15000;
+        opts.max_body = IMAGE_MAX_DOWNLOAD;
+        job->http = http_job_start(job->net, HTTP_METHOD_GET,
+                                   job->asset_image->url, NULL, NULL, 0, &opts,
+                                   NULL, job->errbuf, sizeof(job->errbuf));
+        if (job->http == NULL) {
+            log_info("image %s: %s", job->asset_image->url,
+                     job->errbuf[0] != '\0' ? job->errbuf : "fetch failed");
+            job->asset_image->failed = true;
+            continue;
+        }
+        SL_AWAIT(&job->task, http_job_task(job->http),
+                 http_job_step(job->http, budget_ms), job->child_rc);
+        int asset_take_rc = http_job_take(job->http, &job->asset_resp,
+                                          job->errbuf, sizeof(job->errbuf));
+        http_job_free(job->http);
+        job->http = NULL;
+        if (asset_take_rc != 0) {
+            log_info("image %s: %s", job->asset_image->url,
+                     job->errbuf[0] != '\0' ? job->errbuf : "fetch failed");
+            job->asset_image->failed = true;
+            continue;
+        }
+        {
+            struct image *img_cur = job->asset_image;
+            if (job->asset_resp.status < 200 || job->asset_resp.status >= 300) {
+                log_info("image %s: HTTP %d", img_cur->url,
+                         job->asset_resp.status);
+                img_cur->failed = true;
+                http_response_free(&job->asset_resp);
+                continue;
+            }
+            int w = 0;
+            int h = 0;
+            if (image_probe(job->asset_resp.body, job->asset_resp.body_len,
+                            &w, &h) != 0) {
+                log_info("image %s: unsupported or too large", img_cur->url);
+                img_cur->failed = true;
+                http_response_free(&job->asset_resp);
+                continue;
+            }
+            int ow = 0;
+            int oh = 0;
+            if (image_plan_size(w, h, IMAGE_INLINE_MAX_WIDTH,
+                                IMAGE_INLINE_MAX_HEIGHT,
+                                (size_t)IMAGE_INLINE_MAX_WIDTH *
+                                    (size_t)IMAGE_INLINE_MAX_HEIGHT,
+                                &ow, &oh) != 0) {
+                log_info("image %s: unsupported or too large", img_cur->url);
+                img_cur->failed = true;
+                http_response_free(&job->asset_resp);
+                continue;
+            }
+            size_t need = (size_t)ow * (size_t)oh * sizeof(uint32_t);
+            if (need > job->image_budget) {
+                log_info("image %s: page image budget exceeded", img_cur->url);
+                img_cur->failed = true;
+                http_response_free(&job->asset_resp);
+                continue;
+            }
+            if (image_decode_inline(img_cur, job->asset_resp.body,
+                                    job->asset_resp.body_len, ierr,
+                                    sizeof(ierr)) != 0) {
+                log_info("image %s: %s", img_cur->url,
+                         ierr[0] != '\0' ? ierr : "decode failed");
+                img_cur->failed = true;
+                http_response_free(&job->asset_resp);
+                continue;
+            }
+            job->image_budget -= need;
+            http_response_free(&job->asset_resp);
+        }
+    }
+
+    /* External scripts, in document order. */
+    job->script_fetched = 0;
+    for (job->script_index = 0; job->script_index < job->doc->nscripts;
+         job->script_index++) {
+        struct doc_script *script = &job->doc->scripts[job->script_index];
+        if (!script->external) {
+            continue;
+        }
+        job->script_fetched++;
+        if (job->script_fetched > SCRIPT_MAX_EXTERNAL) {
+            script_set_error(job->doc, script, "too many external scripts (max 8)");
+            continue;
+        }
+        if (script->src_url == NULL) {
+            script_set_error(job->doc, script, "missing external script URL");
+            continue;
+        }
+        struct url parsed_script;
+        char uerr[128];
+        uerr[0] = '\0';
+        if (url_parse_absolute(script->src_url, &parsed_script, uerr,
+                               sizeof(uerr)) != 0 ||
+            (!url_is_http(&parsed_script) &&
+             !offline_url_is_pages(&parsed_script))) {
+            char msg[160];
+            snprintf(msg, sizeof(msg), "invalid external script URL: %s",
+                     uerr[0] != '\0' ? uerr : script->src_url);
+            script_set_error(job->doc, script, msg);
+            continue;
+        }
+        if (offline_url_is_pages(&parsed_script)) {
+            unsigned char *data = NULL;
+            size_t len = 0;
+            char herr[160];
+            herr[0] = '\0';
+            if (offline_read_url(script->src_url, SCRIPT_MAX_BYTES, &data, &len,
+                                 herr, sizeof(herr)) != 0) {
+                script_set_error(job->doc, script,
+                                 herr[0] != '\0' ? herr
+                                                 : "offline script read failed");
+                continue;
+            }
+            const char *copy = doc_strdup_len(job->doc,
+                                              (const char *)data, len);
+            DMFM_FREE(data);
+            if (copy == NULL) {
+                script_set_error(job->doc, script,
+                                 "out of memory loading external script");
+            } else {
+                script->source = copy;
+                script->error = NULL;
+            }
+            continue;
+        }
+        if (job->net == NULL) {
+            script_set_error(job->doc, script,
+                             "network is not available for external script");
+            continue;
+        }
+        job->asset_script = script;
+        struct http_opts opts;
+        dmfm_memset(&opts, 0, sizeof(opts));
+        opts.timeout_ms = 15000;
+        opts.max_body = SCRIPT_MAX_BYTES;
+        job->http = http_job_start(job->net, HTTP_METHOD_GET,
+                                   job->asset_script->src_url, NULL, NULL, 0,
+                                   &opts, NULL, job->errbuf,
+                                   sizeof(job->errbuf));
+        if (job->http == NULL) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "%s",
+                     job->errbuf[0] != '\0' ? job->errbuf
+                                            : "external script fetch failed");
+            script_set_error(job->doc, job->asset_script, msg);
+            continue;
+        }
+        SL_AWAIT(&job->task, http_job_task(job->http),
+                 http_job_step(job->http, budget_ms), job->child_rc);
+        int script_take_rc = http_job_take(job->http, &job->asset_resp,
+                                           job->errbuf, sizeof(job->errbuf));
+        http_job_free(job->http);
+        job->http = NULL;
+        if (script_take_rc != 0) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "%s",
+                     job->errbuf[0] != '\0' ? job->errbuf
+                                            : "external script fetch failed");
+            script_set_error(job->doc, job->asset_script, msg);
+            continue;
+        }
+        {
+            struct doc_script *script_cur = job->asset_script;
+            if (job->asset_resp.status < 200 || job->asset_resp.status >= 300) {
+                char msg[80];
+                snprintf(msg, sizeof(msg),
+                         "HTTP %d fetching external script",
+                         job->asset_resp.status);
+                script_set_error(job->doc, script_cur, msg);
+                http_response_free(&job->asset_resp);
+                continue;
+            }
+            if (job->asset_resp.body_len > SCRIPT_MAX_BYTES) {
+                script_set_error(job->doc, script_cur,
+                                 "external script exceeds 64 KB limit");
+                http_response_free(&job->asset_resp);
+                continue;
+            }
+            if (job->asset_resp.content_type != NULL &&
+                job->asset_resp.content_type[0] != '\0' &&
+                !contains_ci(job->asset_resp.content_type,
+                             "text/crustscript") &&
+                !contains_ci(job->asset_resp.content_type, "text/plain") &&
+                !contains_ci(job->asset_resp.content_type,
+                             "application/octet-stream")) {
+                char msg[160];
+                snprintf(msg, sizeof(msg),
+                         "unsupported script content type: %s",
+                         job->asset_resp.content_type);
+                script_set_error(job->doc, script_cur, msg);
+                http_response_free(&job->asset_resp);
+                continue;
+            }
+            const char *copy = doc_strdup_len(
+                job->doc, (const char *)job->asset_resp.body,
+                job->asset_resp.body_len);
+            if (copy == NULL) {
+                script_set_error(job->doc, script_cur,
+                                 "out of memory loading external script");
+            } else {
+                script_cur->source = copy;
+                script_cur->error = NULL;
+            }
+            http_response_free(&job->asset_resp);
+        }
+    }
+    return SL_DONE;
+    SL_END(&job->task);
+}
+
+int page_load_job_step(struct page_load_job *job, int budget_ms)
+{
+    if (job == NULL) {
+        return SL_ERROR;
+    }
+    if (job->finished) {
+        return job->result_status;
+    }
+    int rc = page_load_job_step_inner(job, budget_ms);
+    if (rc != SL_PENDING) {
+        job->finished = true;
+        job->result_status = rc;
+        sl_task_set_run(&job->task);
+    }
+    return rc;
+}
+
+int page_load_job_take(struct page_load_job *job, struct document **out,
+                       char *err, size_t errlen)
+{
+    if (out != NULL) {
+        *out = NULL;
+    }
+    if (err != NULL && errlen > 0) {
+        err[0] = '\0';
+    }
+    if (job == NULL || !job->finished) {
+        snprintf(err, errlen, "load is still pending");
+        return -1;
+    }
+    if (job->result_status == SL_DONE && job->doc != NULL) {
+        if (out != NULL) {
+            *out = job->doc;
+            job->doc = NULL;
+        }
+        return 0;
+    }
+    if (job->errbuf[0] != '\0') {
+        snprintf(err, errlen, "%s", job->errbuf);
+    } else {
         snprintf(err, errlen, "out of memory");
+    }
+    return -1;
+}
+
+void page_load_job_free(struct page_load_job *job)
+{
+    if (job == NULL) {
+        return;
+    }
+    if (job->http != NULL) {
+        http_job_free(job->http);
+        job->http = NULL;
+    }
+    download_sink_cleanup(&job->dc);
+    http_response_free(&job->resp);
+    http_response_free(&job->asset_resp);
+    if (job->doc != NULL) {
+        doc_free(job->doc);
+    }
+    DMFM_FREE(job->url);
+    DMFM_FREE(job->content_type);
+    DMFM_FREE(job->body);
+    DMFM_FREE(job);
+}
+
+static bool loader_wait_task_sync(const struct page_load_job *page_job,
+                                  const struct download_job *download_job)
+{
+    const struct sl_task *task = NULL;
+    if (page_job != NULL) {
+        task = page_load_job_task(page_job);
+    } else if (download_job != NULL) {
+        task = download_job_task(download_job);
+    }
+    if (task == NULL || task->wait_kind != SL_WAIT_FD) {
+        return true;
+    }
+    int64_t now = loader_now_ms();
+    int64_t rem = task->wait_deadline_ms - now;
+    if (rem < 0) {
+        rem = 0;
+    }
+    if (rem > 600000) {
+        rem = 600000;
+    }
+    struct pollfd pfd;
+    pfd.fd = task->wait_fd;
+    pfd.events = task->wait_events;
+    pfd.revents = 0;
+    int pr;
+    do {
+        pr = poll(&pfd, 1, (int)rem);
+    } while (pr < 0 && errno == EINTR);
+    return pr >= 0;
+}
+
+struct document *load_request_document(struct net_ctx *net, const char *url,
+                                       const struct load_request *request,
+                                       bool images_enabled, char *err, size_t errlen)
+{
+    if (err != NULL && errlen > 0) {
+        err[0] = '\0';
+    }
+    struct page_load_job *job = page_load_job_start(net, url, request,
+                                                    images_enabled, err, errlen);
+    if (job == NULL) {
         return NULL;
     }
-    return doc;
+    for (;;) {
+        int rc = page_load_job_step(job, 0);
+        if (rc != SL_PENDING) {
+            break;
+        }
+        if (!loader_wait_task_sync(job, NULL)) {
+            snprintf(job->errbuf, sizeof(job->errbuf), "poll failed: %s",
+                     strerror(errno));
+            job->finished = true;
+            job->result_status = SL_ERROR;
+            break;
+        }
+    }
+    struct document *doc = NULL;
+    int rc = page_load_job_take(job, &doc, err, errlen);
+    page_load_job_free(job);
+    return rc == 0 ? doc : NULL;
 }
 
 struct document *load_url_document(struct net_ctx *net, const char *url,
@@ -1064,49 +1624,182 @@ struct document *load_offline_url_document(const char *url, bool images_enabled,
     return error_document(url, message);
 }
 
+struct download_job *download_job_start(struct net_ctx *net, const char *url,
+                                        char *err, size_t errlen)
+{
+    if (err != NULL && errlen > 0) {
+        err[0] = '\0';
+    }
+    if (net == NULL || url == NULL) {
+        snprintf(err, errlen, "invalid download request");
+        return NULL;
+    }
+    struct download_job *job = dmfm_calloc(1, sizeof(*job));
+    if (job == NULL) {
+        snprintf(err, errlen, "out of memory");
+        return NULL;
+    }
+    sl_task_init(&job->task);
+    job->net = net;
+    job->url = dmfm_strdup(url);
+    if (job->url == NULL) {
+        download_job_free(job);
+        snprintf(err, errlen, "out of memory");
+        return NULL;
+    }
+    job->dc.force_download = true;
+    return job;
+}
+
+const struct sl_task *download_job_task(const struct download_job *job)
+{
+    return job != NULL ? &job->task : NULL;
+}
+
+static int download_job_step_inner(struct download_job *job, int budget_ms)
+{
+    SL_BEGIN(&job->task);
+
+    struct http_response_policy policy;
+    dmfm_memset(&policy, 0, sizeof(policy));
+    policy.ctx = &job->dc;
+    policy.on_headers = download_sink_headers;
+    policy.on_write = download_sink_write;
+    job->http = http_job_start(job->net, HTTP_METHOD_GET, job->url, NULL, NULL,
+                               0, NULL, &policy, job->errbuf,
+                               sizeof(job->errbuf));
+    if (job->http == NULL) {
+        download_sink_cleanup(&job->dc);
+        return SL_ERROR;
+    }
+    int child_rc = SL_PENDING;
+    SL_AWAIT(&job->task, http_job_task(job->http),
+             http_job_step(job->http, budget_ms), child_rc);
+    int take_rc = http_job_take(job->http, &job->resp, job->errbuf,
+                                sizeof(job->errbuf));
+    http_job_free(job->http);
+    job->http = NULL;
+    if (take_rc != 0) {
+        download_sink_cleanup(&job->dc);
+        return SL_ERROR;
+    }
+    if (job->resp.status < 200 || job->resp.status >= 300) {
+        download_sink_cleanup(&job->dc);
+        snprintf(job->errbuf, sizeof(job->errbuf), "HTTP %d", job->resp.status);
+        http_response_free(&job->resp);
+        return SL_ERROR;
+    }
+    if (!job->dc.active) {
+        download_sink_cleanup(&job->dc);
+        snprintf(job->errbuf, sizeof(job->errbuf), "download was not started");
+        http_response_free(&job->resp);
+        return SL_ERROR;
+    }
+    if (download_commit(job->dc.temp_path, job->dc.saved_path, &job->dc.file,
+                        job->errbuf, sizeof(job->errbuf)) != 0) {
+        download_sink_cleanup(&job->dc);
+        http_response_free(&job->resp);
+        return SL_ERROR;
+    }
+    job->dc.active = false;
+    snprintf(job->result.filename, sizeof(job->result.filename), "%s",
+             job->dc.filename);
+    snprintf(job->result.saved_path, sizeof(job->result.saved_path), "%s",
+             job->dc.saved_path);
+    job->result.bytes = job->dc.bytes;
+    http_response_free(&job->resp);
+    return SL_DONE;
+    SL_END(&job->task);
+}
+
+int download_job_step(struct download_job *job, int budget_ms)
+{
+    if (job == NULL) {
+        return SL_ERROR;
+    }
+    if (job->finished) {
+        return job->result_status;
+    }
+    int rc = download_job_step_inner(job, budget_ms);
+    if (rc != SL_PENDING) {
+        job->finished = true;
+        job->result_status = rc;
+        sl_task_set_run(&job->task);
+    }
+    return rc;
+}
+
+int download_job_take(struct download_job *job, struct download_result *result,
+                      char *err, size_t errlen)
+{
+    if (result != NULL) {
+        dmfm_memset(result, 0, sizeof(*result));
+    }
+    if (err != NULL && errlen > 0) {
+        err[0] = '\0';
+    }
+    if (job == NULL || !job->finished) {
+        snprintf(err, errlen, "download is still pending");
+        return -1;
+    }
+    if (job->result_status == SL_DONE) {
+        if (result != NULL) {
+            *result = job->result;
+        }
+        return 0;
+    }
+    if (job->errbuf[0] != '\0') {
+        snprintf(err, errlen, "%s", job->errbuf);
+    } else {
+        snprintf(err, errlen, "download failed");
+    }
+    return -1;
+}
+
+void download_job_free(struct download_job *job)
+{
+    if (job == NULL) {
+        return;
+    }
+    if (job->http != NULL) {
+        http_job_free(job->http);
+        job->http = NULL;
+    }
+    download_sink_cleanup(&job->dc);
+    http_response_free(&job->resp);
+    DMFM_FREE(job->url);
+    DMFM_FREE(job);
+}
+
 int download_url_request(struct net_ctx *net, const char *url,
                          struct download_result *result, char *err, size_t errlen)
 {
+    if (err != NULL && errlen > 0) {
+        err[0] = '\0';
+    }
     if (net == NULL || url == NULL || result == NULL) {
         snprintf(err, errlen, "invalid download request");
         return -1;
     }
     dmfm_memset(result, 0, sizeof(*result));
-    struct download_sink_ctx dc;
-    dmfm_memset(&dc, 0, sizeof(dc));
-    dc.force_download = true;
-    struct http_response_policy policy;
-    dmfm_memset(&policy, 0, sizeof(policy));
-    policy.ctx = &dc;
-    policy.on_headers = download_sink_headers;
-    policy.on_write = download_sink_write;
-    struct http_response resp;
-    if (http_request_ex(net, HTTP_METHOD_GET, url, NULL, NULL, 0, NULL, &policy,
-                        &resp, err, errlen) != 0) {
-        download_sink_cleanup(&dc);
+    struct download_job *job = download_job_start(net, url, err, errlen);
+    if (job == NULL) {
         return -1;
     }
-    if (resp.status < 200 || resp.status >= 300) {
-        download_sink_cleanup(&dc);
-        snprintf(err, errlen, "HTTP %d", resp.status);
-        http_response_free(&resp);
-        return -1;
+    for (;;) {
+        int rc = download_job_step(job, 0);
+        if (rc != SL_PENDING) {
+            break;
+        }
+        if (!loader_wait_task_sync(NULL, job)) {
+            snprintf(job->errbuf, sizeof(job->errbuf), "poll failed: %s",
+                     strerror(errno));
+            job->finished = true;
+            job->result_status = SL_ERROR;
+            break;
+        }
     }
-    if (!dc.active) {
-        download_sink_cleanup(&dc);
-        snprintf(err, errlen, "download was not started");
-        http_response_free(&resp);
-        return -1;
-    }
-    if (download_commit(dc.temp_path, dc.saved_path, &dc.file, err, errlen) != 0) {
-        download_sink_cleanup(&dc);
-        http_response_free(&resp);
-        return -1;
-    }
-    dc.active = false;
-    snprintf(result->filename, sizeof(result->filename), "%s", dc.filename);
-    snprintf(result->saved_path, sizeof(result->saved_path), "%s", dc.saved_path);
-    result->bytes = dc.bytes;
-    http_response_free(&resp);
-    return 0;
+    int rc = download_job_take(job, result, err, errlen);
+    download_job_free(job);
+    return rc == 0 ? 0 : -1;
 }

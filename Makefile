@@ -126,7 +126,7 @@ HOST_LIB_OBJ := $(filter-out build/host/obj/main.o,$(HOST_OBJ))
 HOST_TESTS   := build/host/test_text build/host/test_layout \
                 build/host/test_browser build/host/test_input \
                 build/host/test_url build/host/test_charset build/host/test_html build/host/test_html_arena \
-                build/host/test_foundation build/host/test_image \
+                build/host/test_async_load build/host/test_foundation build/host/test_image \
                 build/host/test_table build/host/test_form \
                 build/host/test_bookmarks build/host/test_render \
                 build/host/test_textsize build/host/test_theme \

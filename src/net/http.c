@@ -1,4 +1,5 @@
 #include "platform/dmfm.h"
+#include "platform/stackless.h"
 #include "net/http.h"
 
 #include "net/cookie.h"
@@ -47,27 +48,6 @@ struct net_ctx {
     bool insecure;
 };
 
-struct bio_ctx {
-    int fd;
-    int64_t deadline_ms;
-};
-
-struct tls_conn {
-    mbedtls_ssl_context ssl;
-    mbedtls_ssl_config conf;
-    struct bio_ctx bio;
-    bool active;
-};
-
-struct stream {
-    int fd;
-    bool tls;
-    mbedtls_ssl_context *ssl;
-    int64_t deadline_ms;
-    int timeout_ms;
-    char error[200];
-};
-
 static void set_err(char *err, size_t errlen, const char *fmt, ...)
 {
     if (err == NULL || errlen == 0) {
@@ -101,43 +81,6 @@ static void format_timeout_ms(int timeout_ms, char *out, size_t cap)
         }
     } else {
         snprintf(out, cap, "%d ms", timeout_ms);
-    }
-}
-
-static int remaining_ms(int64_t deadline)
-{
-    int64_t rem = deadline - now_ms();
-    if (rem <= 0) {
-        return 0;
-    }
-    if (rem > 600000) {
-        return 600000;
-    }
-    return (int)rem;
-}
-
-/* Returns 1 ready, 0 timeout, -1 error. */
-static int wait_fd(int fd, short events, int64_t deadline)
-{
-    for (;;) {
-        int rem = remaining_ms(deadline);
-        if (rem <= 0) {
-            return 0;
-        }
-        struct pollfd pfd;
-        pfd.fd = fd;
-        pfd.events = events;
-        pfd.revents = 0;
-        int r = poll(&pfd, 1, rem);
-        if (r > 0) {
-            return 1;
-        }
-        if (r == 0) {
-            return 0;
-        }
-        if (errno != EINTR) {
-            return -1;
-        }
     }
 }
 
@@ -281,420 +224,6 @@ void net_free(struct net_ctx *ctx)
     DMFM_FREE(ctx);
 }
 
-static int connect_host(const struct url *u, int timeout_ms, char *err, size_t errlen)
-{
-    char port[16];
-    snprintf(port, sizeof(port), "%d", u->port);
-
-    struct addrinfo hints;
-    dmfm_memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    struct addrinfo *res = NULL;
-    int gai = getaddrinfo(u->host, port, &hints, &res);
-    if (gai != 0) {
-        set_err(err, errlen, "cannot resolve %s: %s", u->host, gai_strerror(gai));
-        return -1;
-    }
-
-    int fd = -1;
-    int last_errno = ECONNREFUSED;
-    for (struct addrinfo *ai = res; ai != NULL; ai = ai->ai_next) {
-        int s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-        if (s < 0) {
-            last_errno = errno;
-            continue;
-        }
-        int flags = fcntl(s, F_GETFL, 0);
-        if (flags >= 0) {
-            fcntl(s, F_SETFL, flags | O_NONBLOCK);
-        }
-        int64_t deadline = now_ms() + timeout_ms;
-        int rc = connect(s, ai->ai_addr, ai->ai_addrlen);
-        if (rc != 0) {
-            if (errno == EINPROGRESS) {
-                int w = wait_fd(s, POLLOUT, deadline);
-                if (w == 1) {
-                    int soerr = 0;
-                    socklen_t slen = sizeof(soerr);
-                    if (getsockopt(s, SOL_SOCKET, SO_ERROR, &soerr, &slen) == 0 && soerr == 0) {
-                        rc = 0;
-                    } else {
-                        last_errno = soerr != 0 ? soerr : errno;
-                    }
-                } else if (w == 0) {
-                    last_errno = ETIMEDOUT;
-                } else {
-                    last_errno = errno;
-                }
-            } else {
-                last_errno = errno;
-            }
-        }
-        if (rc == 0) {
-            fd = s;
-            break;
-        }
-        close(s);
-    }
-    freeaddrinfo(res);
-    if (fd < 0) {
-        if (last_errno == ETIMEDOUT) {
-            char tbuf[32];
-            format_timeout_ms(timeout_ms, tbuf, sizeof(tbuf));
-            set_err(err, errlen, "cannot connect to %s:%d: timed out after %s",
-                    u->host, u->port, tbuf);
-        } else {
-            set_err(err, errlen, "cannot connect to %s:%d: %s", u->host, u->port,
-                    strerror(last_errno));
-        }
-        return -1;
-    }
-    return fd;
-}
-
-static int bio_send(void *p, const unsigned char *buf, size_t len)
-{
-    struct bio_ctx *b = p;
-    int w = wait_fd(b->fd, POLLOUT, b->deadline_ms);
-    if (w == 0) {
-        return MBEDTLS_ERR_SSL_TIMEOUT;
-    }
-    if (w < 0) {
-        return MBEDTLS_ERR_NET_SEND_FAILED;
-    }
-    ssize_t n = send(b->fd, buf, len, MSG_NOSIGNAL);
-    if (n < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
-            return MBEDTLS_ERR_SSL_WANT_WRITE;
-        }
-        return MBEDTLS_ERR_NET_SEND_FAILED;
-    }
-    return (int)n;
-}
-
-static int bio_recv(void *p, unsigned char *buf, size_t len)
-{
-    struct bio_ctx *b = p;
-    int w = wait_fd(b->fd, POLLIN, b->deadline_ms);
-    if (w == 0) {
-        return MBEDTLS_ERR_SSL_TIMEOUT;
-    }
-    if (w < 0) {
-        return MBEDTLS_ERR_NET_RECV_FAILED;
-    }
-    ssize_t n = recv(b->fd, buf, len, 0);
-    if (n < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
-            return MBEDTLS_ERR_SSL_WANT_READ;
-        }
-        return MBEDTLS_ERR_NET_RECV_FAILED;
-    }
-    return (int)n;
-}
-
-static void tls_stop(struct tls_conn *conn)
-{
-    if (!conn->active) {
-        return;
-    }
-    (void)mbedtls_ssl_close_notify(&conn->ssl);
-    mbedtls_ssl_free(&conn->ssl);
-    mbedtls_ssl_config_free(&conn->conf);
-    conn->active = false;
-}
-
-static int tls_start(struct net_ctx *ctx, int fd, const char *host, int64_t deadline_ms,
-                     int timeout_ms, struct tls_conn *conn, char *err, size_t errlen)
-{
-    dmfm_memset(conn, 0, sizeof(*conn));
-    if (!ctx->tls_ready) {
-        set_err(err, errlen, "TLS unavailable: %s",
-                ctx->tls_error[0] ? ctx->tls_error : "no CA bundle");
-        return -1;
-    }
-
-    mbedtls_ssl_init(&conn->ssl);
-    mbedtls_ssl_config_init(&conn->conf);
-    conn->bio.fd = fd;
-    conn->bio.deadline_ms = deadline_ms;
-
-    int ret = mbedtls_ssl_config_defaults(&conn->conf, MBEDTLS_SSL_IS_CLIENT,
-                                          MBEDTLS_SSL_TRANSPORT_STREAM,
-                                          MBEDTLS_SSL_PRESET_DEFAULT);
-    if (ret != 0) {
-        char mbuf[128];
-        mbed_error_string(ret, mbuf, sizeof(mbuf));
-        set_err(err, errlen, "TLS config failed: %s", mbuf);
-        goto fail;
-    }
-
-    mbedtls_ssl_conf_authmode(&conn->conf,
-                              ctx->insecure ? MBEDTLS_SSL_VERIFY_NONE : MBEDTLS_SSL_VERIFY_REQUIRED);
-    mbedtls_ssl_conf_ca_chain(&conn->conf, &ctx->ca, NULL);
-    mbedtls_ssl_conf_rng(&conn->conf, mbedtls_ctr_drbg_random, &ctx->ctr_drbg);
-    mbedtls_ssl_conf_min_tls_version(&conn->conf, MBEDTLS_SSL_VERSION_TLS1_2);
-
-    ret = mbedtls_ssl_setup(&conn->ssl, &conn->conf);
-    if (ret != 0) {
-        char mbuf[128];
-        mbed_error_string(ret, mbuf, sizeof(mbuf));
-        set_err(err, errlen, "TLS setup failed: %s", mbuf);
-        goto fail;
-    }
-    ret = mbedtls_ssl_set_hostname(&conn->ssl, host);
-    if (ret != 0) {
-        set_err(err, errlen, "TLS hostname setup failed");
-        goto fail;
-    }
-    mbedtls_ssl_set_bio(&conn->ssl, &conn->bio, bio_send, bio_recv, NULL);
-
-    while ((ret = mbedtls_ssl_handshake(&conn->ssl)) != 0) {
-        if (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE ||
-            ret == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) {
-            if (remaining_ms(deadline_ms) <= 0) {
-                char tbuf[32];
-                format_timeout_ms(timeout_ms, tbuf, sizeof(tbuf));
-                set_err(err, errlen, "TLS handshake timed out after %s", tbuf);
-                goto fail;
-            }
-            continue;
-        }
-        break;
-    }
-    if (ret != 0) {
-        if (ret == MBEDTLS_ERR_SSL_TIMEOUT) {
-            char tbuf[32];
-            format_timeout_ms(timeout_ms, tbuf, sizeof(tbuf));
-            set_err(err, errlen, "TLS handshake timed out after %s", tbuf);
-            goto fail;
-        }
-        uint32_t flags = mbedtls_ssl_get_verify_result(&conn->ssl);
-        if (flags != 0 && !ctx->insecure) {
-            char info[256];
-            mbedtls_x509_crt_verify_info(info, sizeof(info), "", flags);
-            clean_info(info);
-            set_err(err, errlen, "certificate verification failed: %s", info);
-        } else {
-            char mbuf[128];
-            mbed_error_string(ret, mbuf, sizeof(mbuf));
-            set_err(err, errlen, "TLS handshake failed: %s", mbuf);
-        }
-        goto fail;
-    }
-    if (!ctx->insecure) {
-        uint32_t flags = mbedtls_ssl_get_verify_result(&conn->ssl);
-        if (flags != 0) {
-            char info[256];
-            mbedtls_x509_crt_verify_info(info, sizeof(info), "", flags);
-            clean_info(info);
-            set_err(err, errlen, "certificate verification failed: %s", info);
-            goto fail;
-        }
-    }
-    conn->active = true;
-    log_info("TLS %s: %s", host, mbedtls_ssl_get_version(&conn->ssl));
-    return 0;
-
-fail:
-    mbedtls_ssl_free(&conn->ssl);
-    mbedtls_ssl_config_free(&conn->conf);
-    conn->active = false;
-    return -1;
-}
-
-static void stream_set_error(struct stream *st, const char *fmt, ...)
-{
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(st->error, sizeof(st->error), fmt, ap);
-    va_end(ap);
-}
-
-static void stream_set_timeout_error(struct stream *st)
-{
-    char tbuf[32];
-    format_timeout_ms(st->timeout_ms, tbuf, sizeof(tbuf));
-    stream_set_error(st, "timed out after %s", tbuf);
-}
-
-static int stream_read(struct stream *st, unsigned char *buf, size_t len)
-{
-    for (;;) {
-        int rem = remaining_ms(st->deadline_ms);
-        if (rem <= 0) {
-            stream_set_timeout_error(st);
-            return -1;
-        }
-        if (!st->tls) {
-            int w = wait_fd(st->fd, POLLIN, st->deadline_ms);
-            if (w == 0) {
-                stream_set_timeout_error(st);
-                return -1;
-            }
-            if (w < 0) {
-                stream_set_error(st, "poll failed: %s", strerror(errno));
-                return -1;
-            }
-            ssize_t n = recv(st->fd, buf, len, 0);
-            if (n >= 0) {
-                return (int)n;
-            }
-            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
-                continue;
-            }
-            stream_set_error(st, "recv failed: %s", strerror(errno));
-            return -1;
-        }
-        int ret = mbedtls_ssl_read(st->ssl, buf, len);
-        if (ret > 0) {
-            return ret;
-        }
-        if (ret == 0 || ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
-            return 0;
-        }
-        if (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
-            int w = wait_fd(st->fd, ret == MBEDTLS_ERR_SSL_WANT_READ ? POLLIN : POLLOUT,
-                            st->deadline_ms);
-            if (w <= 0) {
-                if (w == 0) {
-                    stream_set_timeout_error(st);
-                } else {
-                    stream_set_error(st, "poll failed: %s", strerror(errno));
-                }
-                return -1;
-            }
-            continue;
-        }
-        if (ret == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) {
-            continue;
-        }
-        if (ret == MBEDTLS_ERR_SSL_TIMEOUT) {
-            stream_set_timeout_error(st);
-            return -1;
-        }
-        char mbuf[128];
-        mbed_error_string(ret, mbuf, sizeof(mbuf));
-        stream_set_error(st, "TLS read failed: %s", mbuf);
-        return -1;
-    }
-}
-
-static int stream_write_all(struct stream *st, const unsigned char *buf, size_t len)
-{
-    size_t off = 0;
-    while (off < len) {
-        int rem = remaining_ms(st->deadline_ms);
-        if (rem <= 0) {
-            stream_set_timeout_error(st);
-            return -1;
-        }
-        if (!st->tls) {
-            int w = wait_fd(st->fd, POLLOUT, st->deadline_ms);
-            if (w == 0) {
-                stream_set_timeout_error(st);
-                return -1;
-            }
-            if (w < 0) {
-                stream_set_error(st, "poll failed: %s", strerror(errno));
-                return -1;
-            }
-            ssize_t n = send(st->fd, buf + off, len - off, MSG_NOSIGNAL);
-            if (n > 0) {
-                off += (size_t)n;
-                continue;
-            }
-            if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
-                continue;
-            }
-            stream_set_error(st, "send failed: %s", strerror(errno));
-            return -1;
-        }
-        int ret = mbedtls_ssl_write(st->ssl, buf + off, len - off);
-        if (ret > 0) {
-            off += (size_t)ret;
-            continue;
-        }
-        if (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
-            int w = wait_fd(st->fd, ret == MBEDTLS_ERR_SSL_WANT_READ ? POLLIN : POLLOUT,
-                            st->deadline_ms);
-            if (w <= 0) {
-                if (w == 0) {
-                    stream_set_timeout_error(st);
-                } else {
-                    stream_set_error(st, "poll failed: %s", strerror(errno));
-                }
-                return -1;
-            }
-            continue;
-        }
-        if (ret == MBEDTLS_ERR_SSL_TIMEOUT) {
-            stream_set_timeout_error(st);
-            return -1;
-        }
-        char mbuf[128];
-        mbed_error_string(ret, mbuf, sizeof(mbuf));
-        stream_set_error(st, "TLS write failed: %s", mbuf);
-        return -1;
-    }
-    return 0;
-}
-
-static int read_exact(struct stream *st, unsigned char *buf, size_t len, char *err, size_t errlen)
-{
-    size_t off = 0;
-    while (off < len) {
-        int r = stream_read(st, buf + off, len - off);
-        if (r > 0) {
-            off += (size_t)r;
-        } else if (r == 0) {
-            set_err(err, errlen, "connection closed early");
-            return -1;
-        } else {
-            set_err(err, errlen, "%s", st->error);
-            return -1;
-        }
-    }
-    return 0;
-}
-
-static int read_headers(struct stream *st, char **out, char *err, size_t errlen)
-{
-    char *buf = dmfm_malloc(MAX_HEADER_BYTES + 1);
-    if (buf == NULL) {
-        set_err(err, errlen, "out of memory");
-        return -1;
-    }
-    size_t len = 0;
-    while (len < MAX_HEADER_BYTES) {
-        unsigned char ch;
-        int r = stream_read(st, &ch, 1);
-        if (r <= 0) {
-            if (r == 0) {
-                set_err(err, errlen, "connection closed before response headers");
-            } else {
-                set_err(err, errlen, "%s", st->error);
-            }
-            DMFM_FREE(buf);
-            return -1;
-        }
-        buf[len++] = (char)ch;
-        if (len >= 4 && memcmp(buf + len - 4, "\r\n\r\n", 4) == 0) {
-            buf[len] = '\0';
-            *out = buf;
-            return 0;
-        }
-        if (len >= 2 && buf[len - 2] == '\n' && buf[len - 1] == '\n') {
-            buf[len] = '\0';
-            *out = buf;
-            return 0;
-        }
-    }
-    set_err(err, errlen, "response headers too large");
-    DMFM_FREE(buf);
-    return -1;
-}
-
 static char *trim(char *s)
 {
     while (*s == ' ' || *s == '\t') {
@@ -737,25 +266,6 @@ static int append_bytes(unsigned char **body, size_t *len, size_t *cap,
     return 0;
 }
 
-static int body_sink_write(unsigned char **body, size_t *len, size_t *cap,
-                           size_t max_body, bool streaming,
-                           const struct http_response_policy *policy,
-                           const unsigned char *data, size_t n, char *err,
-                           size_t errlen)
-{
-    if (streaming) {
-        if (policy == NULL || policy->on_write == NULL) {
-            set_err(err, errlen, "streaming sink unavailable");
-            return -1;
-        }
-        if (n == 0) {
-            return 0;
-        }
-        return policy->on_write(policy->ctx, data, n, err, errlen);
-    }
-    return append_bytes(body, len, cap, data, n, max_body, err, errlen);
-}
-
 static void format_host_header(const struct url *u, char *out, size_t cap)
 {
     char host[300];
@@ -772,415 +282,1300 @@ static void format_host_header(const struct url *u, char *out, size_t cap)
     }
 }
 
-static int do_request(struct net_ctx *ctx, const struct url *u,
-                      enum http_method method, const char *req_content_type,
-                      const char *req_body, size_t req_body_len,
-                      const struct http_opts *opts,
-                      const struct http_response_policy *policy,
-                      const char *current_url, struct http_response *resp,
-                      char **redirect_out, char *err, size_t errlen)
+struct bio_ctx {
+    int fd;
+};
+
+struct tls_conn {
+    mbedtls_ssl_context ssl;
+    mbedtls_ssl_config conf;
+    struct bio_ctx bio;
+    bool active;
+};
+
+struct http_job {
+    struct sl_task task;
+    int result;
+    bool finished;
+
+    struct net_ctx *ctx;
+    int timeout_ms;
+    size_t max_body;
+    struct http_response_policy policy;
+    bool has_policy;
+    char errbuf[256];
+
+    char *current;
+    enum http_method req_method;
+    const char *req_ct;
+    const char *req_body;
+    size_t req_body_len;
+    char *ct_own;
+    unsigned char *body_own;
+    int hop;
+
+    struct url u;
+    struct addrinfo *addrs;
+    struct addrinfo *ai;
+    int fd;
+    int connect_socket;
+    bool connect_ok;
+    int last_errno;
+    int64_t connect_deadline;
+    int64_t deadline;
+    struct tls_conn tls;
+    bool tls_contexts;
+    bool use_tls;
+
+    unsigned char inbuf[4096];
+    size_t in_len;
+    size_t in_pos;
+
+    char *header;
+    size_t header_len;
+    char *request;
+    size_t request_len;
+    size_t send_pos;
+
+    struct http_response resp;
+    size_t body_cap;
+    size_t body_pos;
+    size_t body_remaining;
+    bool chunked;
+    bool streaming;
+    long long content_length;
+    char chunk_line[128];
+    size_t chunk_line_len;
+    int64_t budget_deadline;
+};
+
+
+static void http_close_connection(struct http_job *job)
 {
-    dmfm_memset(resp, 0, sizeof(*resp));
-    if (redirect_out != NULL) {
-        *redirect_out = NULL;
+    if (job->addrs != NULL) {
+        freeaddrinfo(job->addrs);
+        job->addrs = NULL;
     }
+    job->ai = NULL;
+    if (job->tls_contexts) {
+        if (job->tls.active) {
+            (void)mbedtls_ssl_close_notify(&job->tls.ssl);
+        }
+        mbedtls_ssl_free(&job->tls.ssl);
+        mbedtls_ssl_config_free(&job->tls.conf);
+        job->tls_contexts = false;
+        job->tls.active = false;
+    }
+    if (job->fd >= 0) {
+        close(job->fd);
+        job->fd = -1;
+    }
+    if (job->request != NULL) {
+        DMFM_FREE(job->request);
+        job->request = NULL;
+    }
+    job->request_len = 0;
+    job->send_pos = 0;
+    if (job->header != NULL) {
+        DMFM_FREE(job->header);
+        job->header = NULL;
+    }
+    job->header_len = 0;
+    job->in_len = 0;
+    job->in_pos = 0;
+    job->use_tls = false;
+}
 
-    int timeout_ms = opts->timeout_ms > 0 ? opts->timeout_ms : ctx->timeout_ms;
-    size_t max_body = opts->max_body > 0 ? opts->max_body : DEFAULT_MAX_BODY;
+static void http_stream_timeout(struct http_job *job)
+{
+    char tbuf[32];
+    format_timeout_ms(job->timeout_ms, tbuf, sizeof(tbuf));
+    set_err(job->errbuf, sizeof(job->errbuf), "timed out after %s", tbuf);
+}
 
-    int fd = connect_host(u, timeout_ms, err, errlen);
-    if (fd < 0) {
+static int bio_send(void *p, const unsigned char *buf, size_t len)
+{
+    struct bio_ctx *b = p;
+    ssize_t n = send(b->fd, buf, len, MSG_NOSIGNAL);
+    if (n >= 0) {
+        return (int)n;
+    }
+    if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+        return MBEDTLS_ERR_SSL_WANT_WRITE;
+    }
+    return MBEDTLS_ERR_NET_SEND_FAILED;
+}
+
+static int bio_recv(void *p, unsigned char *buf, size_t len)
+{
+    struct bio_ctx *b = p;
+    ssize_t n = recv(b->fd, buf, len, 0);
+    if (n >= 0) {
+        return (int)n;
+    }
+    if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+        return MBEDTLS_ERR_SSL_WANT_READ;
+    }
+    return MBEDTLS_ERR_NET_RECV_FAILED;
+}
+
+static int http_tls_prepare(struct http_job *job, const char *host)
+{
+    if (!job->ctx->tls_ready) {
+        set_err(job->errbuf, sizeof(job->errbuf), "TLS unavailable: %s",
+                job->ctx->tls_error[0] ? job->ctx->tls_error : "no CA bundle");
         return -1;
     }
+    dmfm_memset(&job->tls, 0, sizeof(job->tls));
+    mbedtls_ssl_init(&job->tls.ssl);
+    mbedtls_ssl_config_init(&job->tls.conf);
+    job->tls_contexts = true;
+    job->tls.bio.fd = job->fd;
 
-    int64_t deadline = now_ms() + timeout_ms;
-    struct tls_conn tls;
-    dmfm_memset(&tls, 0, sizeof(tls));
-    bool use_tls = strcmp(u->scheme, "https") == 0;
-    if (use_tls) {
-        if (tls_start(ctx, fd, u->host, deadline, timeout_ms, &tls, err, errlen) != 0) {
-            close(fd);
+    int ret = mbedtls_ssl_config_defaults(&job->tls.conf, MBEDTLS_SSL_IS_CLIENT,
+                                          MBEDTLS_SSL_TRANSPORT_STREAM,
+                                          MBEDTLS_SSL_PRESET_DEFAULT);
+    if (ret != 0) {
+        char mbuf[128];
+        mbed_error_string(ret, mbuf, sizeof(mbuf));
+        set_err(job->errbuf, sizeof(job->errbuf), "TLS config failed: %s", mbuf);
+        return -1;
+    }
+    mbedtls_ssl_conf_authmode(&job->tls.conf,
+                              job->ctx->insecure ? MBEDTLS_SSL_VERIFY_NONE
+                                                 : MBEDTLS_SSL_VERIFY_REQUIRED);
+    mbedtls_ssl_conf_ca_chain(&job->tls.conf, &job->ctx->ca, NULL);
+    mbedtls_ssl_conf_rng(&job->tls.conf, mbedtls_ctr_drbg_random,
+                         &job->ctx->ctr_drbg);
+    mbedtls_ssl_conf_min_tls_version(&job->tls.conf, MBEDTLS_SSL_VERSION_TLS1_2);
+
+    ret = mbedtls_ssl_setup(&job->tls.ssl, &job->tls.conf);
+    if (ret != 0) {
+        char mbuf[128];
+        mbed_error_string(ret, mbuf, sizeof(mbuf));
+        set_err(job->errbuf, sizeof(job->errbuf), "TLS setup failed: %s", mbuf);
+        return -1;
+    }
+    ret = mbedtls_ssl_set_hostname(&job->tls.ssl, host);
+    if (ret != 0) {
+        set_err(job->errbuf, sizeof(job->errbuf), "TLS hostname setup failed");
+        return -1;
+    }
+    mbedtls_ssl_set_bio(&job->tls.ssl, &job->tls.bio, bio_send, bio_recv, NULL);
+    return 0;
+}
+
+/* Returns bytes > 0, 0 for EOF, -2 for would-block (sets *want), or -1. */
+static int http_stream_read(struct http_job *job, unsigned char *buf, size_t len,
+                            int *want)
+{
+    if (!job->use_tls) {
+        ssize_t n = recv(job->fd, buf, len, 0);
+        if (n >= 0) {
+            return (int)n;
+        }
+        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+            *want = POLLIN;
+            return -2;
+        }
+        set_err(job->errbuf, sizeof(job->errbuf), "recv failed: %s",
+                strerror(errno));
+        return -1;
+    }
+    for (;;) {
+        int ret = mbedtls_ssl_read(&job->tls.ssl, buf, len);
+        if (ret > 0) {
+            return ret;
+        }
+        if (ret == 0 || ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
+            return 0;
+        }
+        if (ret == MBEDTLS_ERR_SSL_WANT_READ ||
+            ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            *want = ret == MBEDTLS_ERR_SSL_WANT_READ ? POLLIN : POLLOUT;
+            return -2;
+        }
+        if (ret == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) {
+            continue;
+        }
+        if (ret == MBEDTLS_ERR_SSL_TIMEOUT) {
+            http_stream_timeout(job);
             return -1;
         }
+        char mbuf[128];
+        mbed_error_string(ret, mbuf, sizeof(mbuf));
+        set_err(job->errbuf, sizeof(job->errbuf), "TLS read failed: %s", mbuf);
+        return -1;
     }
+}
 
-    char *header = NULL;
-    struct stream st;
-    dmfm_memset(&st, 0, sizeof(st));
-    st.fd = fd;
-    st.tls = use_tls;
-    st.ssl = use_tls ? &tls.ssl : NULL;
-    st.deadline_ms = deadline;
-    st.timeout_ms = timeout_ms;
+/* Returns bytes > 0, -2 for would-block (sets *want), or -1. */
+static int http_stream_write(struct http_job *job, const unsigned char *buf,
+                             size_t len, int *want)
+{
+    if (!job->use_tls) {
+        ssize_t n = send(job->fd, buf, len, MSG_NOSIGNAL);
+        if (n > 0) {
+            return (int)n;
+        }
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
+            *want = POLLOUT;
+            return -2;
+        }
+        set_err(job->errbuf, sizeof(job->errbuf), "send failed: %s",
+                errno != 0 ? strerror(errno) : "connection closed");
+        return -1;
+    }
+    for (;;) {
+        int ret = mbedtls_ssl_write(&job->tls.ssl, buf, len);
+        if (ret > 0) {
+            return ret;
+        }
+        if (ret == MBEDTLS_ERR_SSL_WANT_READ ||
+            ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            *want = ret == MBEDTLS_ERR_SSL_WANT_READ ? POLLIN : POLLOUT;
+            return -2;
+        }
+        if (ret == MBEDTLS_ERR_SSL_TIMEOUT) {
+            http_stream_timeout(job);
+            return -1;
+        }
+        char mbuf[128];
+        mbed_error_string(ret, mbuf, sizeof(mbuf));
+        set_err(job->errbuf, sizeof(job->errbuf), "TLS write failed: %s", mbuf);
+        return -1;
+    }
+}
 
-    char host_header[340];
-    format_host_header(u, host_header, sizeof(host_header));
-    const char *path = u->path[0] != '\0' ? u->path : "/";
+static bool http_budget_expired(const struct http_job *job)
+{
+    return job->budget_deadline > 0 && now_ms() >= job->budget_deadline;
+}
 
-    bool is_post = method == HTTP_METHOD_POST;
-    const char *ct = req_content_type;
-    if (ct == NULL || ct[0] == '\0') {
-        ct = "application/x-www-form-urlencoded";
+static bool http_header_complete(const struct http_job *job)
+{
+    size_t len = job->header_len;
+    if (len >= 4 && memcmp(job->header + len - 4, "\r\n\r\n", 4) == 0) {
+        return true;
     }
-    char cookie_value[NET_COOKIE_HEADER_MAX];
-    char cookie_line[NET_COOKIE_HEADER_MAX + 16];
-    size_t cookie_len = net_cookie_build_header(&ctx->cookies, u->host, path, use_tls,
-                                                cookie_value, sizeof(cookie_value));
-    if (cookie_len > 0) {
-        snprintf(cookie_line, sizeof(cookie_line), "Cookie: %s\r\n", cookie_value);
-    } else {
-        cookie_line[0] = '\0';
+    return len >= 2 && job->header[len - 2] == '\n' &&
+           job->header[len - 1] == '\n';
+}
+
+struct http_job *http_job_start(struct net_ctx *ctx, enum http_method method,
+                                const char *url, const char *content_type,
+                                const char *body, size_t body_len,
+                                const struct http_opts *opts,
+                                const struct http_response_policy *policy,
+                                char *err, size_t errlen)
+{
+    if (err != NULL && errlen > 0) {
+        err[0] = '\0';
     }
-    size_t req_cap = strlen(path) + strlen(host_header) + strlen(ct) +
-                     strlen(cookie_line) + 256;
-    char *request = dmfm_malloc(req_cap);
-    if (request == NULL) {
-        set_err(err, errlen, "out of memory");
-        goto fail;
+    if (ctx == NULL || url == NULL) {
+        set_err(err, errlen, "invalid request");
+        return NULL;
     }
-    int req_len;
-    if (is_post) {
-        req_len = snprintf(request, req_cap,
-                           "POST %s HTTP/1.1\r\n"
-                           "Host: %s\r\n"
-                           "User-Agent: NaviNet/" NAVINET_VERSION
-                           " (Miyoo Mini Plus; HTML 3.2)\r\n"
-                           "Accept: text/html, text/plain;q=0.9, */*;q=0.1\r\n"
-                           "Accept-Encoding: identity\r\n"
-                           "%s"
-                           "Content-Type: %s\r\n"
-                           "Content-Length: %zu\r\n"
-                           "Connection: close\r\n"
-                           "\r\n",
-                           path, host_header, cookie_line, ct, req_body_len);
-    } else {
-        req_len = snprintf(request, req_cap,
-                           "GET %s HTTP/1.1\r\n"
-                           "Host: %s\r\n"
-                           "User-Agent: NaviNet/" NAVINET_VERSION
-                           " (Miyoo Mini Plus; HTML 3.2)\r\n"
-                           "Accept: text/html, text/plain;q=0.9, */*;q=0.1\r\n"
-                           "Accept-Encoding: identity\r\n"
-                           "%s"
-                           "Connection: close\r\n"
-                           "\r\n",
-                           path, host_header, cookie_line);
+    if (method != HTTP_METHOD_GET && method != HTTP_METHOD_POST) {
+        set_err(err, errlen, "unsupported HTTP method");
+        return NULL;
     }
-    if (req_len < 0 || (size_t)req_len >= req_cap) {
-        set_err(err, errlen, "request is too long");
-        DMFM_FREE(request);
-        goto fail;
-    }
-    if (stream_write_all(&st, (const unsigned char *)request, (size_t)req_len) != 0) {
-        set_err(err, errlen, "%s", st.error);
-        DMFM_FREE(request);
-        goto fail;
-    }
-    DMFM_FREE(request);
-    if (is_post && req_body_len > 0) {
-        if (req_body == NULL) {
+    const char *ct = NULL;
+    if (method == HTTP_METHOD_POST) {
+        if (body_len > 0 && body == NULL) {
             set_err(err, errlen, "missing request body");
-            goto fail;
+            return NULL;
         }
-        if (stream_write_all(&st, (const unsigned char *)req_body, req_body_len) != 0) {
-            set_err(err, errlen, "%s", st.error);
-            goto fail;
+        ct = (content_type != NULL && content_type[0] != '\0')
+                 ? content_type
+                 : "application/x-www-form-urlencoded";
+        if (strchr(ct, '\r') != NULL || strchr(ct, '\n') != NULL) {
+            set_err(err, errlen, "invalid Content-Type");
+            return NULL;
         }
     }
 
-    if (read_headers(&st, &header, err, errlen) != 0) {
-        goto fail;
+    struct http_job *job = dmfm_calloc(1, sizeof(*job));
+    if (job == NULL) {
+        set_err(err, errlen, "out of memory");
+        return NULL;
     }
-
-    /* Status line. */
-    char *line_end = strchr(header, '\n');
-    if (line_end == NULL) {
-        set_err(err, errlen, "malformed HTTP response");
-        goto fail;
-    }
-    char *p = line_end + 1;
-    if (line_end > header && line_end[-1] == '\r') {
-        line_end[-1] = '\0';
-    } else {
-        *line_end = '\0';
-    }
-    if (strncmp(header, "HTTP/", 5) != 0) {
-        set_err(err, errlen, "not an HTTP response");
-        goto fail;
-    }
-    char *sp = strchr(header, ' ');
-    if (sp == NULL) {
-        set_err(err, errlen, "malformed HTTP status line");
-        goto fail;
-    }
-    int status = atoi(sp + 1);
-    if (status < 100 || status > 999) {
-        set_err(err, errlen, "invalid HTTP status code");
-        goto fail;
-    }
-    resp->status = status;
-
-    char location[URL_MAX];
-    location[0] = '\0';
-    char content_encoding[64];
-    content_encoding[0] = '\0';
-    long long content_length = -1;
-    bool chunked = false;
-
-    while (*p != '\0') {
-        char *next = strchr(p, '\n');
-        if (next == NULL) {
-            break;
+    sl_task_init(&job->task);
+    job->ctx = ctx;
+    job->timeout_ms = ctx->timeout_ms;
+    job->max_body = DEFAULT_MAX_BODY;
+    if (opts != NULL) {
+        if (opts->timeout_ms > 0) {
+            job->timeout_ms = opts->timeout_ms;
         }
-        char *end = next;
-        if (end > p && end[-1] == '\r') {
-            end--;
+        if (opts->max_body > 0) {
+            job->max_body = opts->max_body;
         }
-        *end = '\0';
-        if (*p == '\0') {
-            break;
-        }
-        char *colon = strchr(p, ':');
-        if (colon != NULL) {
-            *colon = '\0';
-            char *name = trim(p);
-            char *value = trim(colon + 1);
-            if (strcasecmp(name, "content-type") == 0) {
-                DMFM_FREE(resp->content_type);
-                resp->content_type = dmfm_strdup(value);
-            } else if (strcasecmp(name, "content-disposition") == 0) {
-                DMFM_FREE(resp->content_disposition);
-                resp->content_disposition = dmfm_strdup(value);
-            } else if (strcasecmp(name, "location") == 0) {
-                snprintf(location, sizeof(location), "%s", value);
-            } else if (strcasecmp(name, "content-length") == 0) {
-                char *endp = NULL;
-                long long v = strtoll(value, &endp, 10);
-                if (endp != value && v >= 0) {
-                    content_length = v;
-                }
-            } else if (strcasecmp(name, "transfer-encoding") == 0) {
-                if (strcasestr(value, "chunked") != NULL) {
-                    chunked = true;
-                }
-            } else if (strcasecmp(name, "content-encoding") == 0) {
-                snprintf(content_encoding, sizeof(content_encoding), "%s", value);
-            } else if (strcasecmp(name, "set-cookie") == 0) {
-                net_cookie_jar_store(&ctx->cookies, u->host, path, use_tls, value);
-            }
-        }
-        p = next + 1;
     }
-    DMFM_FREE(header);
-    header = NULL;
-
-    bool is_redirect = (status == 301 || status == 302 || status == 303 ||
-                        status == 307 || status == 308);
-    if (is_redirect && location[0] != '\0') {
-        if (redirect_out != NULL) {
-            *redirect_out = dmfm_strdup(location);
-            if (*redirect_out == NULL) {
+    if (policy != NULL) {
+        job->policy = *policy;
+        job->has_policy = true;
+    }
+    job->req_method = method;
+    job->fd = -1;
+    job->current = dmfm_strdup(url);
+    if (job->current == NULL) {
+        http_job_free(job);
+        set_err(err, errlen, "out of memory");
+        return NULL;
+    }
+    if (method == HTTP_METHOD_POST) {
+        job->ct_own = dmfm_strdup(ct);
+        if (job->ct_own == NULL) {
+            http_job_free(job);
+            set_err(err, errlen, "out of memory");
+            return NULL;
+        }
+        job->req_ct = job->ct_own;
+        if (body_len > 0) {
+            job->body_own = dmfm_malloc(body_len);
+            if (job->body_own == NULL) {
+                http_job_free(job);
                 set_err(err, errlen, "out of memory");
-                goto fail;
+                return NULL;
             }
-        }
-        goto done;
-    }
-
-    if (content_encoding[0] != '\0' && strcasecmp(content_encoding, "identity") != 0) {
-        set_err(err, errlen, "unsupported Content-Encoding: %s", content_encoding);
-        goto fail;
-    }
-
-    bool streaming = false;
-    if (policy != NULL && policy->on_headers != NULL) {
-        int mode = policy->on_headers(policy->ctx, current_url, resp, err, errlen);
-        if (mode < 0) {
-            goto fail;
-        }
-        streaming = mode != 0;
-        if (streaming && policy->on_write == NULL) {
-            set_err(err, errlen, "streaming sink unavailable");
-            goto fail;
+            dmfm_memcpy(job->body_own, body, body_len);
+            job->req_body = (const char *)job->body_own;
+            job->req_body_len = body_len;
         }
     }
+    return job;
+}
 
-    unsigned char *body = NULL;
-    size_t body_len = 0;
-    size_t body_cap = 0;
+const struct sl_task *http_job_task(const struct http_job *job)
+{
+    return job != NULL ? &job->task : NULL;
+}
 
-    if (chunked) {
-        for (;;) {
-            char line[128];
-            size_t ll = 0;
-            for (;;) {
-                unsigned char ch;
-                int r = stream_read(&st, &ch, 1);
-                if (r <= 0) {
-                    set_err(err, errlen, "%s", r == 0 ? "connection closed in chunked body" : st.error);
-                    DMFM_FREE(body);
-                    goto fail;
+static int http_job_step_inner(struct http_job *job)
+{
+    SL_BEGIN(&job->task);
+    for (;;) {
+        if (job->hop >= MAX_REDIRECTS) {
+            set_err(job->errbuf, sizeof(job->errbuf), "too many redirects");
+            return SL_ERROR;
+        }
+        if (url_parse_absolute(job->current, &job->u, job->errbuf,
+                               sizeof(job->errbuf)) != 0) {
+            return SL_ERROR;
+        }
+        if (!url_is_http(&job->u)) {
+            set_err(job->errbuf, sizeof(job->errbuf), "unsupported scheme: %s",
+                    job->u.scheme);
+            return SL_ERROR;
+        }
+        job->use_tls = strcmp(job->u.scheme, "https") == 0;
+
+        char port[16];
+        snprintf(port, sizeof(port), "%d", job->u.port);
+        struct addrinfo hints;
+        dmfm_memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        int gai = getaddrinfo(job->u.host, port, &hints, &job->addrs);
+        if (gai != 0) {
+            set_err(job->errbuf, sizeof(job->errbuf), "cannot resolve %s: %s",
+                    job->u.host, gai_strerror(gai));
+            return SL_ERROR;
+        }
+
+        job->fd = -1;
+        job->last_errno = ECONNREFUSED;
+        for (job->ai = job->addrs; job->ai != NULL; job->ai = job->ai->ai_next) {
+            job->connect_socket = socket(job->ai->ai_family, job->ai->ai_socktype,
+                                         job->ai->ai_protocol);
+            if (job->connect_socket < 0) {
+                job->last_errno = errno;
+                continue;
+            }
+            int flags = fcntl(job->connect_socket, F_GETFL, 0);
+            if (flags >= 0) {
+                fcntl(job->connect_socket, F_SETFL, flags | O_NONBLOCK);
+            }
+            job->connect_deadline = now_ms() + job->timeout_ms;
+            int rc = connect(job->connect_socket, job->ai->ai_addr,
+                             job->ai->ai_addrlen);
+            job->connect_ok = rc == 0;
+            if (rc != 0 && errno == EINPROGRESS) {
+                for (;;) {
+                    if (now_ms() >= job->connect_deadline) {
+                        job->last_errno = ETIMEDOUT;
+                        break;
+                    }
+                    struct pollfd pfd;
+                    pfd.fd = job->connect_socket;
+                    pfd.events = POLLOUT;
+                    pfd.revents = 0;
+                    int pr = poll(&pfd, 1, 0);
+                    if (pr > 0) {
+                        int soerr = 0;
+                        socklen_t slen = sizeof(soerr);
+                        if (getsockopt(job->connect_socket, SOL_SOCKET, SO_ERROR,
+                                       &soerr, &slen) == 0 &&
+                            soerr == 0) {
+                            job->connect_ok = true;
+                        } else {
+                            job->last_errno = soerr != 0 ? soerr : errno;
+                        }
+                        break;
+                    }
+                    if (pr < 0 && errno != EINTR) {
+                        job->last_errno = errno;
+                        break;
+                    }
+                    SL_WAIT_FD(&job->task, job->connect_socket, POLLOUT,
+                               job->connect_deadline);
                 }
-                if (ch == '\n') {
+            } else if (rc != 0) {
+                job->last_errno = errno;
+            }
+            if (job->connect_ok) {
+                job->fd = job->connect_socket;
+                break;
+            }
+            close(job->connect_socket);
+            job->connect_socket = -1;
+        }
+        if (job->addrs != NULL) {
+            freeaddrinfo(job->addrs);
+            job->addrs = NULL;
+        }
+        job->ai = NULL;
+        if (job->fd < 0) {
+            if (job->last_errno == ETIMEDOUT) {
+                char tbuf[32];
+                format_timeout_ms(job->timeout_ms, tbuf, sizeof(tbuf));
+                set_err(job->errbuf, sizeof(job->errbuf),
+                        "cannot connect to %s:%d: timed out after %s",
+                        job->u.host, job->u.port, tbuf);
+            } else {
+                set_err(job->errbuf, sizeof(job->errbuf),
+                        "cannot connect to %s:%d: %s", job->u.host, job->u.port,
+                        strerror(job->last_errno));
+            }
+            return SL_ERROR;
+        }
+
+        job->deadline = now_ms() + job->timeout_ms;
+        if (job->use_tls) {
+            if (http_tls_prepare(job, job->u.host) != 0) {
+                return SL_ERROR;
+            }
+            int ret = 0;
+            for (;;) {
+                ret = mbedtls_ssl_handshake(&job->tls.ssl);
+                if (ret == 0) {
                     break;
                 }
-                if (ch != '\r' && ll + 1 < sizeof(line)) {
-                    line[ll++] = (char)ch;
+                if (ret == MBEDTLS_ERR_SSL_WANT_READ ||
+                    ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
+                    if (now_ms() >= job->deadline) {
+                        char tbuf[32];
+                        format_timeout_ms(job->timeout_ms, tbuf, sizeof(tbuf));
+                        set_err(job->errbuf, sizeof(job->errbuf),
+                                "TLS handshake timed out after %s", tbuf);
+                        return SL_ERROR;
+                    }
+                    short ev = ret == MBEDTLS_ERR_SSL_WANT_READ ? POLLIN : POLLOUT;
+                    SL_WAIT_FD(&job->task, job->fd, ev, job->deadline);
+                    continue;
                 }
-            }
-            line[ll] = '\0';
-            char *semi = strchr(line, ';');
-            if (semi != NULL) {
-                *semi = '\0';
-            }
-            char *endp = NULL;
-            unsigned long chunk = strtoul(line, &endp, 16);
-            if (endp == line) {
-                set_err(err, errlen, "invalid chunk size");
-                DMFM_FREE(body);
-                goto fail;
-            }
-            if (chunk == 0) {
+                if (ret == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) {
+                    continue;
+                }
                 break;
             }
-            if (!streaming) {
-                if (chunk > max_body - body_len) {
-                    set_err(err, errlen, "page too large");
-                    DMFM_FREE(body);
-                    goto fail;
-                }
-                if (body_len + chunk + 2 > body_cap) {
-                    size_t new_cap = body_cap ? body_cap : 1024;
-                    while (new_cap < body_len + chunk + 2) {
-                        new_cap *= 2;
+            if (ret != 0) {
+                if (ret == MBEDTLS_ERR_SSL_TIMEOUT) {
+                    char tbuf[32];
+                    format_timeout_ms(job->timeout_ms, tbuf, sizeof(tbuf));
+                    set_err(job->errbuf, sizeof(job->errbuf),
+                            "TLS handshake timed out after %s", tbuf);
+                } else {
+                    uint32_t flags = mbedtls_ssl_get_verify_result(&job->tls.ssl);
+                    if (flags != 0 && !job->ctx->insecure) {
+                        char info[256];
+                        mbedtls_x509_crt_verify_info(info, sizeof(info), "", flags);
+                        clean_info(info);
+                        set_err(job->errbuf, sizeof(job->errbuf),
+                                "certificate verification failed: %s", info);
+                    } else {
+                        char mbuf[128];
+                        mbed_error_string(ret, mbuf, sizeof(mbuf));
+                        set_err(job->errbuf, sizeof(job->errbuf),
+                                "TLS handshake failed: %s", mbuf);
                     }
-                    if (new_cap > max_body + 2) {
-                        new_cap = max_body + 2;
-                    }
-                    unsigned char *nb = dmfm_realloc(body, new_cap);
-                    if (nb == NULL) {
-                        set_err(err, errlen, "out of memory");
-                        DMFM_FREE(body);
-                        goto fail;
-                    }
-                    body = nb;
-                    body_cap = new_cap;
                 }
-                if (read_exact(&st, body + body_len, chunk, err, errlen) != 0) {
-                    DMFM_FREE(body);
-                    goto fail;
+                return SL_ERROR;
+            }
+            if (!job->ctx->insecure) {
+                uint32_t flags = mbedtls_ssl_get_verify_result(&job->tls.ssl);
+                if (flags != 0) {
+                    char info[256];
+                    mbedtls_x509_crt_verify_info(info, sizeof(info), "", flags);
+                    clean_info(info);
+                    set_err(job->errbuf, sizeof(job->errbuf),
+                            "certificate verification failed: %s", info);
+                    return SL_ERROR;
                 }
-                body_len += chunk;
+            }
+            job->tls.active = true;
+            log_info("TLS %s: %s", job->u.host,
+                     mbedtls_ssl_get_version(&job->tls.ssl));
+        }
+
+        char host_header[340];
+        format_host_header(&job->u, host_header, sizeof(host_header));
+        const char *path = job->u.path[0] != '\0' ? job->u.path : "/";
+        const char *ct = job->req_ct;
+        if (ct == NULL || ct[0] == '\0') {
+            ct = "application/x-www-form-urlencoded";
+        }
+        char cookie_value[NET_COOKIE_HEADER_MAX];
+        char cookie_line[NET_COOKIE_HEADER_MAX + 16];
+        size_t cookie_len = net_cookie_build_header(
+            &job->ctx->cookies, job->u.host, path, job->use_tls, cookie_value,
+            sizeof(cookie_value));
+        if (cookie_len > 0) {
+            snprintf(cookie_line, sizeof(cookie_line), "Cookie: %s\r\n", cookie_value);
+        } else {
+            cookie_line[0] = '\0';
+        }
+        size_t req_cap = strlen(path) + strlen(host_header) + strlen(ct) +
+                         strlen(cookie_line) + 256;
+        job->request = dmfm_malloc(req_cap);
+        if (job->request == NULL) {
+            set_err(job->errbuf, sizeof(job->errbuf), "out of memory");
+            return SL_ERROR;
+        }
+        int req_len;
+        if (job->req_method == HTTP_METHOD_POST) {
+            req_len = snprintf(job->request, req_cap,
+                               "POST %s HTTP/1.1\r\n"
+                               "Host: %s\r\n"
+                               "User-Agent: NaviNet/" NAVINET_VERSION
+                               " (Miyoo Mini Plus; HTML 3.2)\r\n"
+                               "Accept: text/html, text/plain;q=0.9, */*;q=0.1\r\n"
+                               "Accept-Encoding: identity\r\n"
+                               "%s"
+                               "Content-Type: %s\r\n"
+                               "Content-Length: %zu\r\n"
+                               "Connection: close\r\n"
+                               "\r\n",
+                               path, host_header, cookie_line, ct, job->req_body_len);
+        } else {
+            req_len = snprintf(job->request, req_cap,
+                               "GET %s HTTP/1.1\r\n"
+                               "Host: %s\r\n"
+                               "User-Agent: NaviNet/" NAVINET_VERSION
+                               " (Miyoo Mini Plus; HTML 3.2)\r\n"
+                               "Accept: text/html, text/plain;q=0.9, */*;q=0.1\r\n"
+                               "Accept-Encoding: identity\r\n"
+                               "%s"
+                               "Connection: close\r\n"
+                               "\r\n",
+                               path, host_header, cookie_line);
+        }
+        if (req_len < 0 || (size_t)req_len >= req_cap) {
+            set_err(job->errbuf, sizeof(job->errbuf), "request is too long");
+            return SL_ERROR;
+        }
+        job->request_len = (size_t)req_len;
+        job->send_pos = 0;
+        while (job->send_pos < job->request_len) {
+            if (now_ms() >= job->deadline) {
+                http_stream_timeout(job);
+                return SL_ERROR;
+            }
+            int want = 0;
+            int n = http_stream_write(
+                job, (const unsigned char *)job->request + job->send_pos,
+                job->request_len - job->send_pos, &want);
+            if (n == -2) {
+                SL_WAIT_FD(&job->task, job->fd, (short)want, job->deadline);
+                continue;
+            }
+            if (n < 0) {
+                return SL_ERROR;
+            }
+            job->send_pos += (size_t)n;
+            if (http_budget_expired(job)) {
+                SL_PAUSE(&job->task);
+            }
+        }
+        DMFM_FREE(job->request);
+        job->request = NULL;
+        if (job->req_method == HTTP_METHOD_POST && job->req_body_len > 0) {
+            job->send_pos = 0;
+            while (job->send_pos < job->req_body_len) {
+                if (now_ms() >= job->deadline) {
+                    http_stream_timeout(job);
+                    return SL_ERROR;
+                }
+                int want = 0;
+                int n = http_stream_write(
+                    job, (const unsigned char *)job->req_body + job->send_pos,
+                    job->req_body_len - job->send_pos, &want);
+                if (n == -2) {
+                    SL_WAIT_FD(&job->task, job->fd, (short)want, job->deadline);
+                    continue;
+                }
+                if (n < 0) {
+                    return SL_ERROR;
+                }
+                job->send_pos += (size_t)n;
+                if (http_budget_expired(job)) {
+                    SL_PAUSE(&job->task);
+                }
+            }
+        }
+
+        job->header = dmfm_malloc(MAX_HEADER_BYTES + 1);
+        if (job->header == NULL) {
+            set_err(job->errbuf, sizeof(job->errbuf), "out of memory");
+            return SL_ERROR;
+        }
+        job->header_len = 0;
+        for (;;) {
+            if (http_header_complete(job)) {
+                break;
+            }
+            if (job->header_len >= MAX_HEADER_BYTES) {
+                set_err(job->errbuf, sizeof(job->errbuf),
+                        "response headers too large");
+                return SL_ERROR;
+            }
+            if (job->in_pos >= job->in_len) {
+                if (now_ms() >= job->deadline) {
+                    http_stream_timeout(job);
+                    return SL_ERROR;
+                }
+                int want = 0;
+                int n = http_stream_read(job, job->inbuf, sizeof(job->inbuf), &want);
+                if (n == -2) {
+                    SL_WAIT_FD(&job->task, job->fd, (short)want, job->deadline);
+                    continue;
+                }
+                if (n < 0) {
+                    return SL_ERROR;
+                }
+                if (n == 0) {
+                    set_err(job->errbuf, sizeof(job->errbuf),
+                            "connection closed before response headers");
+                    return SL_ERROR;
+                }
+                job->in_len = (size_t)n;
+                job->in_pos = 0;
+            }
+            while (job->in_pos < job->in_len &&
+                   job->header_len < MAX_HEADER_BYTES) {
+                char ch = (char)job->inbuf[job->in_pos++];
+                job->header[job->header_len++] = ch;
+                if (http_header_complete(job)) {
+                    break;
+                }
+            }
+            if (http_header_complete(job)) {
+                break;
+            }
+            if (job->header_len >= MAX_HEADER_BYTES) {
+                set_err(job->errbuf, sizeof(job->errbuf),
+                        "response headers too large");
+                return SL_ERROR;
+            }
+            if (http_budget_expired(job)) {
+                SL_PAUSE(&job->task);
+            }
+        }
+        job->header[job->header_len] = '\0';
+
+        char *line_end = strchr(job->header, '\n');
+        if (line_end == NULL) {
+            set_err(job->errbuf, sizeof(job->errbuf), "malformed HTTP response");
+            return SL_ERROR;
+        }
+        char *p = line_end + 1;
+        if (line_end > job->header && line_end[-1] == '\r') {
+            line_end[-1] = '\0';
+        } else {
+            *line_end = '\0';
+        }
+        if (strncmp(job->header, "HTTP/", 5) != 0) {
+            set_err(job->errbuf, sizeof(job->errbuf), "not an HTTP response");
+            return SL_ERROR;
+        }
+        char *sp = strchr(job->header, ' ');
+        if (sp == NULL) {
+            set_err(job->errbuf, sizeof(job->errbuf),
+                    "malformed HTTP status line");
+            return SL_ERROR;
+        }
+        int status = atoi(sp + 1);
+        if (status < 100 || status > 999) {
+            set_err(job->errbuf, sizeof(job->errbuf), "invalid HTTP status code");
+            return SL_ERROR;
+        }
+        job->resp.status = status;
+        const char *path_hdr = job->u.path[0] != '\0' ? job->u.path : "/";
+
+        char location[URL_MAX];
+        location[0] = '\0';
+        char content_encoding[64];
+        content_encoding[0] = '\0';
+        long long content_length = -1;
+        bool chunked = false;
+        while (*p != '\0') {
+            char *next = strchr(p, '\n');
+            if (next == NULL) {
+                break;
+            }
+            char *end = next;
+            if (end > p && end[-1] == '\r') {
+                end--;
+            }
+            *end = '\0';
+            if (*p == '\0') {
+                break;
+            }
+            char *colon = strchr(p, ':');
+            if (colon != NULL) {
+                *colon = '\0';
+                char *name = trim(p);
+                char *value = trim(colon + 1);
+                if (strcasecmp(name, "content-type") == 0) {
+                    DMFM_FREE(job->resp.content_type);
+                    job->resp.content_type = dmfm_strdup(value);
+                } else if (strcasecmp(name, "content-disposition") == 0) {
+                    DMFM_FREE(job->resp.content_disposition);
+                    job->resp.content_disposition = dmfm_strdup(value);
+                } else if (strcasecmp(name, "location") == 0) {
+                    snprintf(location, sizeof(location), "%s", value);
+                } else if (strcasecmp(name, "content-length") == 0) {
+                    char *endp = NULL;
+                    long long v = strtoll(value, &endp, 10);
+                    if (endp != value && v >= 0) {
+                        content_length = v;
+                    }
+                } else if (strcasecmp(name, "transfer-encoding") == 0) {
+                    if (strcasestr(value, "chunked") != NULL) {
+                        chunked = true;
+                    }
+                } else if (strcasecmp(name, "content-encoding") == 0) {
+                    snprintf(content_encoding, sizeof(content_encoding), "%s", value);
+                } else if (strcasecmp(name, "set-cookie") == 0) {
+                    net_cookie_jar_store(&job->ctx->cookies, job->u.host, path_hdr,
+                                         job->use_tls, value);
+                }
+            }
+            p = next + 1;
+        }
+        DMFM_FREE(job->header);
+        job->header = NULL;
+        job->header_len = 0;
+
+        bool is_redirect = (status == 301 || status == 302 || status == 303 ||
+                            status == 307 || status == 308);
+        if (is_redirect && location[0] != '\0') {
+            int redirect_status = job->resp.status;
+            struct url next;
+            if (url_resolve(job->current, location, &next, job->errbuf,
+                            sizeof(job->errbuf)) != 0) {
+                return SL_ERROR;
+            }
+            char next_str[URL_MAX];
+            if (url_to_string(&next, next_str, sizeof(next_str)) != 0) {
+                set_err(job->errbuf, sizeof(job->errbuf),
+                        "redirect URL is too long");
+                return SL_ERROR;
+            }
+            char *new_current = dmfm_strdup(next_str);
+            if (new_current == NULL) {
+                set_err(job->errbuf, sizeof(job->errbuf), "out of memory");
+                return SL_ERROR;
+            }
+            DMFM_FREE(job->current);
+            job->current = new_current;
+            if (redirect_status == 303 ||
+                ((redirect_status == 301 || redirect_status == 302) &&
+                 job->req_method == HTTP_METHOD_POST)) {
+                job->req_method = HTTP_METHOD_GET;
+                job->req_body = NULL;
+                job->req_body_len = 0;
+                job->req_ct = NULL;
+            }
+            http_response_free(&job->resp);
+            http_close_connection(job);
+            job->hop++;
+            continue;
+        }
+
+        if (content_encoding[0] != '\0' &&
+            strcasecmp(content_encoding, "identity") != 0) {
+            set_err(job->errbuf, sizeof(job->errbuf),
+                    "unsupported Content-Encoding: %s", content_encoding);
+            return SL_ERROR;
+        }
+
+        job->streaming = false;
+        if (job->has_policy && job->policy.on_headers != NULL) {
+            int mode = job->policy.on_headers(job->policy.ctx, job->current,
+                                               &job->resp, job->errbuf,
+                                               sizeof(job->errbuf));
+            if (mode < 0) {
+                return SL_ERROR;
+            }
+            job->streaming = mode != 0;
+            if (job->streaming && job->policy.on_write == NULL) {
+                set_err(job->errbuf, sizeof(job->errbuf),
+                        "streaming sink unavailable");
+                return SL_ERROR;
+            }
+        }
+        job->chunked = chunked;
+        job->content_length = content_length;
+        job->body_cap = 0;
+        job->body_pos = 0;
+        job->body_remaining = 0;
+
+        if (job->chunked) {
+            for (;;) {
+                job->chunk_line_len = 0;
+                for (;;) {
+                    if (job->in_pos >= job->in_len) {
+                        if (now_ms() >= job->deadline) {
+                            http_stream_timeout(job);
+                            return SL_ERROR;
+                        }
+                        int want = 0;
+                        int n = http_stream_read(job, job->inbuf,
+                                                 sizeof(job->inbuf), &want);
+                        if (n == -2) {
+                            SL_WAIT_FD(&job->task, job->fd, (short)want,
+                                       job->deadline);
+                            continue;
+                        }
+                        if (n < 0) {
+                            return SL_ERROR;
+                        }
+                        if (n == 0) {
+                            set_err(job->errbuf, sizeof(job->errbuf),
+                                    "connection closed in chunked body");
+                            return SL_ERROR;
+                        }
+                        job->in_len = (size_t)n;
+                        job->in_pos = 0;
+                    }
+                    unsigned char ch = job->inbuf[job->in_pos++];
+                    if (ch == '\n') {
+                        break;
+                    }
+                    if (ch != '\r' &&
+                        job->chunk_line_len + 1 < sizeof(job->chunk_line)) {
+                        job->chunk_line[job->chunk_line_len++] = (char)ch;
+                    }
+                    if (http_budget_expired(job)) {
+                        SL_PAUSE(&job->task);
+                    }
+                }
+                job->chunk_line[job->chunk_line_len] = '\0';
+                char *semi = strchr(job->chunk_line, ';');
+                if (semi != NULL) {
+                    *semi = '\0';
+                }
+                char *endp = NULL;
+                unsigned long chunk = strtoul(job->chunk_line, &endp, 16);
+                if (endp == job->chunk_line) {
+                    set_err(job->errbuf, sizeof(job->errbuf),
+                            "invalid chunk size");
+                    return SL_ERROR;
+                }
+                if (chunk == 0) {
+                    break;
+                }
+                if (!job->streaming &&
+                    (size_t)chunk > job->max_body - job->resp.body_len) {
+                    set_err(job->errbuf, sizeof(job->errbuf), "page too large");
+                    return SL_ERROR;
+                }
+                job->body_remaining = (size_t)chunk;
+                while (job->body_remaining > 0) {
+                    if (job->in_pos >= job->in_len) {
+                        if (now_ms() >= job->deadline) {
+                            http_stream_timeout(job);
+                            return SL_ERROR;
+                        }
+                        int want = 0;
+                        int n = http_stream_read(job, job->inbuf,
+                                                 sizeof(job->inbuf), &want);
+                        if (n == -2) {
+                            SL_WAIT_FD(&job->task, job->fd, (short)want,
+                                       job->deadline);
+                            continue;
+                        }
+                        if (n < 0) {
+                            return SL_ERROR;
+                        }
+                        if (n == 0) {
+                            set_err(job->errbuf, sizeof(job->errbuf),
+                                    "connection closed early");
+                            return SL_ERROR;
+                        }
+                        job->in_len = (size_t)n;
+                        job->in_pos = 0;
+                    }
+                    size_t avail = job->in_len - job->in_pos;
+                    if (avail > job->body_remaining) {
+                        avail = job->body_remaining;
+                    }
+                    if (job->streaming) {
+                        if (job->policy.on_write(job->policy.ctx,
+                                                 job->inbuf + job->in_pos,
+                                                 avail, job->errbuf,
+                                                 sizeof(job->errbuf)) != 0) {
+                            return SL_ERROR;
+                        }
+                    } else if (append_bytes(&job->resp.body, &job->resp.body_len,
+                                            &job->body_cap,
+                                            job->inbuf + job->in_pos, avail,
+                                            job->max_body, job->errbuf,
+                                            sizeof(job->errbuf)) != 0) {
+                        return SL_ERROR;
+                    }
+                    job->in_pos += avail;
+                    job->body_remaining -= avail;
+                    if (http_budget_expired(job)) {
+                        SL_PAUSE(&job->task);
+                    }
+                }
+                job->body_remaining = 2;
+                while (job->body_remaining > 0) {
+                    if (job->in_pos >= job->in_len) {
+                        if (now_ms() >= job->deadline) {
+                            http_stream_timeout(job);
+                            return SL_ERROR;
+                        }
+                        int want = 0;
+                        int n = http_stream_read(job, job->inbuf,
+                                                 sizeof(job->inbuf), &want);
+                        if (n == -2) {
+                            SL_WAIT_FD(&job->task, job->fd, (short)want,
+                                       job->deadline);
+                            continue;
+                        }
+                        if (n < 0) {
+                            return SL_ERROR;
+                        }
+                        if (n == 0) {
+                            set_err(job->errbuf, sizeof(job->errbuf),
+                                    "connection closed early");
+                            return SL_ERROR;
+                        }
+                        job->in_len = (size_t)n;
+                        job->in_pos = 0;
+                    }
+                    size_t avail = job->in_len - job->in_pos;
+                    if (avail > job->body_remaining) {
+                        avail = job->body_remaining;
+                    }
+                    job->in_pos += avail;
+                    job->body_remaining -= avail;
+                }
+            }
+            if (!job->streaming) {
+                if (job->resp.body == NULL) {
+                    job->resp.body = dmfm_calloc(1, 1);
+                    if (job->resp.body == NULL) {
+                        set_err(job->errbuf, sizeof(job->errbuf),
+                                "out of memory");
+                        return SL_ERROR;
+                    }
+                } else {
+                    job->resp.body[job->resp.body_len] = '\0';
+                }
+            }
+        } else if (job->content_length >= 0) {
+            if ((unsigned long long)job->content_length >
+                (unsigned long long)(size_t)-1) {
+                set_err(job->errbuf, sizeof(job->errbuf), "page too large");
+                return SL_ERROR;
+            }
+            if (job->streaming) {
+                job->body_remaining = (size_t)job->content_length;
+                while (job->body_remaining > 0) {
+                    if (job->in_pos >= job->in_len) {
+                        if (now_ms() >= job->deadline) {
+                            http_stream_timeout(job);
+                            return SL_ERROR;
+                        }
+                        int want = 0;
+                        int n = http_stream_read(job, job->inbuf,
+                                                 sizeof(job->inbuf), &want);
+                        if (n == -2) {
+                            SL_WAIT_FD(&job->task, job->fd, (short)want,
+                                       job->deadline);
+                            continue;
+                        }
+                        if (n < 0) {
+                            return SL_ERROR;
+                        }
+                        if (n == 0) {
+                            set_err(job->errbuf, sizeof(job->errbuf),
+                                    "connection closed early");
+                            return SL_ERROR;
+                        }
+                        job->in_len = (size_t)n;
+                        job->in_pos = 0;
+                    }
+                    size_t avail = job->in_len - job->in_pos;
+                    if (avail > job->body_remaining) {
+                        avail = job->body_remaining;
+                    }
+                    if (job->policy.on_write(job->policy.ctx,
+                                             job->inbuf + job->in_pos, avail,
+                                             job->errbuf,
+                                             sizeof(job->errbuf)) != 0) {
+                        return SL_ERROR;
+                    }
+                    job->in_pos += avail;
+                    job->body_remaining -= avail;
+                    if (http_budget_expired(job)) {
+                        SL_PAUSE(&job->task);
+                    }
+                }
             } else {
-                size_t remaining = (size_t)chunk;
-                while (remaining > 0) {
-                    unsigned char tmp[4096];
-                    size_t take = remaining < sizeof(tmp) ? remaining : sizeof(tmp);
-                    if (read_exact(&st, tmp, take, err, errlen) != 0) {
-                        goto fail;
+                if ((unsigned long long)job->content_length >
+                    (unsigned long long)job->max_body) {
+                    set_err(job->errbuf, sizeof(job->errbuf),
+                            "page too large (%lld bytes)", job->content_length);
+                    return SL_ERROR;
+                }
+                job->resp.body = dmfm_malloc((size_t)job->content_length + 1);
+                if (job->resp.body == NULL) {
+                    set_err(job->errbuf, sizeof(job->errbuf), "out of memory");
+                    return SL_ERROR;
+                }
+                job->body_pos = 0;
+                job->body_remaining = (size_t)job->content_length;
+                while (job->body_remaining > 0) {
+                    if (job->in_pos >= job->in_len) {
+                        if (now_ms() >= job->deadline) {
+                            http_stream_timeout(job);
+                            return SL_ERROR;
+                        }
+                        int want = 0;
+                        int n = http_stream_read(job, job->inbuf,
+                                                 sizeof(job->inbuf), &want);
+                        if (n == -2) {
+                            SL_WAIT_FD(&job->task, job->fd, (short)want,
+                                       job->deadline);
+                            continue;
+                        }
+                        if (n < 0) {
+                            return SL_ERROR;
+                        }
+                        if (n == 0) {
+                            set_err(job->errbuf, sizeof(job->errbuf),
+                                    "connection closed early");
+                            return SL_ERROR;
+                        }
+                        job->in_len = (size_t)n;
+                        job->in_pos = 0;
                     }
-                    if (body_sink_write(&body, &body_len, &body_cap, max_body,
-                                        streaming, policy, tmp, take, err,
-                                        errlen) != 0) {
-                        goto fail;
+                    size_t avail = job->in_len - job->in_pos;
+                    if (avail > job->body_remaining) {
+                        avail = job->body_remaining;
                     }
-                    remaining -= take;
+                    dmfm_memcpy(job->resp.body + job->body_pos,
+                                job->inbuf + job->in_pos, avail);
+                    job->in_pos += avail;
+                    job->body_pos += avail;
+                    job->body_remaining -= avail;
+                    if (http_budget_expired(job)) {
+                        SL_PAUSE(&job->task);
+                    }
                 }
-            }
-            unsigned char crlf[2];
-            if (read_exact(&st, crlf, 2, err, errlen) != 0) {
-                DMFM_FREE(body);
-                goto fail;
-            }
-        }
-        if (!streaming) {
-            if (body == NULL) {
-                body = dmfm_calloc(1, 1);
-            } else {
-                body[body_len] = '\0';
-            }
-        }
-    } else if (content_length >= 0) {
-        if ((unsigned long long)content_length > (unsigned long long)(size_t)-1) {
-            set_err(err, errlen, "page too large");
-            goto fail;
-        }
-        if (streaming) {
-            size_t remaining = (size_t)content_length;
-            while (remaining > 0) {
-                unsigned char tmp[4096];
-                size_t take = remaining < sizeof(tmp) ? remaining : sizeof(tmp);
-                if (read_exact(&st, tmp, take, err, errlen) != 0) {
-                    goto fail;
-                }
-                if (body_sink_write(&body, &body_len, &body_cap, max_body,
-                                    streaming, policy, tmp, take, err,
-                                    errlen) != 0) {
-                    goto fail;
-                }
-                remaining -= take;
+                job->resp.body[(size_t)job->content_length] = '\0';
+                job->resp.body_len = (size_t)job->content_length;
             }
         } else {
-            if ((unsigned long long)content_length > max_body) {
-                set_err(err, errlen, "page too large (%lld bytes)", content_length);
-                goto fail;
-            }
-            body = dmfm_malloc((size_t)content_length + 1);
-            if (body == NULL) {
-                set_err(err, errlen, "out of memory");
-                goto fail;
-            }
-            if (content_length > 0 &&
-                read_exact(&st, body, (size_t)content_length, err, errlen) != 0) {
-                DMFM_FREE(body);
-                goto fail;
-            }
-            body_len = (size_t)content_length;
-            body[body_len] = '\0';
-        }
-    } else {
-        for (;;) {
-            unsigned char tmp[4096];
-            int r = stream_read(&st, tmp, sizeof(tmp));
-            if (r > 0) {
-                if (body_sink_write(&body, &body_len, &body_cap, max_body,
-                                    streaming, policy, tmp, (size_t)r, err,
-                                    errlen) != 0) {
-                    DMFM_FREE(body);
-                    goto fail;
+            for (;;) {
+                if (job->in_pos >= job->in_len) {
+                    if (now_ms() >= job->deadline) {
+                        http_stream_timeout(job);
+                        return SL_ERROR;
+                    }
+                    int want = 0;
+                    int n = http_stream_read(job, job->inbuf,
+                                             sizeof(job->inbuf), &want);
+                    if (n == -2) {
+                        SL_WAIT_FD(&job->task, job->fd, (short)want,
+                                   job->deadline);
+                        continue;
+                    }
+                    if (n < 0) {
+                        return SL_ERROR;
+                    }
+                    if (n == 0) {
+                        break;
+                    }
+                    job->in_len = (size_t)n;
+                    job->in_pos = 0;
                 }
-            } else if (r == 0) {
-                break;
-            } else {
-                set_err(err, errlen, "%s", st.error);
-                DMFM_FREE(body);
-                goto fail;
+                size_t avail = job->in_len - job->in_pos;
+                if (job->streaming) {
+                    if (job->policy.on_write(job->policy.ctx,
+                                             job->inbuf + job->in_pos, avail,
+                                             job->errbuf,
+                                             sizeof(job->errbuf)) != 0) {
+                        return SL_ERROR;
+                    }
+                } else if (append_bytes(&job->resp.body, &job->resp.body_len,
+                                        &job->body_cap,
+                                        job->inbuf + job->in_pos, avail,
+                                        job->max_body, job->errbuf,
+                                        sizeof(job->errbuf)) != 0) {
+                    return SL_ERROR;
+                }
+                job->in_pos += avail;
+                if (http_budget_expired(job)) {
+                    SL_PAUSE(&job->task);
+                }
+            }
+            if (!job->streaming) {
+                if (job->resp.body == NULL) {
+                    job->resp.body = dmfm_calloc(1, 1);
+                    if (job->resp.body == NULL) {
+                        set_err(job->errbuf, sizeof(job->errbuf),
+                                "out of memory");
+                        return SL_ERROR;
+                    }
+                } else {
+                    job->resp.body[job->resp.body_len] = '\0';
+                }
             }
         }
-        if (!streaming) {
-            if (body == NULL) {
-                body = dmfm_calloc(1, 1);
+
+        job->resp.body_len = job->streaming ? 0 : job->resp.body_len;
+        job->resp.final_url = job->current;
+        job->current = NULL;
+        bool streamed = job->resp.body == NULL;
+        if (job->req_method == HTTP_METHOD_POST) {
+            if (streamed) {
+                log_info("HTTP POST %s -> %d (streamed)", job->resp.final_url,
+                         job->resp.status);
             } else {
-                body[body_len] = '\0';
+                log_info("HTTP POST %s -> %d (%zu bytes)", job->resp.final_url,
+                         job->resp.status, job->resp.body_len);
             }
+        } else if (streamed) {
+            log_info("HTTP %s -> %d (streamed)", job->resp.final_url,
+                     job->resp.status);
+        } else {
+            log_info("HTTP %s -> %d (%zu bytes)", job->resp.final_url,
+                     job->resp.status, job->resp.body_len);
         }
+        http_close_connection(job);
+        return SL_DONE;
     }
+    SL_END(&job->task);
+}
 
-    resp->body = body;
-    resp->body_len = body_len;
-
-done:
-    tls_stop(&tls);
-    close(fd);
-    return 0;
-
-fail:
-    if (header != NULL) {
-        DMFM_FREE(header);
+int http_job_step(struct http_job *job, int budget_ms)
+{
+    if (job == NULL) {
+        return SL_ERROR;
     }
-    tls_stop(&tls);
-    close(fd);
+    if (job->finished) {
+        return job->result;
+    }
+    job->budget_deadline = budget_ms > 0 ? now_ms() + budget_ms : 0;
+    int rc = http_job_step_inner(job);
+    if (rc != SL_PENDING) {
+        job->finished = true;
+        job->result = rc;
+        sl_task_set_run(&job->task);
+    }
+    return rc;
+}
+
+int http_job_take(struct http_job *job, struct http_response *resp, char *err,
+                  size_t errlen)
+{
+    if (resp != NULL) {
+        dmfm_memset(resp, 0, sizeof(*resp));
+    }
+    if (err != NULL && errlen > 0) {
+        err[0] = '\0';
+    }
+    if (job == NULL || !job->finished) {
+        set_err(err, errlen, "request is still pending");
+        return -1;
+    }
+    if (job->result == SL_DONE && resp != NULL) {
+        *resp = job->resp;
+        dmfm_memset(&job->resp, 0, sizeof(job->resp));
+        return 0;
+    }
+    if (job->errbuf[0] != '\0') {
+        set_err(err, errlen, "%s", job->errbuf);
+    } else if (job->result != SL_DONE) {
+        set_err(err, errlen, "request failed");
+    }
     return -1;
+}
+
+void http_job_free(struct http_job *job)
+{
+    if (job == NULL) {
+        return;
+    }
+    http_close_connection(job);
+    http_response_free(&job->resp);
+    DMFM_FREE(job->current);
+    DMFM_FREE(job->ct_own);
+    DMFM_FREE(job->body_own);
+    DMFM_FREE(job);
+}
+
+static int http_job_wait_sync(struct http_job *job)
+{
+    for (;;) {
+        int rc = http_job_step(job, 0);
+        if (rc != SL_PENDING) {
+            return rc;
+        }
+        const struct sl_task *task = http_job_task(job);
+        if (task->wait_kind == SL_WAIT_FD) {
+            int64_t now = now_ms();
+            int64_t rem = task->wait_deadline_ms - now;
+            if (rem < 0) {
+                rem = 0;
+            }
+            if (rem > 600000) {
+                rem = 600000;
+            }
+            struct pollfd pfd;
+            pfd.fd = task->wait_fd;
+            pfd.events = task->wait_events;
+            pfd.revents = 0;
+            int pr;
+            do {
+                pr = poll(&pfd, 1, (int)rem);
+            } while (pr < 0 && errno == EINTR);
+            if (pr < 0) {
+                set_err(job->errbuf, sizeof(job->errbuf), "poll failed: %s",
+                        strerror(errno));
+                job->finished = true;
+                job->result = SL_ERROR;
+                return SL_ERROR;
+            }
+        }
+    }
 }
 
 int http_request_ex(struct net_ctx *ctx, enum http_method method,
@@ -1189,129 +1584,25 @@ int http_request_ex(struct net_ctx *ctx, enum http_method method,
                     const struct http_response_policy *policy,
                     struct http_response *resp, char *err, size_t errlen)
 {
+    if (err != NULL && errlen > 0) {
+        err[0] = '\0';
+    }
+    if (resp != NULL) {
+        dmfm_memset(resp, 0, sizeof(*resp));
+    }
     if (ctx == NULL || url == NULL || resp == NULL) {
         set_err(err, errlen, "invalid request");
         return -1;
     }
-    if (method != HTTP_METHOD_GET && method != HTTP_METHOD_POST) {
-        set_err(err, errlen, "unsupported HTTP method");
+    struct http_job *job = http_job_start(ctx, method, url, content_type, body,
+                                          body_len, opts, policy, err, errlen);
+    if (job == NULL) {
         return -1;
     }
-    dmfm_memset(resp, 0, sizeof(*resp));
-
-    const char *req_body = NULL;
-    size_t req_body_len = 0;
-    const char *req_ct = NULL;
-    if (method == HTTP_METHOD_POST) {
-        if (body_len > 0 && body == NULL) {
-            set_err(err, errlen, "missing request body");
-            return -1;
-        }
-        req_ct = (content_type != NULL && content_type[0] != '\0')
-                     ? content_type
-                     : "application/x-www-form-urlencoded";
-        if (strchr(req_ct, '\r') != NULL || strchr(req_ct, '\n') != NULL) {
-            set_err(err, errlen, "invalid Content-Type");
-            return -1;
-        }
-        req_body = body;
-        req_body_len = body_len;
-    }
-
-    struct http_opts defaults;
-    dmfm_memset(&defaults, 0, sizeof(defaults));
-    defaults.timeout_ms = ctx->timeout_ms;
-    defaults.max_body = DEFAULT_MAX_BODY;
-    defaults.insecure = ctx->insecure;
-    if (opts == NULL) {
-        opts = &defaults;
-    }
-
-    char *current = dmfm_strdup(url);
-    if (current == NULL) {
-        set_err(err, errlen, "out of memory");
-        return -1;
-    }
-
-    enum http_method req_method = method;
-    for (int hop = 0; hop < MAX_REDIRECTS; hop++) {
-        struct url u;
-        if (url_parse_absolute(current, &u, err, errlen) != 0) {
-            DMFM_FREE(current);
-            return -1;
-        }
-        if (!url_is_http(&u)) {
-            set_err(err, errlen, "unsupported scheme: %s", u.scheme);
-            DMFM_FREE(current);
-            return -1;
-        }
-
-        struct http_response hop_resp;
-        char *location = NULL;
-        if (do_request(ctx, &u, req_method, req_ct, req_body, req_body_len, opts,
-                       policy, current, &hop_resp, &location, err, errlen) != 0) {
-            DMFM_FREE(current);
-            http_response_free(&hop_resp);
-            return -1;
-        }
-        if (location != NULL) {
-            int redirect_status = hop_resp.status;
-            struct url next;
-            if (url_resolve(current, location, &next, err, errlen) != 0) {
-                DMFM_FREE(location);
-                http_response_free(&hop_resp);
-                DMFM_FREE(current);
-                return -1;
-            }
-            char next_str[URL_MAX];
-            if (url_to_string(&next, next_str, sizeof(next_str)) != 0) {
-                set_err(err, errlen, "redirect URL is too long");
-                DMFM_FREE(location);
-                http_response_free(&hop_resp);
-                DMFM_FREE(current);
-                return -1;
-            }
-            DMFM_FREE(location);
-            http_response_free(&hop_resp);
-            DMFM_FREE(current);
-            current = dmfm_strdup(next_str);
-            if (current == NULL) {
-                set_err(err, errlen, "out of memory");
-                return -1;
-            }
-            if (redirect_status == 303 ||
-                ((redirect_status == 301 || redirect_status == 302) &&
-                 req_method == HTTP_METHOD_POST)) {
-                req_method = HTTP_METHOD_GET;
-                req_body = NULL;
-                req_body_len = 0;
-                req_ct = NULL;
-            }
-            continue;
-        }
-
-        *resp = hop_resp;
-        resp->final_url = current;
-        bool streamed = resp->body == NULL;
-        if (req_method == HTTP_METHOD_POST) {
-            if (streamed) {
-                log_info("HTTP POST %s -> %d (streamed)", resp->final_url, resp->status);
-            } else {
-                log_info("HTTP POST %s -> %d (%zu bytes)", resp->final_url,
-                         resp->status, resp->body_len);
-            }
-        } else if (streamed) {
-            log_info("HTTP %s -> %d (streamed)", resp->final_url, resp->status);
-        } else {
-            log_info("HTTP %s -> %d (%zu bytes)", resp->final_url, resp->status,
-                     resp->body_len);
-        }
-        return 0;
-    }
-
-    set_err(err, errlen, "too many redirects");
-    DMFM_FREE(current);
-    return -1;
+    (void)http_job_wait_sync(job);
+    int rc = http_job_take(job, resp, err, errlen);
+    http_job_free(job);
+    return rc;
 }
 
 int http_request(struct net_ctx *ctx, enum http_method method, const char *url,
@@ -1319,8 +1610,8 @@ int http_request(struct net_ctx *ctx, enum http_method method, const char *url,
                  const struct http_opts *opts, struct http_response *resp,
                  char *err, size_t errlen)
 {
-    return http_request_ex(ctx, method, url, content_type, body, body_len, opts, NULL,
-                           resp, err, errlen);
+    return http_request_ex(ctx, method, url, content_type, body, body_len, opts,
+                           NULL, resp, err, errlen);
 }
 
 int http_get(struct net_ctx *ctx, const char *url, const struct http_opts *opts,
@@ -1334,8 +1625,8 @@ int http_post(struct net_ctx *ctx, const char *url, const char *content_type,
               const char *body, size_t body_len, const struct http_opts *opts,
               struct http_response *resp, char *err, size_t errlen)
 {
-    return http_request(ctx, HTTP_METHOD_POST, url, content_type, body, body_len, opts,
-                        resp, err, errlen);
+    return http_request(ctx, HTTP_METHOD_POST, url, content_type, body, body_len,
+                        opts, resp, err, errlen);
 }
 
 void http_response_free(struct http_response *resp)

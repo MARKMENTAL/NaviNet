@@ -55,6 +55,12 @@ enum browser_request_method {
     BROWSER_METHOD_POST,
 };
 
+enum browser_activity {
+    BROWSER_ACTIVITY_NONE = 0,
+    BROWSER_ACTIVITY_LOADING,
+    BROWSER_ACTIVITY_DOWNLOADING,
+};
+
 struct browser_request {
     char url[BROWSER_URL_MAX];
     enum browser_request_method method;
@@ -109,6 +115,9 @@ struct browser {
     double status_until;
     double last_now;
     double script_now;
+    enum browser_activity activity;
+    char activity_label[96];
+    bool stop_requested;
 
     bool held_up;
     bool held_down;
@@ -181,6 +190,9 @@ void browser_commit_document(struct browser *b, struct document *doc);
 bool browser_take_request(struct browser *b, struct browser_request *out);
 bool browser_take_pending(struct browser *b, char *out, size_t outlen);
 void browser_show_status(struct browser *b, double now, const char *message);
+void browser_set_activity(struct browser *b, enum browser_activity activity,
+                          const char *label, double now);
+bool browser_take_stop_request(struct browser *b);
 void browser_open_editor(struct browser *b);
 bool browser_images_enabled(const struct browser *b);
 

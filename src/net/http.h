@@ -71,4 +71,23 @@ int http_post(struct net_ctx *ctx, const char *url, const char *content_type,
 
 void http_response_free(struct http_response *resp);
 
+/* Incremental (stackless) request driver used by the cooperative loader.
+ * http_job_start() copies the request URL/body and options; the policy is
+ * copied by value, but its context must remain alive until the job is freed.
+ * Step returns SL_PENDING while waiting, SL_DONE on a response, or SL_ERROR.
+ * A terminal job must be drained with http_job_take() before http_job_free(). */
+struct http_job;
+struct sl_task;
+struct http_job *http_job_start(struct net_ctx *ctx, enum http_method method,
+                                const char *url, const char *content_type,
+                                const char *body, size_t body_len,
+                                const struct http_opts *opts,
+                                const struct http_response_policy *policy,
+                                char *err, size_t errlen);
+int http_job_step(struct http_job *job, int budget_ms);
+const struct sl_task *http_job_task(const struct http_job *job);
+int http_job_take(struct http_job *job, struct http_response *resp, char *err,
+                  size_t errlen);
+void http_job_free(struct http_job *job);
+
 #endif

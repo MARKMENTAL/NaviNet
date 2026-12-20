@@ -44,4 +44,30 @@ struct document *load_offline_url_document(const char *url, bool images_enabled,
 int download_url_request(struct net_ctx *net, const char *url,
                          struct download_result *result, char *err, size_t errlen);
 
+/* Cooperative/stackless page loader and download jobs.  Existing synchronous
+ * functions above are thin drivers over these jobs so network pages, images,
+ * scripts and manual downloads can all run without blocking the UI. */
+struct sl_task;
+struct page_load_job;
+struct download_job;
+
+struct page_load_job *page_load_job_start(struct net_ctx *net, const char *url,
+                                          const struct load_request *request,
+                                          bool images_enabled, char *err,
+                                          size_t errlen);
+int page_load_job_step(struct page_load_job *job, int budget_ms);
+const struct sl_task *page_load_job_task(const struct page_load_job *job);
+const char *page_load_job_url(const struct page_load_job *job);
+int page_load_job_take(struct page_load_job *job, struct document **out, char *err,
+                       size_t errlen);
+void page_load_job_free(struct page_load_job *job);
+
+struct download_job *download_job_start(struct net_ctx *net, const char *url,
+                                        char *err, size_t errlen);
+int download_job_step(struct download_job *job, int budget_ms);
+const struct sl_task *download_job_task(const struct download_job *job);
+int download_job_take(struct download_job *job, struct download_result *result,
+                      char *err, size_t errlen);
+void download_job_free(struct download_job *job);
+
 #endif
