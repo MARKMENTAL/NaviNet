@@ -4,7 +4,9 @@
 #include "form/form.h"
 #include "html/html_parse.h"
 #include "layout/layout.h"
+#include "text/font.h"
 #include "ui/browser.h"
+#include "ui/theme.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -656,6 +658,166 @@ static void test_inline_selection_clipboard(void)
     browser_free(&b);
 }
 
+static void test_inline_block_cursor_newline(void)
+{
+    const char *html =
+        "<form action=\"/s\" method=\"get\">"
+        "<p><textarea name=\"t\" rows=\"3\" cols=\"10\">abcd</textarea></p>"
+        "<p><input type=\"text\" name=\"s\" value=\"xy\" size=\"10\"></p>"
+        "</form>";
+    struct document *doc = html_parse_document(html, strlen(html),
+                                               "https://example.com/newline",
+                                               "newline");
+    assert(doc != NULL && doc->nforms == 1);
+    struct form *form = doc->forms[0];
+    struct form_control *ta = find_named(form, "t");
+    struct form_control *single = find_named(form, "s");
+    assert(ta && single);
+
+    struct browser b;
+    browser_init(&b, doc, 640, 480);
+    click_control(&b, ta, 1.0);
+    assert(!b.editing && browser_inline_edit_active(&b));
+    for (int i = 0; i < 10; i++) {
+        send_key(&b, NK_LEFT, true, 1.1 + i * 0.01);
+        send_key(&b, NK_LEFT, false, 1.105 + i * 0.01);
+    }
+    assert(b.inline_edit_cursor == 0);
+
+    /* START in block-cursor mode inserts a newline at the cursor. */
+    send_key(&b, NK_START, true, 1.3);
+    send_key(&b, NK_START, false, 1.31);
+    assert(strcmp(browser_inline_edit_text(&b), "\nabcd") == 0);
+    assert(strchr(browser_inline_edit_text(&b), '\r') == NULL);
+    assert(b.inline_edit_cursor == 1);
+    assert(!b.inline_edit_selecting);
+    assert(b.inline_edit_nlines == 2);
+    assert(b.inline_edit_lines[0].start == 0 &&
+           b.inline_edit_lines[0].end == 0 &&
+           b.inline_edit_lines[0].next == 1);
+    assert(b.inline_edit_lines[1].start == 1 && b.inline_edit_lines[1].end == 5);
+
+    /* A second START inserts another newline between the letters. */
+    send_key(&b, NK_RIGHT, true, 1.4);
+    send_key(&b, NK_RIGHT, false, 1.41);
+    send_key(&b, NK_RIGHT, true, 1.42);
+    send_key(&b, NK_RIGHT, false, 1.43);
+    assert(b.inline_edit_cursor == 3);
+    send_key(&b, NK_START, true, 1.5);
+    send_key(&b, NK_START, false, 1.51);
+    assert(strcmp(browser_inline_edit_text(&b), "\nab\ncd") == 0);
+    assert(b.inline_edit_cursor == 4);
+    assert(b.inline_edit_nlines == 3);
+    assert(b.inline_edit_lines[1].start == 1 && b.inline_edit_lines[1].end == 3);
+    assert(b.inline_edit_lines[2].start == 4 && b.inline_edit_lines[2].end == 6);
+
+    /* D-pad vertical movement crosses the inserted newline. */
+    send_key(&b, NK_UP, true, 1.6);
+    send_key(&b, NK_UP, false, 1.61);
+    assert(b.inline_edit_cursor == 1);
+    send_key(&b, NK_DOWN, true, 1.62);
+    send_key(&b, NK_DOWN, false, 1.63);
+    assert(b.inline_edit_cursor == 4);
+
+    /* The text after the newlines renders on the next rows. */
+    uint32_t *pixels = dmfm_calloc((size_t)640 * 480, sizeof(uint32_t));
+    assert(pixels != NULL);
+    struct canvas c;
+    canvas_init(&c, pixels, 640, 480);
+    browser_invalidate_all(&b);
+    browser_render(&b, &c);
+    int idx = find_control_op(&b, ta);
+    assert(idx >= 0);
+    const struct draw_op *op = &b.layout.ops[idx];
+    const struct ui_theme *theme = ui_theme_at(b.theme_index);
+    const struct font *f =
+        layout_fonts_for_family(b.text_size, b.font_family)->small;
+    int screen_y = b.viewport_y + op->y - b.scroll_y;
+    int inner_x = op->x + 4;
+    int inner_y = screen_y + 2;
+    int row_fg[3] = { 0, 0, 0 };
+    for (int row = 0; row < 3; row++) {
+        int y0 = inner_y + row * f->line_height;
+        for (int y = y0; y < y0 + f->line_height && y < 480; y++) {
+            for (int x = inner_x; x < op->x + op->w - 4 && x < 640; x++) {
+                if (y >= 0 && pixels[y * 640 + x] == theme->control_fg) {
+                    row_fg[row]++;
+                }
+            }
+        }
+    }
+    assert(row_fg[0] == 0);
+    assert(row_fg[1] > 0);
+    assert(row_fg[2] > 0);
+
+    /* Selection-mode START is a no-op and preserves the selection. */
+    send_key(&b, NK_A, true, 2.0);
+    browser_tick(&b, 4.01);
+    assert(b.inline_edit_selecting);
+    send_key(&b, NK_A, false, 4.02);
+    send_key(&b, NK_RIGHT, true, 4.1);
+    send_key(&b, NK_RIGHT, false, 4.11);
+    assert(strcmp(browser_inline_edit_selection_text(&b), "c") == 0);
+    send_key(&b, NK_START, true, 4.2);
+    send_key(&b, NK_START, false, 4.21);
+    assert(strcmp(browser_inline_edit_text(&b), "\nab\ncd") == 0);
+    assert(strcmp(browser_inline_edit_selection_text(&b), "c") == 0);
+    assert(b.inline_edit_selecting);
+
+    send_key(&b, NK_B, true, 4.3);
+    send_key(&b, NK_B, false, 4.31);
+    assert(!b.inline_edit_selecting);
+    send_key(&b, NK_B, true, 4.4);
+    send_key(&b, NK_B, false, 4.41);
+    assert(!browser_inline_edit_active(&b));
+    assert(strcmp(ta->value, "\nab\ncd") == 0);
+    assert(strchr(ta->value, '\r') == NULL);
+
+    /* The committed newlines are encoded as %0A in form submissions. */
+    char query[512];
+    assert(form_build_query(form, NULL, query, sizeof(query)) == 0);
+    assert(strstr(query, "t=%0Aab%0Acd") != NULL);
+
+    /* Committed non-inline rendering also keeps the line rows. */
+    browser_invalidate_all(&b);
+    browser_render(&b, &c);
+    row_fg[0] = row_fg[1] = row_fg[2] = 0;
+    for (int row = 0; row < 3; row++) {
+        int y0 = inner_y + row * f->line_height;
+        for (int y = y0; y < y0 + f->line_height && y < 480; y++) {
+            for (int x = inner_x; x < op->x + op->w - 4 && x < 640; x++) {
+                if (y >= 0 && pixels[y * 640 + x] == theme->control_fg) {
+                    row_fg[row]++;
+                }
+            }
+        }
+    }
+    assert(row_fg[0] == 0);
+    assert(row_fg[1] > 0);
+    assert(row_fg[2] > 0);
+    DMFM_FREE(pixels);
+
+    /* START on a single-line field is a no-op. */
+    click_control(&b, single, 5.0);
+    assert(!b.editing && browser_inline_edit_active(&b));
+    for (int i = 0; i < 10; i++) {
+        send_key(&b, NK_LEFT, true, 5.1 + i * 0.01);
+        send_key(&b, NK_LEFT, false, 5.105 + i * 0.01);
+    }
+    assert(b.inline_edit_cursor == 0);
+    send_key(&b, NK_START, true, 5.3);
+    send_key(&b, NK_START, false, 5.31);
+    assert(strcmp(browser_inline_edit_text(&b), "xy") == 0);
+    assert(b.inline_edit_cursor == 0);
+    assert(!b.inline_edit_selecting);
+    send_key(&b, NK_B, true, 5.4);
+    send_key(&b, NK_B, false, 5.41);
+    assert(!browser_inline_edit_active(&b));
+    assert(strcmp(single->value, "xy") == 0);
+
+    browser_free(&b);
+}
+
 static void test_onload_compat(void)
 {
     /* Exact loading-page pattern: body onload submits a hidden POST form. */
@@ -755,6 +917,7 @@ int main(void)
     test_form_query();
     test_form_interaction();
     test_inline_selection_clipboard();
+    test_inline_block_cursor_newline();
     test_onload_compat();
     printf("test_form: ok\n");
     return 0;

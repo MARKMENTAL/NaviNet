@@ -34,6 +34,7 @@
 #define QUICKSCROLL_DOUBLE_GAP 0.35
 #define CRS_SOURCE_MAX 65536u
 #define INLINE_CLIPBOARD_MAX 65536u
+#define INLINE_EDIT_HOLD_SELECT_SEC 2.0
 
 static const char *text_size_name(enum text_size_mode mode)
 {
@@ -2536,6 +2537,13 @@ static void handle_inline_field_key(struct browser *b, const struct key_event *e
             }
         }
         break;
+    case NK_START:
+        if (!b->inline_edit_selecting && b->inline_edit_control != NULL &&
+            b->inline_edit_control->kind == FC_TEXTAREA) {
+            browser_inline_edit_insert(b, "\n", now);
+            set_status(b, now, "New line");
+        }
+        break;
     case NK_B:
         if (b->inline_edit_selecting) {
             b->inline_edit_selecting = false;
@@ -4450,7 +4458,7 @@ static void inline_edit_tick(struct browser *b, double now)
     }
     if (!b->desktop_mode && b->inline_edit_a_down &&
         !b->inline_edit_a_long_fired &&
-        now - b->inline_edit_a_press_at >= 2.0) {
+        now - b->inline_edit_a_press_at >= INLINE_EDIT_HOLD_SELECT_SEC) {
         b->inline_edit_a_long_fired = true;
         if (!b->inline_edit_selecting) {
             b->inline_edit_selecting = true;
