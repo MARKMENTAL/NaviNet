@@ -98,6 +98,7 @@ HTTP/2, authentication, media, tabs, SVG, progressive page reveal.
 | 11 | done | MSCI1 Miyoo inline field selection and clipboard — shared inline form editor, pointer-positioned block cursor, hold-A selection mode, D-pad selection, L1 copy/R1 paste, bounded in-app clipboard |
 | 12 | done | MSCI2 inline hold constant and block-cursor textarea newline — configurable `INLINE_EDIT_HOLD_SELECT_SEC` threshold, START newline in textarea block-cursor mode |
 | 13 | done | KF2 OSK layout and bindings — 11-key top row with DEL, B done/go/find, START textarea newline while typing, remove duplicate form-field top-bar edit view |
+| 14 | done | MSCI3 block-cursor paste — R1 pastes at the inline block cursor in both block-cursor and selection modes, following newlines and cursor movement |
 
 ## Planned controls
 
@@ -121,9 +122,10 @@ On-screen keyboard: D-pad selects, A types, DEL (right of 0) backspace, Y space,
 B go/done/find, START newline in textareas, SELECT shift, L1/R1 move caret,
 L2/R2 switch layer, X/MENU hide.
 Form fields: A places the block cursor, D-pad moves it, START inserts a newline
-in textareas, A opens the OSK (page field view only), hold A
-(`INLINE_EDIT_HOLD_SELECT_SEC`, default 2 s) enters selection mode (D-pad
-select, L1 copy, R1 paste, B exit), B commits the field and X/MENU cancels.
+in textareas, R1 pastes at the block cursor, A opens the OSK (page field view
+only), hold A (`INLINE_EDIT_HOLD_SELECT_SEC`, default 2 s) enters selection
+mode (D-pad select, L1 copy, R1 paste, B exit), B commits the field and X/MENU
+cancels.
 
 ## Text and look
 

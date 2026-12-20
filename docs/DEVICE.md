@@ -459,4 +459,10 @@ statically linked; only libc/libm/libpthread should be dynamic.
   navigation/damage, B done/go/find, START textarea newline while typing, and
   the hidden form-field top-bar edit view (render test compares top-bar pixels
   against the normal URL view).
+- MSCI3 verification: clean host/ARM/desktop/package builds with no warnings;
+  all 31 host suites pass normal and with `NAVINET_DMFM_GUARD=1`;
+  `make desktop-smoke` and `make host-smoke` pass. `test_form` covers R1 paste
+  in block-cursor mode at the cursor after START-inserted newlines, multi-line
+  clipboard paste/line-cache positions, empty-clipboard status and single-line
+  newline-to-space paste behavior.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).

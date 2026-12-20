@@ -907,6 +907,14 @@ dynamically; vendor everything else statically.
   Download to XDG dir, and 640×480 resize relayout. Desktop limitations: no printing, clipboard copy cap ~200 KB, same
   bounded HTML 3.2/CSS-free engine limits, offline/internal loads synchronous;
   details in `docs/DESKTOP.md` and screenshot `docs/desktop.png`.
+- MSCI3 block-cursor paste: R1 now pastes the in-app clipboard in block-cursor
+  mode as well as selection mode. With a collapsed block cursor (anchor ==
+  cursor), paste inserts at the exact byte cursor position, including after
+  START-inserted newlines and D-pad movement; in selection mode it replaces the
+  selected range. Pasted newlines follow textarea line-cache/rendering rules and
+  single-line fields keep newline-to-space sanitization. `test_form` covers
+  empty-clipboard status, paste after a newline, multi-line clipboard paste,
+  line-cache/cursor positions and single-line paste at the block cursor.
 - KF2 OSK layout/bindings: row 0 now has 11 keys (`1..0` + `DEL` to the right
   of `0`) with slightly narrower keys, while rows 1-4 keep 10 keys;
   `osk_row_cols()` and row-aware bounds/navigation/damage handle the layout,
