@@ -667,6 +667,135 @@ static void test_inline_selection_clipboard(void)
     browser_free(&b);
 }
 
+static void test_inline_block_cursor_paste(void)
+{
+    const char *html =
+        "<form action=\"/s\" method=\"get\">"
+        "<p><textarea name=\"t\" rows=\"4\" cols=\"12\">abcd</textarea></p>"
+        "<p><input type=\"text\" name=\"s\" value=\"xy\" size=\"10\"></p>"
+        "</form>";
+    struct document *doc = html_parse_document(html, strlen(html),
+                                               "https://example.com/paste",
+                                               "paste");
+    assert(doc != NULL && doc->nforms == 1);
+    struct form *form = doc->forms[0];
+    struct form_control *ta = find_named(form, "t");
+    struct form_control *single = find_named(form, "s");
+    assert(ta && single);
+
+    struct browser b;
+    browser_init(&b, doc, 640, 480);
+    click_control(&b, ta, 1.0);
+    assert(!b.editing && browser_inline_edit_active(&b));
+    for (int i = 0; i < 10; i++) {
+        send_key(&b, NK_LEFT, true, 1.1 + i * 0.01);
+        send_key(&b, NK_LEFT, false, 1.105 + i * 0.01);
+    }
+    assert(b.inline_edit_cursor == 0);
+
+    /* Empty clipboard paste in block-cursor mode reports a status message. */
+    send_key(&b, NK_R1, true, 1.2);
+    send_key(&b, NK_R1, false, 1.21);
+    assert(strstr(b.status, "Clipboard is empty") != NULL);
+    assert(strcmp(browser_inline_edit_text(&b), "abcd") == 0);
+    assert(!b.inline_edit_selecting);
+
+    /* Insert a newline, copy "ab", return to the line after the newline and
+     * paste at the block cursor. */
+    send_key(&b, NK_START, true, 1.3);
+    send_key(&b, NK_START, false, 1.31);
+    assert(strcmp(browser_inline_edit_text(&b), "\nabcd") == 0);
+    assert(b.inline_edit_cursor == 1);
+    send_key(&b, NK_A, true, 2.0);
+    browser_tick(&b, 4.01);
+    assert(b.inline_edit_selecting);
+    send_key(&b, NK_A, false, 4.02);
+    send_key(&b, NK_RIGHT, true, 4.1);
+    send_key(&b, NK_RIGHT, false, 4.11);
+    send_key(&b, NK_RIGHT, true, 4.12);
+    send_key(&b, NK_RIGHT, false, 4.13);
+    assert(strcmp(browser_inline_edit_selection_text(&b), "ab") == 0);
+    send_key(&b, NK_L1, true, 4.2);
+    send_key(&b, NK_L1, false, 4.21);
+    assert(b.clipboard_text != NULL && strcmp(b.clipboard_text, "ab") == 0);
+    send_key(&b, NK_B, true, 4.3);
+    send_key(&b, NK_B, false, 4.31);
+    assert(!b.inline_edit_selecting);
+    for (int i = 0; i < 2; i++) {
+        send_key(&b, NK_LEFT, true, 4.4 + i * 0.01);
+        send_key(&b, NK_LEFT, false, 4.405 + i * 0.01);
+    }
+    assert(b.inline_edit_cursor == 1);
+    send_key(&b, NK_R1, true, 4.5);
+    send_key(&b, NK_R1, false, 4.51);
+    assert(strcmp(browser_inline_edit_text(&b), "\nababcd") == 0);
+    assert(b.inline_edit_cursor == 3);
+    assert(!b.inline_edit_selecting);
+    assert(b.inline_edit_nlines == 2);
+    assert(b.inline_edit_lines[0].start == 0 && b.inline_edit_lines[0].end == 0);
+    assert(b.inline_edit_lines[1].start == 1 && b.inline_edit_lines[1].end == 7);
+
+    /* Copy a multi-line selection ("\nab") and paste it at the end of the
+     * textarea in block-cursor mode. */
+    for (int i = 0; i < 10; i++) {
+        send_key(&b, NK_LEFT, true, 5.1 + i * 0.01);
+        send_key(&b, NK_LEFT, false, 5.105 + i * 0.01);
+    }
+    assert(b.inline_edit_cursor == 0);
+    send_key(&b, NK_A, true, 6.0);
+    browser_tick(&b, 8.01);
+    assert(b.inline_edit_selecting);
+    send_key(&b, NK_A, false, 8.02);
+    for (int i = 0; i < 3; i++) {
+        send_key(&b, NK_RIGHT, true, 8.1 + i * 0.01);
+        send_key(&b, NK_RIGHT, false, 8.105 + i * 0.01);
+    }
+    assert(strcmp(browser_inline_edit_selection_text(&b), "\nab") == 0);
+    send_key(&b, NK_L1, true, 8.2);
+    send_key(&b, NK_L1, false, 8.21);
+    assert(strcmp(b.clipboard_text, "\nab") == 0);
+    send_key(&b, NK_B, true, 8.3);
+    send_key(&b, NK_B, false, 8.31);
+    for (int i = 0; i < 10; i++) {
+        send_key(&b, NK_RIGHT, true, 8.4 + i * 0.01);
+        send_key(&b, NK_RIGHT, false, 8.405 + i * 0.01);
+    }
+    assert(b.inline_edit_cursor == 7);
+    send_key(&b, NK_R1, true, 8.6);
+    send_key(&b, NK_R1, false, 8.61);
+    assert(strcmp(browser_inline_edit_text(&b), "\nababcd\nab") == 0);
+    assert(b.inline_edit_cursor == 10);
+    assert(b.inline_edit_nlines == 3);
+    assert(b.inline_edit_lines[1].start == 1 && b.inline_edit_lines[1].end == 7);
+    assert(b.inline_edit_lines[2].start == 8 && b.inline_edit_lines[2].end == 10);
+    send_key(&b, NK_B, true, 8.7);
+    send_key(&b, NK_B, false, 8.71);
+    assert(!browser_inline_edit_active(&b));
+    assert(strcmp(ta->value, "\nababcd\nab") == 0);
+
+    /* Pasting the multi-line clipboard into a single-line field follows its
+     * block cursor and sanitizes newlines to spaces. */
+    click_control(&b, single, 9.0);
+    assert(!b.editing && browser_inline_edit_active(&b));
+    for (int i = 0; i < 10; i++) {
+        send_key(&b, NK_LEFT, true, 9.1 + i * 0.01);
+        send_key(&b, NK_LEFT, false, 9.105 + i * 0.01);
+    }
+    assert(b.inline_edit_cursor == 0);
+    send_key(&b, NK_R1, true, 9.3);
+    send_key(&b, NK_R1, false, 9.31);
+    assert(strcmp(browser_inline_edit_text(&b), " abxy") == 0);
+    assert(strchr(browser_inline_edit_text(&b), '\n') == NULL);
+    assert(b.inline_edit_cursor == 3);
+    assert(!b.inline_edit_selecting);
+    send_key(&b, NK_B, true, 9.4);
+    send_key(&b, NK_B, false, 9.41);
+    assert(!browser_inline_edit_active(&b));
+    assert(strcmp(single->value, " abxy") == 0);
+
+    browser_free(&b);
+}
+
 static void test_inline_block_cursor_newline(void)
 {
     const char *html =
@@ -1005,6 +1134,7 @@ int main(void)
     test_form_query();
     test_form_interaction();
     test_inline_selection_clipboard();
+    test_inline_block_cursor_paste();
     test_inline_block_cursor_newline();
     test_osk_newline_del_done();
     test_onload_compat();

@@ -2569,13 +2569,11 @@ static void handle_inline_field_key(struct browser *b, const struct key_event *e
         }
         break;
     case NK_R1:
-        if (b->inline_edit_selecting) {
-            if (b->clipboard_text == NULL || b->clipboard_len == 0) {
-                set_status(b, now, "Clipboard is empty");
-            } else {
-                browser_inline_edit_replace_selection(b, b->clipboard_text, now);
-                set_status(b, now, "Pasted");
-            }
+        if (b->clipboard_text == NULL || b->clipboard_len == 0) {
+            set_status(b, now, "Clipboard is empty");
+        } else {
+            browser_inline_edit_replace_selection(b, b->clipboard_text, now);
+            set_status(b, now, "Pasted");
         }
         break;
     case NK_START:
