@@ -1003,6 +1003,111 @@ static void test_browser_gif_animation(void)
     DMFM_FREE(data);
 }
 
+static void test_loader_image_data_budgets(void)
+{
+    char dir[160];
+    snprintf(dir, sizeof(dir), "build/host/stream-budget-%ld", (long)getpid());
+    assert(mkdir(dir, 0755) == 0);
+    assert(setenv("NAVINET_PAGES_DIR", dir, 1) == 0);
+    char err[256];
+    err[0] = '\0';
+
+    /* More than 64 distinct images must all load (no fetch-count cap). */
+    size_t tiny_len = 0;
+    unsigned char *tiny = read_fixture("tests/fixtures/tiny.png", &tiny_len);
+    char path[260];
+    char html[8192];
+    size_t used = 0;
+    for (int i = 0; i < 100; i++) {
+        snprintf(path, sizeof(path), "%s/img%02d.png", dir, i);
+        write_test_file(path, tiny, tiny_len);
+        used += (size_t)snprintf(html + used, sizeof(html) - used,
+                                 "<img src=\"img%02d.png\" width=\"16\" height=\"16\">",
+                                 i);
+    }
+    DMFM_FREE(tiny);
+    char page_path[260];
+    snprintf(page_path, sizeof(page_path), "%s/many.html", dir);
+    write_test_file(page_path, html, used);
+    struct document *doc =
+        load_offline_url_document("navinet://pages/many.html", true, NULL, err,
+                                  sizeof(err));
+    assert(doc != NULL);
+    assert(doc->nimages == 100);
+    for (int i = 0; i < doc->nimages; i++) {
+        assert(doc->images[i] != NULL);
+        assert(doc->images[i]->loaded && !doc->images[i]->failed);
+        assert(doc->images[i]->pixels != NULL);
+    }
+    doc_free(doc);
+    for (int i = 0; i < 100; i++) {
+        snprintf(path, sizeof(path), "%s/img%02d.png", dir, i);
+        remove(path);
+    }
+    remove(page_path);
+
+    /* Page-wide raw download budget stops images once 16 MB is consumed. */
+    size_t gif_len = 0;
+    unsigned char *gif = read_fixture("tests/fixtures/tiny.gif", &gif_len);
+    size_t big_len = 1000000u;
+    unsigned char *big = dmfm_calloc(1, big_len);
+    assert(big != NULL);
+    memcpy(big, gif, gif_len);
+    DMFM_FREE(gif);
+    used = 0;
+    for (int i = 0; i < 17; i++) {
+        snprintf(path, sizeof(path), "%s/big%02d.gif", dir, i);
+        write_test_file(path, big, big_len);
+        used += (size_t)snprintf(html + used, sizeof(html) - used,
+                                 "<img src=\"big%02d.gif\">", i);
+    }
+    DMFM_FREE(big);
+    snprintf(page_path, sizeof(page_path), "%s/dl.html", dir);
+    write_test_file(page_path, html, used);
+    doc = load_offline_url_document("navinet://pages/dl.html", true, NULL, err,
+                                    sizeof(err));
+    assert(doc != NULL && doc->nimages == 17);
+    for (int i = 0; i < 16; i++) {
+        assert(doc->images[i]->loaded && !doc->images[i]->failed);
+    }
+    assert(doc->images[16]->failed && !doc->images[16]->loaded);
+    doc_free(doc);
+    for (int i = 0; i < 17; i++) {
+        snprintf(path, sizeof(path), "%s/big%02d.gif", dir, i);
+        remove(path);
+    }
+    remove(page_path);
+
+    /* Decoded pixel budget still stops images once 8 MB is consumed. */
+    size_t huge_len = 0;
+    unsigned char *huge = read_fixture("tests/fixtures/stream/huge.png", &huge_len);
+    used = 0;
+    for (int i = 0; i < 7; i++) {
+        snprintf(path, sizeof(path), "%s/huge%02d.png", dir, i);
+        write_test_file(path, huge, huge_len);
+        used += (size_t)snprintf(html + used, sizeof(html) - used,
+                                 "<img src=\"huge%02d.png\">", i);
+    }
+    DMFM_FREE(huge);
+    snprintf(page_path, sizeof(page_path), "%s/dec.html", dir);
+    write_test_file(page_path, html, used);
+    doc = load_offline_url_document("navinet://pages/dec.html", true, NULL, err,
+                                    sizeof(err));
+    assert(doc != NULL && doc->nimages == 7);
+    for (int i = 0; i < 6; i++) {
+        assert(doc->images[i]->loaded && !doc->images[i]->failed);
+    }
+    assert(doc->images[6]->failed && !doc->images[6]->loaded);
+    doc_free(doc);
+    for (int i = 0; i < 7; i++) {
+        snprintf(path, sizeof(path), "%s/huge%02d.png", dir, i);
+        remove(path);
+    }
+    remove(page_path);
+    unsetenv("NAVINET_PAGES_DIR");
+    rmdir(dir);
+}
+
 int main(void)
 {
     struct dmfm_stats base;
@@ -1018,6 +1123,7 @@ int main(void)
     test_layout_and_viewer_use_natural_size();
     test_loader_uses_inline_and_viewer_targets();
     test_browser_gif_animation();
+    test_loader_image_data_budgets();
     struct dmfm_stats end;
     dmfm_get_stats(&end);
     assert(end.live_blocks == base.live_blocks);

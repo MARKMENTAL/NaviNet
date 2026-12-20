@@ -552,6 +552,69 @@ static void test_page_job_assets_and_order(void)
     net_free(net);
 }
 
+static void test_page_job_many_images(void)
+{
+    unsigned char bmp[1024];
+    size_t bmp_len =
+        read_fixture_into("tests/fixtures/stream/bmp24_topdown.bmp", bmp,
+                          sizeof(bmp));
+    char html[4096];
+    size_t used = (size_t)snprintf(html, sizeof(html), "<html><body>");
+    for (int i = 0; i < 25; i++) {
+        used += (size_t)snprintf(html + used, sizeof(html) - used,
+                                 "<img src=\"/img%02d.bmp\">", i);
+    }
+    snprintf(html + used, sizeof(html) - used, "</body></html>");
+    struct test_response resps[26];
+    memset(resps, 0, sizeof(resps));
+    resps[0].content_type = "text/html";
+    resps[0].body = (const unsigned char *)html;
+    resps[0].body_len = strlen(html);
+    for (int i = 0; i < 25; i++) {
+        resps[i + 1].content_type = "image/bmp";
+        resps[i + 1].body = bmp;
+        resps[i + 1].body_len = bmp_len;
+    }
+    struct test_server srv;
+    int port = 0;
+    assert(start_test_server(&srv, resps, 26, &port));
+    char url[160];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/page.html", port);
+    struct net_ctx *net = test_net();
+    char err[256];
+    err[0] = '\0';
+    struct page_load_job *job =
+        page_load_job_start(net, url, NULL, true, err, sizeof(err));
+    assert(job != NULL);
+    int rc = SL_PENDING;
+    for (;;) {
+        rc = page_load_job_step(job, 8);
+        if (rc != SL_PENDING) {
+            break;
+        }
+        wait_task(page_load_job_task(job), 5000);
+    }
+    assert(rc == SL_DONE);
+    struct document *doc = NULL;
+    assert(page_load_job_take(job, &doc, err, sizeof(err)) == 0);
+    page_load_job_free(job);
+    assert(doc != NULL && doc->nimages == 25);
+    for (int i = 0; i < 25; i++) {
+        assert(doc->images[i] != NULL);
+        assert(doc->images[i]->loaded && !doc->images[i]->failed);
+        assert(doc->images[i]->pixels != NULL);
+    }
+    doc_free(doc);
+    char log[8192];
+    finish_test_server(&srv, log, sizeof(log));
+    int gets = 0;
+    for (const char *p = log; (p = strstr(p, "GET /img")) != NULL; p++) {
+        gets++;
+    }
+    assert(gets == 25);
+    net_free(net);
+}
+
 static void test_page_job_cancel_during_asset(void)
 {
     unsigned char bmp[1024];
@@ -905,6 +968,7 @@ int main(void)
     test_browser_activity_and_stop();
     test_http_job_incremental();
     test_page_job_assets_and_order();
+    test_page_job_many_images();
     test_page_job_cancel_during_asset();
     test_download_job_success();
     test_download_job_cancel_cleans_part();
