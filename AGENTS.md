@@ -33,7 +33,9 @@ release binary), 5d (text size presets + fit-to-width polish) and 5e
 start-page settings, terminal color themes (page + chrome), selectable
 Terminus/Nerd font families and broader BMP UTF-8/Nerd glyph support. LDR1
 completes cooperative non-blocking page/asset/download loading on stackless
-tasks. DESKTOP1 adds a Linux/Motif desktop frontend sharing the browser core.
+tasks. DESKTOP1 adds a Linux/Motif desktop frontend sharing the browser core;
+MSCI1 ports the shared inline field editor's block-cursor/selection/clipboard
+workflow to the Miyoo form editor.
 See `docs/PLAN.md` for the full architecture, feature scope and roadmap.
 
 ## Layout
@@ -837,13 +839,14 @@ dynamically; vendor everything else statically.
   `browser_set_viewport_size`) which renders page content only (no mobile
   chrome/pointer/OSK; mobile damage helpers gated) plus coordinate desktop APIs:
   mouse move/click/scroll, inline text/password/textarea editing with a blinking
-  caret, click-to-position, mouse drag selection (`browser_desktop_edit_drag_to`),
+  caret, click-to-position, mouse drag selection (`browser_inline_edit_drag_to`),
   UTF-8 editing, selection/clipboard helpers, internal
   single-line/textarea scrolling, Tab/Enter/Esc/commit/cancel, select option,
   history/back/forward/reload/home/navigate, bookmark/images/text-size, manual
   download, find set/next/close/count/current/query, viewer zoom/fit/pan/close,
   chrome/status/URL/title/history accessors. Desktop click focuses fields inline
-  (no edit dialog); default handheld OSK behavior is unchanged.
+  (no edit dialog); the shared inline editor also powers the Miyoo block-cursor
+  and selection workflow (MSCI1).
   `tests/test_desktop.c` (31st suite) covers page-only rendering, link click
   requests, inline editing/caret/click-drag selection/password/textarea/scroll/
   commit/cancel/blink, select option, scrolling, resize relayout, find, text-size and
@@ -900,6 +903,24 @@ dynamically; vendor everything else statically.
   Download to XDG dir, and 640×480 resize relayout. Desktop limitations: no printing, clipboard copy cap ~200 KB, same
   bounded HTML 3.2/CSS-free engine limits, offline/internal loads synchronous;
   details in `docs/DESKTOP.md` and screenshot `docs/desktop.png`.
+- MSCI1 Miyoo inline field selection/clipboard: generalized the desktop inline
+  editor (`inline_edit_*` state/helpers and `browser_inline_edit_*` APIs) into
+  the shared form-field editor for text/password/textarea controls. On Miyoo,
+  A on a field begins inline block-cursor mode at the pointer (no OSK yet);
+  D-pad moves the cursor, A opens the OSK, B commits, and X/MENU cancels.
+  Holding A for 2 seconds enters modal selection mode: D-pad extends the
+  selection, L1 copies to a bounded in-app clipboard (`INLINE_CLIPBOARD_MAX`
+  64 KB, persists across page loads, freed in `browser_free`), R1 pastes
+  replacing a selection or inserting at the cursor, and B exits to block-cursor
+  mode. Opening the OSK preserves the selection for replacement; OSK
+  typing/space/backspace and L1/R1 operate on the shared inline buffer, with
+  password masking, wrapped textarea scrolling, caret blink and viewport-space
+  rendering. Desktop behavior is unchanged. `test_form` covers hold timing,
+  selection copy/paste, empty clipboard, selection replacement, cross-field
+  paste, textarea selection + OSK replacement, commit/cancel and DMFM cleanup;
+  `test_render` covers incremental damage equivalence for block-cursor,
+  selection-mode and OSK rendering. All 31 host suites pass normal and
+  `NAVINET_DMFM_GUARD=1`; clean host/ARM/desktop/package builds.
 - SDI1 streaming/downsampling images: removed `stb_image` and replaced it with
   first-party row-pipeline codecs plus statically linked vendored libraries.
   `src/image/image.h` keeps natural `src_width`/`src_height`, adds decoded

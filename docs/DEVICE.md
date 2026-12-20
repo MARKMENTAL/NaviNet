@@ -434,4 +434,15 @@ statically linked; only libc/libm/libpthread should be dynamic.
   `docs/DESKTOP.md`; follow-up desktop UI work replaced the drawn N with the
   shared Sunset Brass logo and made Motif chrome follow browser themes
   (default/Dracula/Gruvbox Light plus runtime theme switching verified).
+- MSCI1 verification: clean host/ARM/desktop/package builds with no warnings;
+  all 31 host suites pass normal and with `NAVINET_DMFM_GUARD=1`;
+  `make desktop-smoke` reports `NaviNet 0.2.0` and `make host-smoke` passes.
+  `test_form` covers block-cursor focus, D-pad movement, hold-A timing,
+  selection copy/paste, empty clipboard, selection replacement, cross-field
+  paste, textarea selection + OSK replacement, commit/cancel and DMFM cleanup;
+  `test_render` covers incremental damage equivalence for block-cursor,
+  selection-mode and OSK rendering. ARM package deployed to the Red Onion
+  device and `make shot` autoshot exited 0 (screenshot written, clean stop);
+  the interactive Miyoo hold-A selection flow is host-tested but not manually
+  exercised on-device.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).

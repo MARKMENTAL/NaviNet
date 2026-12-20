@@ -106,8 +106,9 @@ all overridable with the existing environment variables:
   frontend.
 - `src/ui/browser.{c,h}` — desktop mode renders only page content and adds
   coordinate mouse/click/scroll, inline form editing/caret/selection, find,
-  viewer, navigation
-  and chrome-state accessors. Default handheld behavior is unchanged.
+  viewer, navigation and chrome-state accessors. The shared inline form editor
+  (`browser_inline_edit_*`) also powers the Miyoo block-cursor, hold-A selection
+  mode and in-app clipboard workflow (MSCI1); desktop behavior is unchanged.
 - `src/desktop/desktop_controller.{c,h}` — platform-independent desktop action
   state and session synchronization.
 - `src/desktop/motif_ui.{c,h}` — Motif widgets, menus, toolbars, dialogs, Xt
