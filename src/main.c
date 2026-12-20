@@ -11,6 +11,7 @@
 #include "platform/stackless.h"
 #include "ui/browser.h"
 #include "ui/playground.h"
+#include "ui/session.h"
 #include "ui/start_page.h"
 #include "ui/test_pattern.h"
 
@@ -45,9 +46,7 @@ struct app {
     const char *start_url;
     bool insecure;
     int timeout_ms;
-    struct net_ctx *net;
-    struct page_load_job *page_job;
-    struct download_job *download_job;
+    struct browser_session session;
     bool initial_scroll_pending;
 };
 
@@ -212,269 +211,11 @@ static void render_browser(struct app *app, struct browser *b, struct canvas *c)
     }
 }
 
-static bool ensure_net(struct app *app)
-{
-    if (app->net == NULL) {
-        app->net = net_init(find_ca_bundle(), app->timeout_ms, app->insecure);
-    }
-    return app->net != NULL;
-}
-
 static int64_t monotonic_ms(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000L);
-}
-
-static void cancel_active_job(struct app *app)
-{
-    if (app->page_job != NULL) {
-        page_load_job_free(app->page_job);
-        app->page_job = NULL;
-    }
-    if (app->download_job != NULL) {
-        download_job_free(app->download_job);
-        app->download_job = NULL;
-    }
-}
-
-static const struct sl_task *active_wait_task(const struct app *app)
-{
-    if (app->page_job != NULL) {
-        return page_load_job_task(app->page_job);
-    }
-    if (app->download_job != NULL) {
-        return download_job_task(app->download_job);
-    }
-    return NULL;
-}
-
-static void start_page_load_into_browser(struct app *app, struct browser *b,
-                                         const char *input,
-                                         const struct browser_request *request)
-{
-    cancel_active_job(app);
-    browser_set_activity(b, BROWSER_ACTIVITY_NONE, NULL, now_seconds());
-    bool is_post = request != NULL && request->method == BROWSER_METHOD_POST;
-    char err[256];
-    err[0] = '\0';
-    struct url u;
-    int parse_rc = is_post ? url_parse_absolute(input, &u, err, sizeof(err))
-                           : url_normalize_input(input, &u, err, sizeof(err));
-    if (parse_rc != 0) {
-        browser_commit_document(b, error_document(input, err));
-        return;
-    }
-    char absolute[URL_MAX];
-    if (url_to_string(&u, absolute, sizeof(absolute)) != 0) {
-        browser_commit_document(b, error_document(input, "URL is too long"));
-        return;
-    }
-    if (strcmp(u.scheme, "navinet") == 0) {
-        if (is_post) {
-            browser_commit_document(b, error_document(absolute,
-                                                      "Offline pages do not support POST"));
-            return;
-        }
-        if (strcmp(u.host, "start") == 0 || u.host[0] == '\0') {
-            browser_commit_document(b, start_page_document());
-        } else if (strcmp(u.host, "playground") == 0) {
-            const char *query = strchr(u.path, '?');
-            browser_commit_document(b, playground_page_document(query != NULL ? query + 1 : ""));
-        } else if (strcmp(u.host, "pages") == 0) {
-            struct document *doc = load_offline_url_document(
-                absolute, browser_images_enabled(b), app->net, err, sizeof(err));
-            if (doc == NULL) {
-                doc = error_document(absolute, err[0] != '\0' ? err : "Offline page error");
-            }
-            browser_commit_document(b, doc);
-        } else {
-            browser_commit_document(b, error_document(absolute, "Unknown internal page"));
-        }
-        return;
-    }
-    if (!url_is_http(&u)) {
-        char message[200];
-        snprintf(message, sizeof(message), "Unsupported URL scheme: %s", u.scheme);
-        browser_commit_document(b, error_document(absolute, message));
-        return;
-    }
-    if (!ensure_net(app)) {
-        browser_commit_document(b, error_document(absolute, "Network is not available"));
-        return;
-    }
-
-    struct load_request lr;
-    dmfm_memset(&lr, 0, sizeof(lr));
-    lr.method = HTTP_METHOD_GET;
-    if (is_post) {
-        lr.method = HTTP_METHOD_POST;
-        lr.content_type = "application/x-www-form-urlencoded";
-        lr.body = request->body;
-        lr.body_len = request->body_len;
-    }
-    struct page_load_job *job = page_load_job_start(
-        app->net, absolute, &lr, browser_images_enabled(b), err, sizeof(err));
-    if (job == NULL) {
-        browser_commit_document(b,
-                                error_document(absolute, err[0] != '\0' ? err : "out of memory"));
-        return;
-    }
-
-    const char *loading_message = is_post ? "Submitting form..." : "Fetching page...";
-    struct document *loading = message_document(absolute, "Loading", loading_message);
-    if (loading != NULL) {
-        browser_load_document(b, loading);
-    }
-    app->page_job = job;
-    browser_set_activity(b, BROWSER_ACTIVITY_LOADING,
-                         "Loading... SEL+START stop", now_seconds());
-}
-
-static void start_download(struct app *app, struct browser *b, const char *url,
-                           double now)
-{
-    cancel_active_job(app);
-    browser_set_activity(b, BROWSER_ACTIVITY_NONE, NULL, now);
-    if (!ensure_net(app)) {
-        browser_show_status(b, now, "Download failed: network is not available");
-        return;
-    }
-    char err[256];
-    err[0] = '\0';
-    struct download_job *job = download_job_start(app->net, url, err, sizeof(err));
-    if (job == NULL) {
-        char status[256];
-        snprintf(status, sizeof(status), "Download failed: %.200s",
-                 err[0] != '\0' ? err : "unknown error");
-        browser_show_status(b, now, status);
-        return;
-    }
-    app->download_job = job;
-    browser_set_activity(b, BROWSER_ACTIVITY_DOWNLOADING,
-                         "Downloading... SEL+START cancel", now);
-    browser_show_status(b, now, "Downloading...");
-}
-
-static void stop_active_job(struct app *app, struct browser *b, double now)
-{
-    if (app->page_job != NULL) {
-        char url[URL_MAX];
-        snprintf(url, sizeof(url), "%s", page_load_job_url(app->page_job));
-        page_load_job_free(app->page_job);
-        app->page_job = NULL;
-        browser_set_activity(b, BROWSER_ACTIVITY_NONE, NULL, now);
-        struct document *doc = message_document(
-            url, "Loading stopped",
-            "Press START to retry, or Y to enter another address.");
-        if (doc != NULL) {
-            browser_commit_document(b, doc);
-        } else {
-            browser_show_status(b, now, "Out of memory");
-        }
-        return;
-    }
-    if (app->download_job != NULL) {
-        download_job_free(app->download_job);
-        app->download_job = NULL;
-        browser_set_activity(b, BROWSER_ACTIVITY_NONE, NULL, now);
-        browser_show_status(b, now, "Download cancelled");
-        return;
-    }
-    browser_set_activity(b, BROWSER_ACTIVITY_NONE, NULL, now);
-}
-
-/* Returns true when a foreground job reached a terminal state. */
-static bool step_active_job(struct app *app, struct browser *b, double now)
-{
-    if (app->page_job != NULL) {
-        struct page_load_job *job = app->page_job;
-        int rc = page_load_job_step(job, 4);
-        if (rc == SL_PENDING) {
-            return false;
-        }
-        char url[URL_MAX];
-        snprintf(url, sizeof(url), "%s", page_load_job_url(job));
-        char err[256];
-        err[0] = '\0';
-        struct document *doc = NULL;
-        int take_rc = page_load_job_take(job, &doc, err, sizeof(err));
-        page_load_job_free(job);
-        app->page_job = NULL;
-        browser_set_activity(b, BROWSER_ACTIVITY_NONE, NULL, now);
-        if (take_rc != 0 || doc == NULL) {
-            if (doc != NULL) {
-                doc_free(doc);
-            }
-            doc = error_document(url, err[0] != '\0' ? err : "Network error");
-        }
-        if (doc != NULL) {
-            browser_commit_document(b, doc);
-        } else {
-            browser_show_status(b, now, "Out of memory");
-        }
-        return true;
-    }
-    if (app->download_job != NULL) {
-        struct download_job *job = app->download_job;
-        int rc = download_job_step(job, 4);
-        if (rc == SL_PENDING) {
-            return false;
-        }
-        struct download_result dl;
-        char derr[256];
-        derr[0] = '\0';
-        int take_rc = download_job_take(job, &dl, derr, sizeof(derr));
-        download_job_free(job);
-        app->download_job = NULL;
-        browser_set_activity(b, BROWSER_ACTIVITY_NONE, NULL, now);
-        char status[256];
-        if (take_rc == 0) {
-            snprintf(status, sizeof(status), "Saved: %s (%zu bytes)", dl.filename,
-                     dl.bytes);
-            log_info("download -> %s (%zu bytes)", dl.saved_path, dl.bytes);
-        } else {
-            snprintf(status, sizeof(status), "Download failed: %.200s",
-                     derr[0] != '\0' ? derr : "unknown error");
-            log_error("download: %s", derr[0] != '\0' ? derr : "unknown error");
-        }
-        browser_show_status(b, now, status);
-        return true;
-    }
-    return false;
-}
-
-static void pump_active_job_sync(struct app *app, struct browser *b)
-{
-    while (app->page_job != NULL || app->download_job != NULL) {
-        double now = now_seconds();
-        if (step_active_job(app, b, now)) {
-            continue;
-        }
-        const struct sl_task *task = active_wait_task(app);
-        if (task != NULL && task->wait_kind == SL_WAIT_FD) {
-            int64_t rem = task->wait_deadline_ms - monotonic_ms();
-            if (rem < 0) {
-                rem = 0;
-            }
-            if (rem > 600000) {
-                rem = 600000;
-            }
-            struct pollfd pfd;
-            pfd.fd = task->wait_fd;
-            pfd.events = task->wait_events;
-            pfd.revents = 0;
-            int pr;
-            do {
-                pr = poll(&pfd, 1, (int)rem);
-            } while (pr < 0 && errno == EINTR);
-            if (pr < 0) {
-                /* Let the next step observe the socket error. */
-                sleep_ms(1);
-            }
-        }
-    }
 }
 
 static void run_browser(struct app *app)
@@ -486,13 +227,16 @@ static void run_browser(struct app *app)
     struct browser browser;
     browser_init(&browser, doc, app->fb.width, app->fb.height);
     browser_set_clock(&browser, now_seconds());
+    browser_session_init(&app->session, app->timeout_ms, app->insecure,
+                         find_ca_bundle());
 
     struct canvas c;
     canvas_init(&c, app->fb.back, app->fb.width, app->fb.height);
 
     if (app->start_url != NULL && app->start_url[0] != '\0') {
-        start_page_load_into_browser(app, &browser, app->start_url, NULL);
-        if (app->page_job != NULL) {
+        browser_session_navigate(&app->session, &browser, app->start_url, NULL,
+                                 now_seconds());
+        if (browser_session_active_kind(&app->session) == BROWSER_SESSION_PAGE) {
             app->initial_scroll_pending = true;
         } else {
             browser_set_scroll(&browser, app->initial_scroll);
@@ -506,8 +250,9 @@ static void run_browser(struct app *app)
     }
 
     if (app->autoshot) {
-        pump_active_job_sync(app, &browser);
-        if (app->initial_scroll_pending && app->page_job == NULL) {
+        browser_session_pump_sync(&app->session, &browser);
+        if (app->initial_scroll_pending &&
+            browser_session_active_kind(&app->session) == BROWSER_SESSION_IDLE) {
             browser_set_scroll(&browser, app->initial_scroll);
             app->initial_scroll_pending = false;
         }
@@ -515,7 +260,7 @@ static void run_browser(struct app *app)
         fb_present_all(&app->fb);
         sleep_ms(120);
         (void)ppm_write(app->shot_path, app->fb.back, app->fb.width, app->fb.height);
-        cancel_active_job(app);
+        browser_session_free(&app->session);
         browser_free(&browser);
         return;
     }
@@ -547,10 +292,10 @@ static void run_browser(struct app *app)
 
         bool changed = input_this_round;
         if (browser_take_stop_request(&browser)) {
-            if (app->page_job != NULL) {
+            if (browser_session_active_kind(&app->session) == BROWSER_SESSION_PAGE) {
                 app->initial_scroll_pending = false;
             }
-            stop_active_job(app, &browser, now);
+            browser_session_stop(&app->session, &browser, now);
             changed = true;
         }
 
@@ -559,15 +304,18 @@ static void run_browser(struct app *app)
             app->initial_scroll_pending = false;
             changed = true;
             if (pending.manual_download) {
-                start_download(app, &browser, pending.url, now_seconds());
+                browser_session_download(&app->session, &browser, pending.url,
+                                         now_seconds());
             } else {
-                start_page_load_into_browser(app, &browser, pending.url, &pending);
+                browser_session_navigate(&app->session, &browser, pending.url,
+                                         &pending, now_seconds());
             }
         }
 
-        if (step_active_job(app, &browser, now)) {
+        if (browser_session_step(&app->session, &browser, now, 4)) {
             changed = true;
-            if (app->initial_scroll_pending && app->page_job == NULL) {
+            if (app->initial_scroll_pending &&
+                browser_session_active_kind(&app->session) == BROWSER_SESSION_IDLE) {
                 browser_set_scroll(&browser, app->initial_scroll);
                 app->initial_scroll_pending = false;
             }
@@ -592,7 +340,7 @@ static void run_browser(struct app *app)
             remaining = 0.0;
         }
         int timeout_ms = (int)(remaining * 1000.0);
-        const struct sl_task *task = active_wait_task(app);
+        const struct sl_task *task = browser_session_wait_task(&app->session);
         struct pollfd pfds[2];
         int nfds = 0;
         if (app->have_input) {
@@ -631,7 +379,7 @@ static void run_browser(struct app *app)
         }
     }
 
-    cancel_active_job(app);
+    browser_session_free(&app->session);
     browser_free(&browser);
 }
 
@@ -749,7 +497,6 @@ int main(int argc, char **argv)
         run_browser(&app);
     }
 
-    net_free(app.net);
     input_close(&app.input);
     fb_close(&app.fb);
     const char *dmfm_stats_env = getenv("NAVINET_DMFM_STATS");
