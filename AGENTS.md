@@ -837,15 +837,16 @@ dynamically; vendor everything else statically.
   `browser_set_viewport_size`) which renders page content only (no mobile
   chrome/pointer/OSK; mobile damage helpers gated) plus coordinate desktop APIs:
   mouse move/click/scroll, inline text/password/textarea editing with a blinking
-  caret, click-to-position, UTF-8 editing, selection/clipboard helpers, internal
+  caret, click-to-position, mouse drag selection (`browser_desktop_edit_drag_to`),
+  UTF-8 editing, selection/clipboard helpers, internal
   single-line/textarea scrolling, Tab/Enter/Esc/commit/cancel, select option,
   history/back/forward/reload/home/navigate, bookmark/images/text-size, manual
   download, find set/next/close/count/current/query, viewer zoom/fit/pan/close,
   chrome/status/URL/title/history accessors. Desktop click focuses fields inline
   (no edit dialog); default handheld OSK behavior is unchanged.
   `tests/test_desktop.c` (31st suite) covers page-only rendering, link click
-  requests, inline editing/caret/selection/password/textarea/scroll/commit/cancel/
-  blink, select option, scrolling, resize relayout, find, text-size and
+  requests, inline editing/caret/click-drag selection/password/textarea/scroll/
+  commit/cancel/blink, select option, scrolling, resize relayout, find, text-size and
   controller/session navigation; host 31 suites pass normal and
   `NAVINET_DMFM_GUARD=1`. Inline drawing uses translated viewport `screen_y`
   (not raw page `op->y`), so textarea/text/caret/selection remain aligned when

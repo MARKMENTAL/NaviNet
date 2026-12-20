@@ -60,7 +60,8 @@ all overridable with the existing environment variables:
   Offline Pages.
 - Mouse hover/click on links, controls and images; wheel and scrollbar scrolling.
 - Inline page form editing: click text/password/textarea fields for a blinking
-  canvas caret, click-to-position, keyboard editing and selection, Tab/Shift+Tab
+  canvas caret, click-to-position, mouse click-drag text selection, keyboard
+  editing and Shift-selection, Tab/Shift+Tab
   field navigation, Enter/Esc, password masking and multiline textarea
   wrapping/scrolling. No desktop edit dialog is used; native Motif dialogs remain
   for select option popups, Find with highlighted matches, About, Controls and
@@ -146,7 +147,7 @@ bundled in the release zip.
   into the location field, and Ctrl+C from the location field was retrieved
   externally.
 - Inline editing is covered by `test_desktop` engine checks (click focus,
-  insertion/deletion, UTF-8 byte movement, selection, password masking,
+  click-drag selection, insertion/deletion, UTF-8 byte movement, selection, password masking,
   textarea newline/scrolling, Tab commit, cancel and caret blink). A scrolled
   textarea regression test verifies inline text/caret render in viewport space
   inside the field at nonzero page scroll, click-to-caret maps correctly after
