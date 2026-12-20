@@ -59,12 +59,17 @@ all overridable with the existing environment variables:
 - Personal toolbar shortcuts for Bookmarks, Start Page, Playground, Settings and
   Offline Pages.
 - Mouse hover/click on links, controls and images; wheel and scrollbar scrolling.
-- Native Motif dialogs for text/password/textarea form editing, select option
-  popups, Find with highlighted matches, About, Controls and Security info.
-- Clipboard support: Ctrl+C/X/V/A in location/find/form text fields, Edit menu
-  Cut/Copy/Paste/Select All, X11 CLIPBOARD interop with external apps, and
-  click-drag page text selection with canvas highlighting; Ctrl+C copies the
-  selected page text (or the hovered/page URL when nothing is selected).
+- Inline page form editing: click text/password/textarea fields for a blinking
+  canvas caret, click-to-position, keyboard editing and selection, Tab/Shift+Tab
+  field navigation, Enter/Esc, password masking and multiline textarea
+  wrapping/scrolling. No desktop edit dialog is used; native Motif dialogs remain
+  for select option popups, Find with highlighted matches, About, Controls and
+  Security info.
+- Clipboard support: Ctrl+C/X/V/A in location/find fields, inline page form
+  fields, Edit menu Cut/Copy/Paste/Select All, X11 CLIPBOARD interop with
+  external apps, and click-drag page text selection with canvas highlighting;
+  Ctrl+C copies selected inline text or selected page text (or the hovered/page
+  URL when nothing is selected).
 - CRustScript scripts, DOM events, timers, settings, themes and fonts work as on
   the handheld. Changing the browser theme (start-page theme links/settings)
   recolors the Motif chrome: menu/toolbar/status backgrounds, text, accent and
@@ -99,7 +104,8 @@ all overridable with the existing environment variables:
   download orchestration used by both the Miyoo `main.c` and the desktop
   frontend.
 - `src/ui/browser.{c,h}` — desktop mode renders only page content and adds
-  coordinate mouse/click/scroll, native form editing, find, viewer, navigation
+  coordinate mouse/click/scroll, inline form editing/caret/selection, find,
+  viewer, navigation
   and chrome-state accessors. Default handheld behavior is unchanged.
 - `src/desktop/desktop_controller.{c,h}` — platform-independent desktop action
   state and session synchronization.
@@ -139,13 +145,17 @@ bundled in the release zip.
   external X11 CLIPBOARD client, an external client's text pasted via Ctrl+V
   into the location field, and Ctrl+C from the location field was retrieved
   externally.
+- Inline editing is covered by `test_desktop` engine checks (click focus,
+  insertion/deletion, UTF-8 byte movement, selection, password masking,
+  textarea newline/scrolling, Tab commit, cancel and caret blink); the desktop
+  Motif build compiles cleanly with the dialog removed.
 - The device build was regression-tested after extracting the shared session
   (Red Onion async page autoshot exit 0, DMFM `live=0`).
 
 ## Limitations
 
-- No printing yet; text editing dialogs are native Motif text widgets (password
-  fields are not masked). Clipboard text is capped at ~200 KB per copy.
+- No printing yet; inline password fields display masked glyphs, and clipboard
+  text is capped at ~200 KB per copy.
 - Desktop uses the same bounded HTML 3.2 / CSS-free engine and has the same
   rendering/scripting limitations as the handheld build.
 - Offline/internal page loads remain synchronous; network page/asset/download

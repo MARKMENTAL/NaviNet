@@ -410,7 +410,7 @@ statically linked; only libc/libm/libpthread should be dynamic.
 - Release 0.2.0 verification (Red Onion v4.6.0-20261212): `Makefile` version
   bumped to 0.2.0, host and ARM builds report `NaviNet 0.2.0`, and all 30 host
   suites pass normal and with `NAVINET_DMFM_GUARD=1`; `make host-smoke` passes.
-  `make dist` produced `dist/NaviNet-0.2.0.zip` (1,809,261 bytes), stripped
+  `make dist` produced `dist/NaviNet-0.2.0.zip` (1,814,426 bytes), stripped
   `app/navinet` (4,065,128 bytes), `dist/NaviNet-v0.2.0.md` and
   `dist/NaviNet-v0.2.0-SHA256SUMS.txt`; zip integrity and `sha256sum -c`
   verified. On the Red Onion device (SSH login cwd `/`), `make deploy` and

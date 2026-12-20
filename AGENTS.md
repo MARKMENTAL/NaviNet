@@ -836,14 +836,18 @@ dynamically; vendor everything else statically.
   `src/ui/browser.{c,h}` gained desktop mode (`browser_init_desktop`,
   `browser_set_viewport_size`) which renders page content only (no mobile
   chrome/pointer/OSK; mobile damage helpers gated) plus coordinate desktop APIs:
-  mouse move/click/scroll, form control lookup/native text commit/cancel/select
-  option, history/back/forward/reload/home/navigate, bookmark/images/text-size,
-  manual download, find set/next/close/count/current/query, viewer zoom/fit/pan/
-  close, chrome/status/URL/title/history accessors. Default handheld behavior is
-  unchanged; `tests/test_desktop.c` (31st suite) covers page-only rendering,
-  link click requests, text edit request/commit, select option, scrolling,
-  resize relayout, find, text-size and controller/session navigation; host 31
-  suites pass normal and `NAVINET_DMFM_GUARD=1`.
+  mouse move/click/scroll, inline text/password/textarea editing with a blinking
+  caret, click-to-position, UTF-8 editing, selection/clipboard helpers, internal
+  single-line/textarea scrolling, Tab/Enter/Esc/commit/cancel, select option,
+  history/back/forward/reload/home/navigate, bookmark/images/text-size, manual
+  download, find set/next/close/count/current/query, viewer zoom/fit/pan/close,
+  chrome/status/URL/title/history accessors. Desktop click focuses fields inline
+  (no edit dialog); default handheld OSK behavior is unchanged.
+  `tests/test_desktop.c` (31st suite) covers page-only rendering, link click
+  requests, inline editing/caret/selection/password/textarea/scroll/commit/cancel/
+  blink, select option, scrolling, resize relayout, find, text-size and
+  controller/session navigation; host 31 suites pass normal and
+  `NAVINET_DMFM_GUARD=1`.
   `src/desktop/` implements the Motif frontend: `desktop_controller.{c,h}`
   (platform-independent actions/sync), `motif_ui.{c,h}` (menu bar File/Edit/View/
   Go/NaviNet/Help, classic icon toolbar Back/Forward/Reload/Home/Search/Start/
@@ -888,12 +892,10 @@ dynamically; vendor everything else statically.
   zip). Verified on Debian 13/Xorg with Motif 2.3.8: `make desktop` warning-
   clean, `--version` 0.2.0, X11 screenshots of start page and a local HTTP page
   with image/external `.crs`/forms/links; XTest interactions verified link
-  navigation, Back, form text edit dialog + commit, select popup, checkbox/
-  submit query, find highlights/count, Download to XDG dir, and 640×480 resize
-  relayout. Desktop limitations: no printing/page-text selection, password
-  dialog not masked, same bounded HTML 3.2/CSS-free engine limits, offline/
-  internal loads synchronous; details in `docs/DESKTOP.md` and screenshot
-  `docs/desktop.png`.
+  navigation, Back, select popup, checkbox/submit query, find highlights/count,
+  Download to XDG dir, and 640×480 resize relayout. Desktop limitations: no printing, clipboard copy cap ~200 KB, same
+  bounded HTML 3.2/CSS-free engine limits, offline/internal loads synchronous;
+  details in `docs/DESKTOP.md` and screenshot `docs/desktop.png`.
 - SDI1 streaming/downsampling images: removed `stb_image` and replaced it with
   first-party row-pipeline codecs plus statically linked vendored libraries.
   `src/image/image.h` keeps natural `src_width`/`src_height`, adds decoded

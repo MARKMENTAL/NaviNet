@@ -180,7 +180,8 @@ XDG paths (`~/.local/share/navinet`, `~/Downloads/NaviNet`), overridable with
 `NAVINET_DATA_DIR`/`NAVINET_DOWNLOAD_DIR`/`NAVINET_PAGES_DIR`. Text fields,
 dialogs and selected page text support Ctrl+C/X/V/A clipboard operations
 (including external X11 clipboard apps). See [`docs/DESKTOP.md`](docs/DESKTOP.md)
-for controls, architecture and limits.
+for controls, architecture and limits. Page form text/password/textarea fields
+are edited inline with a blinking caret and selection; no edit popup is used.
 
 ## Build from source
 
