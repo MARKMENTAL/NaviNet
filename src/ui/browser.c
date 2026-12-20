@@ -3368,6 +3368,40 @@ void browser_handle_key(struct browser *b, const struct key_event *ev, double no
     }
 }
 
+static void damage_image_op_rect(struct browser *b, const struct draw_op *op)
+{
+    if (b == NULL || op == NULL) {
+        return;
+    }
+    int y = b->viewport_y + op->y - b->scroll_y;
+    damage_viewport_rect(b, op->x, y, op->w, op->h);
+}
+
+static void browser_tick_images(struct browser *b, double now)
+{
+    if (b == NULL || b->doc == NULL) {
+        return;
+    }
+    for (int i = 0; i < b->doc->nimages; i++) {
+        struct image *img = b->doc->images[i];
+        if (img == NULL || !img->loaded || !img->animated) {
+            continue;
+        }
+        if (!image_animation_tick(img, now)) {
+            continue;
+        }
+        if (b->viewer.active && b->viewer.image == img) {
+            damage_viewport(b);
+        }
+        for (int j = 0; j < b->layout.nops; j++) {
+            const struct draw_op *op = &b->layout.ops[j];
+            if (op->type == OP_IMAGE && op->image == img) {
+                damage_image_op_rect(b, op);
+            }
+        }
+    }
+}
+
 void browser_tick(struct browser *b, double now)
 {
     if (b == NULL) {
@@ -3375,6 +3409,7 @@ void browser_tick(struct browser *b, double now)
     }
     browser_set_clock(b, now);
     browser_dispatch_script_timers(b, now);
+    browser_tick_images(b, now);
     if (b->inline_edit_active) {
         inline_edit_tick(b, now);
     }

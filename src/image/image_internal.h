@@ -25,6 +25,11 @@ struct image_decoded {
     int pixel_height;
     int natural_width;
     int natural_height;
+    /* Optional animated frames. When non-NULL, frames[0].pixels aliases
+     * pixels and ownership is through frames/nframes. */
+    struct image_frame *frames;
+    int nframes;
+    int loop_count;
 };
 
 void image_codec_error(char *err, size_t errlen, const char *message);

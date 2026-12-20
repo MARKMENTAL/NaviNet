@@ -23,12 +23,37 @@ struct image *image_create_in_arena(struct doc_arena *arena)
     return img;
 }
 
+void image_unload(struct image *img)
+{
+    if (img == NULL) {
+        return;
+    }
+    if (img->frames != NULL) {
+        for (int i = 0; i < img->nframes; i++) {
+            DMFM_FREE(img->frames[i].pixels);
+        }
+        DMFM_FREE(img->frames);
+    } else {
+        DMFM_FREE(img->pixels);
+    }
+    img->pixels = NULL;
+    img->frames = NULL;
+    img->nframes = 0;
+    img->current_frame = 0;
+    img->loop_count = 1;
+    img->loops_done = 0;
+    img->next_frame_at = 0.0;
+    img->animated = false;
+    img->animation_done = false;
+    img->loaded = false;
+}
+
 void image_free(struct image *img)
 {
     if (img == NULL) {
         return;
     }
-    DMFM_FREE(img->pixels);
+    image_unload(img);
     if (img->arena != NULL) {
         return;
     }
@@ -36,6 +61,66 @@ void image_free(struct image *img)
     DMFM_FREE(img->alt);
     DMFM_FREE(img->fallback);
     DMFM_FREE(img);
+}
+
+size_t image_decoded_bytes(const struct image *img)
+{
+    if (img == NULL) {
+        return 0;
+    }
+    int pw = image_pixel_width(img);
+    int ph = image_pixel_height(img);
+    if (pw <= 0 || ph <= 0) {
+        return 0;
+    }
+    size_t frame_bytes = (size_t)pw * (size_t)ph * sizeof(uint32_t);
+    int count = img->frames != NULL && img->nframes > 0 ? img->nframes : 1;
+    return frame_bytes * (size_t)count;
+}
+
+bool image_animation_tick(struct image *img, double now)
+{
+    if (img == NULL || !img->animated || img->frames == NULL ||
+        img->nframes < 2 || img->animation_done) {
+        return false;
+    }
+    if (img->current_frame < 0 || img->current_frame >= img->nframes) {
+        img->current_frame = 0;
+        img->pixels = img->frames[0].pixels;
+    }
+    int delay = img->frames[img->current_frame].delay_ms;
+    if (delay <= 0) {
+        delay = 100;
+    }
+    if (img->next_frame_at <= 0.0) {
+        img->next_frame_at = now + (double)delay / 1000.0;
+        return false;
+    }
+    if (now < img->next_frame_at) {
+        return false;
+    }
+    int next = img->current_frame + 1;
+    if (next >= img->nframes) {
+        if (img->loop_count == 0) {
+            next = 0;
+        } else {
+            img->loops_done++;
+            if (img->loops_done >= img->loop_count) {
+                img->animation_done = true;
+                img->next_frame_at = 0.0;
+                return false;
+            }
+            next = 0;
+        }
+    }
+    img->current_frame = next;
+    img->pixels = img->frames[next].pixels;
+    delay = img->frames[next].delay_ms;
+    if (delay <= 0) {
+        delay = 100;
+    }
+    img->next_frame_at = now + (double)delay / 1000.0;
+    return true;
 }
 
 static void image_set_string(struct image *img, char **field, const char *value)
@@ -129,6 +214,22 @@ int image_probe(const unsigned char *data, size_t len, int *width, int *height)
     return 0;
 }
 
+static void image_decoded_free(struct image_decoded *decoded)
+{
+    if (decoded == NULL) {
+        return;
+    }
+    if (decoded->frames != NULL) {
+        for (int i = 0; i < decoded->nframes; i++) {
+            DMFM_FREE(decoded->frames[i].pixels);
+        }
+        DMFM_FREE(decoded->frames);
+    } else {
+        DMFM_FREE(decoded->pixels);
+    }
+    dmfm_memset(decoded, 0, sizeof(*decoded));
+}
+
 int image_decode_with_limits(struct image *img, const unsigned char *data, size_t len,
                              int max_width, int max_height, size_t max_pixels,
                              char *err, size_t errlen)
@@ -159,12 +260,35 @@ int image_decode_with_limits(struct image *img, const unsigned char *data, size_
         image_codec_error(err, errlen, "unsupported image format");
         rc = -1;
     }
-    if (rc != 0 || decoded.pixels == NULL || decoded.pixel_width <= 0 ||
-        decoded.pixel_height <= 0 || decoded.natural_width <= 0 ||
-        decoded.natural_height <= 0 || decoded.natural_width > IMAGE_MAX_DIMENSION ||
-        decoded.natural_height > IMAGE_MAX_DIMENSION) {
+    bool valid = rc == 0 && decoded.pixel_width > 0 && decoded.pixel_height > 0 &&
+                 decoded.natural_width > 0 && decoded.natural_height > 0 &&
+                 decoded.natural_width <= IMAGE_MAX_DIMENSION &&
+                 decoded.natural_height <= IMAGE_MAX_DIMENSION;
+    if (valid && decoded.frames != NULL) {
+        if (decoded.nframes < 2 || decoded.nframes > IMAGE_ANIM_MAX_FRAMES ||
+            decoded.pixels != decoded.frames[0].pixels) {
+            valid = false;
+        } else {
+            for (int i = 0; i < decoded.nframes; i++) {
+                if (decoded.frames[i].pixels == NULL) {
+                    valid = false;
+                    break;
+                }
+            }
+            if (valid &&
+                (uint64_t)decoded.nframes *
+                    (uint64_t)decoded.pixel_width *
+                    (uint64_t)decoded.pixel_height * sizeof(uint32_t) >
+                    IMAGE_ANIM_MAX_BYTES) {
+                valid = false;
+            }
+        }
+    } else if (valid && decoded.pixels == NULL) {
+        valid = false;
+    }
+    if (!valid) {
         if (rc == 0) {
-            DMFM_FREE(decoded.pixels);
+            image_decoded_free(&decoded);
             image_codec_error(err, errlen, "invalid image decode result");
         }
         img->failed = true;
@@ -172,24 +296,38 @@ int image_decode_with_limits(struct image *img, const unsigned char *data, size_
     }
     if (max_pixels > 0 &&
         (uint64_t)decoded.pixel_width * (uint64_t)decoded.pixel_height > (uint64_t)max_pixels) {
-        DMFM_FREE(decoded.pixels);
+        image_decoded_free(&decoded);
         image_codec_error(err, errlen, "image is too large");
         img->failed = true;
         return -1;
     }
     if ((max_width > 0 && decoded.pixel_width > max_width) ||
         (max_height > 0 && decoded.pixel_height > max_height)) {
-        DMFM_FREE(decoded.pixels);
+        image_decoded_free(&decoded);
         image_codec_error(err, errlen, "image is too large");
         img->failed = true;
         return -1;
     }
-    DMFM_FREE(img->pixels);
-    img->pixels = decoded.pixels;
+    image_unload(img);
     img->pixel_width = decoded.pixel_width;
     img->pixel_height = decoded.pixel_height;
     img->src_width = decoded.natural_width;
     img->src_height = decoded.natural_height;
+    if (decoded.frames != NULL) {
+        img->frames = decoded.frames;
+        img->nframes = decoded.nframes;
+        img->current_frame = 0;
+        img->pixels = img->frames[0].pixels;
+        img->loop_count = decoded.loop_count;
+        img->loops_done = 0;
+        img->next_frame_at = 0.0;
+        img->animated = true;
+        img->animation_done = false;
+    } else {
+        img->pixels = decoded.pixels;
+        img->loop_count = 1;
+        img->animated = false;
+    }
     img->loaded = true;
     img->failed = false;
     return 0;

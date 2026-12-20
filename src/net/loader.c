@@ -167,7 +167,15 @@ static void load_document_images(struct document *doc, struct net_ctx *net, bool
                 DMFM_FREE(data);
                 continue;
             }
-            budget -= need;
+            size_t actual = image_decoded_bytes(img);
+            if (actual > budget) {
+                log_info("image %s: page image budget exceeded", img->url);
+                img->failed = true;
+                image_unload(img);
+                DMFM_FREE(data);
+                continue;
+            }
+            budget -= actual;
             DMFM_FREE(data);
             continue;
         }
@@ -223,7 +231,15 @@ static void load_document_images(struct document *doc, struct net_ctx *net, bool
             http_response_free(&resp);
             continue;
         }
-        budget -= need;
+        size_t actual = image_decoded_bytes(img);
+        if (actual > budget) {
+            log_info("image %s: page image budget exceeded", img->url);
+            img->failed = true;
+            image_unload(img);
+            http_response_free(&resp);
+            continue;
+        }
+        budget -= actual;
         http_response_free(&resp);
     }
 }
@@ -836,7 +852,15 @@ static int page_load_job_step_inner(struct page_load_job *job, int budget_ms)
                 DMFM_FREE(data);
                 continue;
             }
-            job->image_budget -= need;
+            size_t actual = image_decoded_bytes(img);
+            if (actual > job->image_budget) {
+                log_info("image %s: page image budget exceeded", img->url);
+                img->failed = true;
+                image_unload(img);
+                DMFM_FREE(data);
+                continue;
+            }
+            job->image_budget -= actual;
             DMFM_FREE(data);
             continue;
         }
@@ -916,7 +940,15 @@ static int page_load_job_step_inner(struct page_load_job *job, int budget_ms)
                 http_response_free(&job->asset_resp);
                 continue;
             }
-            job->image_budget -= need;
+            size_t actual = image_decoded_bytes(img_cur);
+            if (actual > job->image_budget) {
+                log_info("image %s: page image budget exceeded", img_cur->url);
+                img_cur->failed = true;
+                image_unload(img_cur);
+                http_response_free(&job->asset_resp);
+                continue;
+            }
+            job->image_budget -= actual;
             http_response_free(&job->asset_resp);
         }
     }

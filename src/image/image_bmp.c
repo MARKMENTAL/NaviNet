@@ -289,7 +289,7 @@ int image_codec_bmp_decode(const unsigned char *data, size_t len,
             palette[i] = image_pack_rgba(r, g, b, 255);
         }
     }
-    struct image_decoded result;
+    struct image_decoded result = { 0 };
     result.pixels = dmfm_malloc((size_t)dst_w * (size_t)dst_h * sizeof(uint32_t));
     result.pixel_width = dst_w;
     result.pixel_height = dst_h;

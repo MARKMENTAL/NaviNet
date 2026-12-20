@@ -11,6 +11,8 @@
 #define IMAGE_MAX_PIXELS 1500000u
 #define IMAGE_INLINE_MAX_WIDTH 640
 #define IMAGE_INLINE_MAX_HEIGHT 480
+#define IMAGE_ANIM_MAX_FRAMES 64
+#define IMAGE_ANIM_MAX_BYTES (8u * 1024u * 1024u)
 
 /*
  * An image referenced by the document. src_width/src_height are the natural
@@ -21,6 +23,11 @@
  * attr_width/attr_height come from the HTML width/height attributes.
  */
 struct doc_arena;
+
+struct image_frame {
+    uint32_t *pixels;
+    int delay_ms;
+};
 
 struct image {
     char *url;
@@ -36,7 +43,15 @@ struct image {
     int vspace;
     char align; /* 0 = inline, 'L' = float left, 'R' = float right */
     bool border;
-    uint32_t *pixels;
+    uint32_t *pixels; /* current frame alias for existing render/layout paths */
+    struct image_frame *frames; /* non-NULL for decoded animated images */
+    int nframes;
+    int current_frame;
+    int loop_count; /* 0 = infinite, >0 = total plays */
+    int loops_done;
+    double next_frame_at;
+    bool animated;
+    bool animation_done;
     bool loaded;
     bool failed;
     struct doc_arena *arena;
@@ -49,9 +64,10 @@ void image_set_url(struct image *img, const char *url);
 void image_set_alt(struct image *img, const char *alt);
 void image_set_fallback(struct image *img, const char *fallback);
 
-/* Probe/decode PNG, GIF (first frame), JPEG or BMP from memory. Probe checks
- * natural dimensions; decode streams rows into a bounded target buffer and
- * preserves natural dimensions on the image. Both return 0 on success. */
+/* Probe/decode PNG, GIF (including bounded animation), JPEG or BMP from
+ * memory. Probe checks natural dimensions; decode streams rows into a bounded
+ * target buffer and preserves natural dimensions on the image. Both return 0
+ * on success. */
 int image_probe(const unsigned char *data, size_t len, int *width, int *height);
 int image_decode(struct image *img, const unsigned char *data, size_t len,
                  char *err, size_t errlen);
@@ -60,6 +76,17 @@ int image_decode_with_limits(struct image *img, const unsigned char *data, size_
                              char *err, size_t errlen);
 int image_decode_inline(struct image *img, const unsigned char *data, size_t len,
                         char *err, size_t errlen);
+
+/* Returns the decoded pixel-buffer bytes held by the image (all frames for
+ * animated images). */
+size_t image_decoded_bytes(const struct image *img);
+
+/* Advances an animated image when its current frame deadline has elapsed.
+ * Returns true when the visible frame changed. */
+bool image_animation_tick(struct image *img, double now);
+
+/* Releases decoded pixel/frame buffers while keeping image metadata. */
+void image_unload(struct image *img);
 
 /* Returns the decoded dimensions the codec will target for the given limits. */
 int image_plan_size(int natural_w, int natural_h, int max_width, int max_height,

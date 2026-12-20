@@ -444,6 +444,132 @@ static void test_gif(void)
     DMFM_FREE(data);
 }
 
+static void check_all_pixels(const struct image *img, uint32_t want)
+{
+    int w = image_pixel_width(img);
+    int h = image_pixel_height(img);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            assert(img->pixels[(size_t)y * (size_t)w + (size_t)x] == want);
+        }
+    }
+}
+
+static void test_gif_animation(void)
+{
+    char err[160];
+    size_t len = 0;
+    unsigned char *data = read_fixture("tests/fixtures/stream/anim_2frame.gif", &len);
+    struct image *img = image_create();
+    assert(image_decode(img, data, len, err, sizeof(err)) == 0);
+    assert(img->animated && img->nframes == 2 && img->current_frame == 0);
+    assert(img->loop_count == 0 && img->frames != NULL);
+    assert(img->pixels == img->frames[0].pixels);
+    assert(img->frames[0].delay_ms == 100);
+    assert(img->frames[1].delay_ms == 200);
+    check_all_pixels(img, 0xFFFF0000u);
+    assert(image_decoded_bytes(img) == (size_t)2 * 4u * 4u * 4u);
+    assert(!image_animation_tick(img, 10.0)); /* schedules first deadline */
+    assert(!image_animation_tick(img, 10.09));
+    assert(image_animation_tick(img, 10.10));
+    assert(img->current_frame == 1);
+    assert(img->pixels == img->frames[1].pixels);
+    check_all_pixels(img, 0xFF0000FFu);
+    assert(!image_animation_tick(img, 10.29));
+    assert(image_animation_tick(img, 10.30));
+    assert(img->current_frame == 0);
+    check_all_pixels(img, 0xFFFF0000u);
+    image_free(img);
+    DMFM_FREE(data);
+
+    data = read_fixture("tests/fixtures/stream/anim_disposal.gif", &len);
+    img = image_create();
+    assert(image_decode(img, data, len, err, sizeof(err)) == 0);
+    assert(img->animated && img->nframes == 4 && img->loop_count == 2);
+    assert(img->frames[0].delay_ms == 50);
+    assert(img->frames[1].delay_ms == 100);
+    /* Frame 0: full red. */
+    check_all_pixels(img, 0xFFFF0000u);
+    /* Frame 1: blue local-palette rect with transparent center showing red. */
+    assert(img->frames[1].pixels[(size_t)2 * 8 + 2] == 0xFF0000FFu);
+    assert(img->frames[1].pixels[(size_t)3 * 8 + 3] == 0xFFFF0000u);
+    assert(img->frames[1].pixels[(size_t)5 * 8 + 5] == 0xFF0000FFu);
+    /* Frame 2: disposal 2 cleared the rect to black before the green center. */
+    assert(img->frames[2].pixels[(size_t)0 * 8 + 0] == 0xFFFF0000u);
+    assert(img->frames[2].pixels[(size_t)2 * 8 + 2] == 0xFF000000u);
+    assert(img->frames[2].pixels[(size_t)3 * 8 + 3] == 0xFF00FF00u);
+    assert(img->frames[2].pixels[(size_t)5 * 8 + 5] == 0xFF000000u);
+    /* Frame 3: disposal 3 restored the pre-frame-2 canvas, then blue corner. */
+    assert(img->frames[3].pixels[(size_t)0 * 8 + 0] == 0xFF0000FFu);
+    assert(img->frames[3].pixels[(size_t)1 * 8 + 1] == 0xFF0000FFu);
+    assert(img->frames[3].pixels[(size_t)2 * 8 + 2] == 0xFF000000u);
+    assert(img->frames[3].pixels[(size_t)3 * 8 + 3] == 0xFF000000u);
+    assert(img->frames[3].pixels[(size_t)0 * 8 + 2] == 0xFFFF0000u);
+    /* Finite loop count: two full plays, then stop on the last frame. */
+    double t = 0.0;
+    assert(!image_animation_tick(img, t));
+    for (int play = 0; play < 2; play++) {
+        for (int f = 1; f < 4; f++) {
+            t += f == 1 ? 0.05 : (f == 2 ? 0.10 : 0.05);
+            assert(image_animation_tick(img, t));
+            assert(img->current_frame == f);
+        }
+        t += 0.05;
+        if (play == 0) {
+            assert(image_animation_tick(img, t));
+            assert(img->current_frame == 0);
+        } else {
+            assert(!image_animation_tick(img, t));
+            assert(img->animation_done && img->current_frame == 3);
+        }
+    }
+    assert(!image_animation_tick(img, t + 10.0));
+    image_free(img);
+    DMFM_FREE(data);
+
+    data = read_fixture("tests/fixtures/stream/anim_interlaced.gif", &len);
+    img = image_create();
+    assert(image_decode(img, data, len, err, sizeof(err)) == 0);
+    assert(img->animated && img->nframes == 2);
+    for (int y = 0; y < 8; y++) {
+        for (int x = 0; x < 8; x++) {
+            static const uint32_t pal[4] = {
+                0xFF000000u, 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu,
+            };
+            int idx0 = (x + y) % 4;
+            int idx1 = (x * 2 + y) % 4;
+            assert(img->frames[0].pixels[(size_t)y * 8 + (size_t)x] == pal[idx0]);
+            assert(img->frames[1].pixels[(size_t)y * 8 + (size_t)x] == pal[idx1]);
+        }
+    }
+    image_free(img);
+    DMFM_FREE(data);
+
+    data = read_fixture("tests/fixtures/stream/anim_many.gif", &len);
+    img = image_create();
+    assert(image_decode(img, data, len, err, sizeof(err)) == 0);
+    assert(img->animated && img->nframes == IMAGE_ANIM_MAX_FRAMES);
+    assert(img->loop_count == 0);
+    image_free(img);
+    DMFM_FREE(data);
+
+    data = read_fixture("tests/fixtures/stream/anim_bytecap.gif", &len);
+    img = image_create();
+    assert(image_decode_inline(img, data, len, err, sizeof(err)) == 0);
+    assert(img->animated);
+    assert(img->nframes >= 2 && img->nframes < 64);
+    assert(image_decoded_bytes(img) <= IMAGE_ANIM_MAX_BYTES);
+    image_free(img);
+    DMFM_FREE(data);
+
+    data = read_fixture("tests/fixtures/stream/anim_disposal.gif", &len);
+    img = image_create();
+    assert(image_decode(img, data, len / 2, err, sizeof(err)) != 0);
+    assert(img->failed && !img->loaded && img->pixels == NULL && img->frames == NULL);
+    image_free(img);
+    DMFM_FREE(data);
+}
+
 static unsigned bmp_channel_ref(uint32_t v, uint32_t mask)
 {
     int shift = 0;
@@ -755,10 +881,125 @@ static void test_loader_uses_inline_and_viewer_targets(void)
     assert((uint64_t)img->pixel_width * (uint64_t)img->pixel_height <= IMAGE_MAX_PIXELS);
     assert(img->pixel_width < 1600 && img->pixel_height < 1200);
     doc_free(doc);
+
+    /* Offline animated GIF: inline document and direct viewer preserve frames. */
+    DMFM_FREE(data);
+    data = read_fixture("tests/fixtures/stream/anim_2frame.gif", &len);
+    char anim_path[220];
+    char anim_html_path[220];
+    snprintf(anim_path, sizeof(anim_path), "%s/anim.gif", dir);
+    snprintf(anim_html_path, sizeof(anim_html_path), "%s/anim.html", dir);
+    write_test_file(anim_path, data, len);
+    const char *anim_html = "<p><img src=\"anim.gif\" alt=\"anim\"></p>";
+    write_test_file(anim_html_path, anim_html, strlen(anim_html));
+    doc = load_offline_url_document("navinet://pages/anim.html", true, NULL, err,
+                                    sizeof(err));
+    assert(doc != NULL && doc->nimages == 1);
+    img = doc->images[0];
+    assert(img->loaded && !img->failed && img->animated && img->nframes == 2);
+    doc_free(doc);
+    doc = load_offline_url_document("navinet://pages/anim.gif", true, NULL, err,
+                                    sizeof(err));
+    assert(doc != NULL && doc->viewer_image != NULL);
+    img = doc->viewer_image;
+    assert(img->loaded && !img->failed && img->animated && img->nframes == 2);
+    doc_free(doc);
     unsetenv("NAVINET_PAGES_DIR");
+    remove(anim_path);
+    remove(anim_html_path);
     remove(img_path);
     remove(html_path);
     rmdir(dir);
+    DMFM_FREE(data);
+}
+
+static void test_browser_gif_animation(void)
+{
+    char err[160];
+    size_t len = 0;
+    unsigned char *data = read_fixture("tests/fixtures/stream/anim_2frame.gif", &len);
+    struct document *doc = doc_create("Anim", "http://example.com/anim");
+    assert(doc != NULL);
+    struct image *img = doc_add_image(doc);
+    assert(img != NULL);
+    assert(image_decode_inline(img, data, len, err, sizeof(err)) == 0);
+    image_set_url(img, "http://example.com/anim.gif");
+    struct block *block = doc_add_block(doc, BLOCK_P);
+    block_add_image_run(block, img, NULL);
+    uint32_t *pixels = dmfm_calloc((size_t)640 * 480, sizeof(uint32_t));
+    assert(pixels != NULL);
+    struct canvas c;
+    canvas_init(&c, pixels, 640, 480);
+    struct browser b;
+    browser_init(&b, doc, 640, 480);
+    int op_idx = -1;
+    for (int i = 0; i < b.layout.nops; i++) {
+        if (b.layout.ops[i].type == OP_IMAGE && b.layout.ops[i].image == img) {
+            op_idx = i;
+            break;
+        }
+    }
+    assert(op_idx >= 0);
+    const struct draw_op *op = &b.layout.ops[op_idx];
+    int px = op->x + op->w / 2;
+    int py = b.viewport_y + op->y - b.scroll_y + op->h / 2;
+    browser_invalidate_all(&b);
+    browser_render(&b, &c);
+    assert(pixels[(size_t)py * 640 + (size_t)px] == 0x00FF0000u);
+    browser_tick(&b, 1.0);
+    browser_tick(&b, 1.09);
+    assert(img->current_frame == 0);
+    struct browser_rect rects[BROWSER_DAMAGE_MAX];
+    int n = browser_render_damage(&b, &c, rects, BROWSER_DAMAGE_MAX);
+    assert(n == 0);
+    browser_tick(&b, 1.10);
+    assert(img->current_frame == 1);
+    n = browser_render_damage(&b, &c, rects, BROWSER_DAMAGE_MAX);
+    assert(n >= 1);
+    assert(pixels[(size_t)py * 640 + (size_t)px] == 0x000000FFu);
+    uint32_t *full_pixels = dmfm_calloc((size_t)640 * 480, sizeof(uint32_t));
+    assert(full_pixels != NULL);
+    struct canvas full_canvas;
+    canvas_init(&full_canvas, full_pixels, 640, 480);
+    browser_invalidate_all(&b);
+    browser_render(&b, &full_canvas);
+    assert(memcmp(pixels, full_pixels, (size_t)640 * 480 * sizeof(uint32_t)) == 0);
+    DMFM_FREE(full_pixels);
+    browser_tick(&b, 1.30);
+    assert(img->current_frame == 0);
+    browser_render(&b, &c);
+    assert(pixels[(size_t)py * 640 + (size_t)px] == 0x00FF0000u);
+    browser_free(&b);
+    DMFM_FREE(pixels);
+
+    /* Desktop mode also ticks animations. */
+    struct document *desk_doc = doc_create("Anim Desk", "http://example.com/anim2");
+    assert(desk_doc != NULL);
+    struct image *desk_img = doc_add_image(desk_doc);
+    assert(image_decode_inline(desk_img, data, len, err, sizeof(err)) == 0);
+    struct block *desk_block = doc_add_block(desk_doc, BLOCK_P);
+    block_add_image_run(desk_block, desk_img, NULL);
+    browser_init_desktop(&b, desk_doc, 640, 480);
+    browser_tick(&b, 2.0);
+    browser_tick(&b, 2.10);
+    assert(desk_img->current_frame == 1);
+    assert(b.dirty);
+    browser_free(&b);
+
+    /* Direct viewer animates the active image and damages the viewport. */
+    struct document *view_doc = doc_create("Anim View", "http://example.com/anim3");
+    assert(view_doc != NULL);
+    struct image *view_img = doc_add_image(view_doc);
+    assert(image_decode(view_img, data, len, err, sizeof(err)) == 0);
+    view_doc->viewer_image = view_img;
+    browser_init(&b, view_doc, 640, 480);
+    assert(b.viewer.active && b.viewer.image == view_img);
+    browser_tick(&b, 3.0);
+    browser_tick(&b, 3.10);
+    assert(view_img->current_frame == 1);
+    assert(b.dirty);
+    browser_free(&b);
+
     DMFM_FREE(data);
 }
 
@@ -771,10 +1012,12 @@ int main(void)
     test_png_interlaced_palette_16bit();
     test_jpeg_baseline_progressive();
     test_gif();
+    test_gif_animation();
     test_bmp();
     test_corrupt_and_truncated();
     test_layout_and_viewer_use_natural_size();
     test_loader_uses_inline_and_viewer_targets();
+    test_browser_gif_animation();
     struct dmfm_stats end;
     dmfm_get_stats(&end);
     assert(end.live_blocks == base.live_blocks);

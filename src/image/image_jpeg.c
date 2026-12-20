@@ -322,7 +322,7 @@ int image_codec_jpeg_decode(const unsigned char *data, size_t len,
     for (int r = 0; r < rec; r++) {
         j->row_ptrs[r] = j->rows + (size_t)r * (size_t)iw * (size_t)comps;
     }
-    struct image_decoded result;
+    struct image_decoded result = { 0 };
     result.pixels = j->pixels;
     result.pixel_width = dst_w;
     result.pixel_height = dst_h;
