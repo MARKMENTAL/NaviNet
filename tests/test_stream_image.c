@@ -313,32 +313,52 @@ static void test_jpeg_baseline_progressive(void)
     image_free(img);
     DMFM_FREE(data);
 
-    data = read_fixture("tests/fixtures/stream/huge_progressive.jpg", &len);
+    data = read_fixture("tests/fixtures/stream/large_progressive.jpg", &len);
     assert(image_probe(data, len, &pw, &ph) == 0);
-    assert(pw == 2000 && ph == 1500);
+    assert(pw == 1200 && ph == 900);
     struct dmfm_stats before;
     struct dmfm_stats during;
     dmfm_get_stats(&before);
     img = image_create();
     assert(image_decode(img, data, len, err, sizeof(err)) == 0);
     dmfm_get_stats(&during);
-    assert(img->src_width == 2000 && img->src_height == 1500);
-    assert((uint64_t)img->pixel_width * (uint64_t)img->pixel_height <= IMAGE_MAX_PIXELS);
-    assert(img->pixel_width > 1000 && img->pixel_width < 1600);
-    assert(img->pixel_height > 800 && img->pixel_height < 1200);
-    check_jpeg_samples(img, 0, 70);
+    assert(img->src_width == 1200 && img->src_height == 900);
+    assert(img->pixel_width == 1200 && img->pixel_height == 900);
+    check_jpeg_samples(img, 1, 75);
     size_t held = during.live_bytes > before.live_bytes ? during.live_bytes - before.live_bytes : 0;
-    assert(held < 20u * 1024u * 1024u);
+    assert(held < 14u * 1024u * 1024u);
     image_free(img);
     struct dmfm_stats after;
     dmfm_get_stats(&after);
     assert(after.live_bytes == before.live_bytes);
     img = image_create();
     assert(image_decode_inline(img, data, len, err, sizeof(err)) == 0);
-    assert(img->src_width == 2000 && img->src_height == 1500);
-    assert(img->pixel_width <= IMAGE_INLINE_MAX_WIDTH &&
-           img->pixel_height <= IMAGE_INLINE_MAX_HEIGHT);
-    assert(img->pixel_width > 300 && img->pixel_height > 250);
+    assert(img->src_width == 1200 && img->src_height == 900);
+    assert(img->pixel_width == 600 && img->pixel_height == 450);
+    check_jpeg_samples(img, 1, 75);
+    image_free(img);
+    DMFM_FREE(data);
+
+    /* A 4:4:4 progressive image whose natural coefficient buffer would
+     * exceed the hard 10 MB bound is rejected before allocating it. */
+    data = read_fixture("tests/fixtures/stream/huge_progressive.jpg", &len);
+    assert(image_probe(data, len, &pw, &ph) == 0);
+    assert(pw == 2000 && ph == 1500);
+    dmfm_get_stats(&before);
+    img = image_create();
+    err[0] = '\0';
+    assert(image_decode(img, data, len, err, sizeof(err)) != 0);
+    dmfm_get_stats(&during);
+    assert(img->failed && !img->loaded && img->pixels == NULL);
+    assert(strstr(err, "too large") != NULL);
+    size_t rejected_live = during.live_bytes > before.live_bytes ? during.live_bytes - before.live_bytes : 0;
+    assert(rejected_live < 1024u * 1024u);
+    image_free(img);
+    dmfm_get_stats(&after);
+    assert(after.live_bytes == before.live_bytes);
+    img = image_create();
+    assert(image_decode_inline(img, data, len, err, sizeof(err)) != 0);
+    assert(img->failed && img->pixels == NULL);
     image_free(img);
     DMFM_FREE(data);
 

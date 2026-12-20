@@ -12,6 +12,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#define JPEG_PROGRESSIVE_MAX_COEFF_BYTES (10u * 1024u * 1024u)
+
 struct jpeg_error_ctx {
     struct jpeg_error_mgr pub;
     jmp_buf jump;
@@ -28,6 +30,45 @@ struct jpeg_ctx {
     JSAMPLE *rows;
     JSAMPROW *row_ptrs;
 };
+
+static int jpeg_progressive_coeff_bytes(const struct jpeg_decompress_struct *cinfo,
+                                        uint64_t *bytes_out)
+{
+    uint64_t total = 0;
+    if (cinfo->num_components <= 0 || cinfo->max_h_samp_factor <= 0 ||
+        cinfo->max_v_samp_factor <= 0) {
+        return -1;
+    }
+    for (int ci = 0; ci < cinfo->num_components; ci++) {
+        const jpeg_component_info *comp = &cinfo->comp_info[ci];
+        if (comp->h_samp_factor <= 0 || comp->v_samp_factor <= 0) {
+            return -1;
+        }
+        uint64_t wb =
+            ((uint64_t)cinfo->image_width * (uint64_t)comp->h_samp_factor +
+             (uint64_t)cinfo->max_h_samp_factor * DCTSIZE - 1u) /
+            ((uint64_t)cinfo->max_h_samp_factor * DCTSIZE);
+        uint64_t hb =
+            ((uint64_t)cinfo->image_height * (uint64_t)comp->v_samp_factor +
+             (uint64_t)cinfo->max_v_samp_factor * DCTSIZE - 1u) /
+            ((uint64_t)cinfo->max_v_samp_factor * DCTSIZE);
+        uint64_t hpad = (uint64_t)comp->h_samp_factor;
+        uint64_t vpad = (uint64_t)comp->v_samp_factor;
+        uint64_t cols = ((wb + hpad - 1u) / hpad) * hpad;
+        uint64_t rows = ((hb + vpad - 1u) / vpad) * vpad;
+        if (cols != 0 && rows > UINT64_MAX / cols) {
+            return -1;
+        }
+        uint64_t blocks = cols * rows;
+        if (blocks > UINT64_MAX / sizeof(JBLOCK) ||
+            total > UINT64_MAX - blocks * sizeof(JBLOCK)) {
+            return -1;
+        }
+        total += blocks * sizeof(JBLOCK);
+    }
+    *bytes_out = total;
+    return 0;
+}
 
 static void jpeg_error_exit(j_common_ptr cinfo)
 {
@@ -160,6 +201,15 @@ int image_codec_jpeg_decode(const unsigned char *data, size_t len,
         jpeg_ctx_close(j);
         image_codec_error(err, errlen, "unsupported or oversized JPEG");
         return -1;
+    }
+    if (j->cinfo.progressive_mode) {
+        uint64_t coeff_bytes = 0;
+        if (jpeg_progressive_coeff_bytes(&j->cinfo, &coeff_bytes) != 0 ||
+            coeff_bytes > JPEG_PROGRESSIVE_MAX_COEFF_BYTES) {
+            jpeg_ctx_close(j);
+            image_codec_error(err, errlen, "JPEG is too large");
+            return -1;
+        }
     }
     int target_w = 0;
     int target_h = 0;
