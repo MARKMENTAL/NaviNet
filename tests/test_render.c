@@ -315,8 +315,8 @@ static void test_render_equivalence(void)
     assert(n >= 1);
     check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
 
-    send_key(&b, NK_START, true, 4.7);
-    release_key(&b, NK_START, 4.701);
+    send_key(&b, NK_B, true, 4.7);
+    release_key(&b, NK_B, 4.701);
     assert(!b.editing && !b.find_editing);
     assert(b.find_active && b.nfind_matches > 0);
     n = render_incremental(&b, &inc, rects);
@@ -368,7 +368,7 @@ static void test_render_equivalence(void)
     assert(n >= 1);
     check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
 
-    /* Text field edit through the OSK, then commit with START. */
+    /* Text field edit through the OSK, then commit with B. */
     point_at_control(&b, q, 7.0);
     n = render_incremental(&b, &inc, rects);
     assert(n >= 1);
@@ -397,16 +397,22 @@ static void test_render_equivalence(void)
     n = render_incremental(&b, &inc, rects);
     assert(n >= 1);
     check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
+    uint32_t *top_before = dmfm_malloc((size_t)SCREEN_W * 30 * sizeof(uint32_t));
+    assert(top_before != NULL);
+    memcpy(top_before, full_pix, (size_t)SCREEN_W * 30 * sizeof(uint32_t));
     send_key(&b, NK_A, true, 9.2);
     release_key(&b, NK_A, 9.21);
     assert(b.editing && b.edit_control == q);
     n = render_incremental(&b, &inc, rects);
     assert(n >= 1);
     check_full_equiv(&b, &inc, &full, inc_pix, full_pix);
+    assert(memcmp(top_before, full_pix,
+                  (size_t)SCREEN_W * 30 * sizeof(uint32_t)) == 0);
+    DMFM_FREE(top_before);
     send_key(&b, NK_A, true, 9.3);
     release_key(&b, NK_A, 9.31);
-    send_key(&b, NK_START, true, 9.4);
-    release_key(&b, NK_START, 9.41);
+    send_key(&b, NK_B, true, 9.4);
+    release_key(&b, NK_B, 9.41);
     assert(!b.editing && !browser_inline_edit_active(&b));
     assert(strcmp(q->value, "abc1") == 0);
     n = render_incremental(&b, &inc, rects);

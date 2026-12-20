@@ -76,6 +76,13 @@ static void osk_type_char(struct browser *b, char ch)
     tap(b, NK_A);
 }
 
+static void osk_backspace(struct browser *b)
+{
+    b->osk_row = 0;
+    b->osk_col = 10;
+    tap(b, NK_A);
+}
+
 static void type_query(struct browser *b, const char *text)
 {
     for (size_t i = 0; text[i] != '\0'; i++) {
@@ -145,15 +152,18 @@ int main(void)
     assert(b.edit_control == NULL);
     assert(b.edit_url[0] == '\0');
 
-    /* Empty search remains in the editor with a status hint. */
+    /* START is a no-op in the find editor; empty B done shows a status hint. */
     tap(&b, NK_START);
+    assert(b.find_editing && b.editing);
+    assert(b.status[0] == '\0');
+    tap(&b, NK_B);
     assert(b.find_editing && b.editing);
     assert(b.nfind_matches == 0);
     assert(strstr(b.status, "Enter find text") != NULL);
 
-    /* Type "alpha" through the OSK and execute the search. */
+    /* Type "alpha" through the OSK and execute the search with B done. */
     type_query(&b, "alpha");
-    tap(&b, NK_START);
+    tap(&b, NK_B);
     assert(!b.find_editing && !b.editing);
     assert(b.find_active);
     assert(strcmp(b.find_query, "alpha") == 0);
@@ -215,11 +225,11 @@ int main(void)
     assert(b.find_active && b.find_editing);
     assert(strcmp(b.edit_url, "alpha") == 0);
     for (int i = 0; i < 5; i++) {
-        tap(&b, NK_B);
+        osk_backspace(&b);
     }
     assert(b.edit_url[0] == '\0');
     type_query(&b, "alpha second");
-    tap(&b, NK_START);
+    tap(&b, NK_B);
     assert(b.find_active && !b.find_editing);
     assert(strcmp(b.find_query, "alpha second") == 0);
     assert(b.nfind_matches == 1);
@@ -247,7 +257,7 @@ int main(void)
     assert(b.find_active && b.find_editing);
     assert(b.edit_url[0] == '\0');
     type_query(&b, "zzz");
-    tap(&b, NK_START);
+    tap(&b, NK_B);
     assert(b.find_active && !b.find_editing && !b.editing);
     assert(strcmp(b.find_query, "zzz") == 0);
     assert(b.nfind_matches == 0);
@@ -274,10 +284,10 @@ int main(void)
     assert(b.find_editing);
     assert(strcmp(b.edit_url, "zzz") == 0);
     for (int i = 0; i < 3; i++) {
-        tap(&b, NK_B);
+        osk_backspace(&b);
     }
     type_query(&b, "alpha");
-    tap(&b, NK_START);
+    tap(&b, NK_B);
     assert(b.find_active && b.nfind_matches > 0);
     browser_load_document(&b, make_find_doc());
     assert(!b.find_active && !b.find_editing);

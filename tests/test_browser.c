@@ -182,6 +182,9 @@ int main(void)
     /* OSK editor: US layout, type "a.com", shift, backspace, cursor, layer, GO. */
     assert(strcmp(osk_layers[0][0][0].label, "1") == 0);
     assert(strcmp(osk_layers[0][0][9].label, "0") == 0);
+    assert(strcmp(osk_layers[0][0][10].label, "DEL") == 0);
+    assert(osk_layers[0][0][10].backspace);
+    assert(osk_row_cols(0) == 11 && osk_row_cols(1) == 10);
     assert(strcmp(osk_layers[0][1][0].label, "q") == 0);
     assert(strcmp(osk_layers[0][1][9].label, "p") == 0);
     assert(strcmp(osk_layers[0][2][0].label, "a") == 0);
@@ -189,6 +192,10 @@ int main(void)
     assert(strcmp(osk_layers[0][3][0].label, "z") == 0);
     assert(strcmp(osk_layers[0][3][9].label, "/") == 0);
     char keybuf[16];
+    osk_key_label(&osk_layers[0][0][10], false, keybuf, sizeof(keybuf));
+    assert(strcmp(keybuf, "DEL") == 0);
+    osk_key_text(&osk_layers[0][0][10], false, keybuf, sizeof(keybuf));
+    assert(keybuf[0] == '\0');
     osk_key_text(&osk_layers[0][0][0], false, keybuf, sizeof(keybuf));
     assert(strcmp(keybuf, "1") == 0);
     osk_key_text(&osk_layers[0][0][0], true, keybuf, sizeof(keybuf));
@@ -209,18 +216,25 @@ int main(void)
     assert(b.editing);
     assert(b.edit_url[0] == '\0');
 
-    /* Initial selection is row 0 col 0 ("1"); type it, then backspace. */
+    /* Initial selection is row 0 col 0 ("1"); type it, then use the DEL key
+     * to the right of 0 (wrap left from col 0). */
     send_key(&b, NK_A, true, 3.712);
     send_key(&b, NK_A, false, 3.713);
     assert(strcmp(b.edit_url, "1") == 0);
-    send_key(&b, NK_B, true, 3.714);
-    send_key(&b, NK_B, false, 3.715);
+    send_key(&b, NK_LEFT, true, 3.714);
+    send_key(&b, NK_LEFT, false, 3.715);
+    assert(b.osk_row == 0 && b.osk_col == 10);
+    send_key(&b, NK_A, true, 3.716);
+    send_key(&b, NK_A, false, 3.717);
     assert(b.edit_url[0] == '\0');
+    send_key(&b, NK_RIGHT, true, 3.718);
+    send_key(&b, NK_RIGHT, false, 3.719);
+    assert(b.osk_col == 0);
 
     /* Move down to row 2 col 0 ("a") and type. */
     for (int i = 0; i < 2; i++) {
-        send_key(&b, NK_DOWN, true, 3.716 + i * 0.01);
-        send_key(&b, NK_DOWN, false, 3.718 + i * 0.01);
+        send_key(&b, NK_DOWN, true, 3.72 + i * 0.01);
+        send_key(&b, NK_DOWN, false, 3.722 + i * 0.01);
     }
     send_key(&b, NK_A, true, 3.72);
     send_key(&b, NK_A, false, 3.73);
@@ -252,8 +266,15 @@ int main(void)
     assert(strcmp(b.edit_url, "a.comA") == 0);
     assert(!b.osk_shift);
 
-    send_key(&b, NK_B, true, 3.90);
-    send_key(&b, NK_B, false, 3.905);
+    for (int i = 0; i < 2; i++) {
+        send_key(&b, NK_UP, true, 3.90 + i * 0.01);
+        send_key(&b, NK_UP, false, 3.902 + i * 0.01);
+    }
+    send_key(&b, NK_LEFT, true, 3.905);
+    send_key(&b, NK_LEFT, false, 3.906);
+    assert(b.osk_row == 0 && b.osk_col == 10);
+    send_key(&b, NK_A, true, 3.907);
+    send_key(&b, NK_A, false, 3.908);
     assert(strcmp(b.edit_url, "a.com") == 0);
 
     send_key(&b, NK_L1, true, 3.91);
@@ -269,18 +290,23 @@ int main(void)
     send_key(&b, NK_L2, false, 3.945);
     assert(b.osk_layer == 0);
 
+    /* START is a no-op in the address editor; B confirms/goes. */
     send_key(&b, NK_START, true, 3.95);
     send_key(&b, NK_START, false, 3.955);
+    assert(b.editing);
+    assert(!browser_take_pending(&b, pending, sizeof(pending)));
+    send_key(&b, NK_B, true, 3.96);
+    send_key(&b, NK_B, false, 3.965);
     assert(!b.editing);
     assert(browser_take_pending(&b, pending, sizeof(pending)));
     assert(strcmp(pending, "a.com") == 0);
 
     /* X cancels the editor. */
-    send_key(&b, NK_Y, true, 3.96);
-    send_key(&b, NK_Y, false, 3.965);
+    send_key(&b, NK_Y, true, 3.97);
+    send_key(&b, NK_Y, false, 3.975);
     assert(b.editing);
-    send_key(&b, NK_X, true, 3.97);
-    send_key(&b, NK_X, false, 3.975);
+    send_key(&b, NK_X, true, 3.98);
+    send_key(&b, NK_X, false, 3.985);
     assert(!b.editing);
 
     /* Hover and click a link on the demo page. */

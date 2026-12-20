@@ -26,6 +26,7 @@
 #define STATUS_H 20
 #define OSK_PANEL_H 192
 #define OSK_KEY_W 59
+#define OSK_TOP_KEY_W 53
 #define OSK_KEY_H 32
 #define OSK_GAP_X 2
 #define OSK_GAP_Y 4
@@ -316,23 +317,59 @@ static void osk_key_bounds(const struct browser *b, int row, int col, int *x, in
 {
     int panel_y = b->screen_h - STATUS_H - OSK_PANEL_H;
     int grid_h = OSK_ROWS * OSK_KEY_H + (OSK_ROWS - 1) * OSK_GAP_Y;
-    int grid_w = OSK_COLS * OSK_KEY_W + (OSK_COLS - 1) * OSK_GAP_X;
+    int cols = osk_row_cols(row);
+    int key_w = row == 0 ? OSK_TOP_KEY_W : OSK_KEY_W;
+    int grid_w = cols * key_w + (cols - 1) * OSK_GAP_X;
     int start_x = (b->screen_w - grid_w) / 2;
     int start_y = panel_y + (OSK_PANEL_H - grid_h) / 2;
-    *x = start_x + col * (OSK_KEY_W + OSK_GAP_X);
+    *x = start_x + col * (key_w + OSK_GAP_X);
     *y = start_y + row * (OSK_KEY_H + OSK_GAP_Y);
-    *w = OSK_KEY_W;
+    *w = key_w;
     *h = OSK_KEY_H;
 }
 
 static void damage_osk_key(struct browser *b, int row, int col)
 {
-    if (b == NULL || row < 0 || row >= OSK_ROWS || col < 0 || col >= OSK_COLS) {
+    if (b == NULL || row < 0 || row >= OSK_ROWS || col < 0 ||
+        col >= osk_row_cols(row)) {
         return;
     }
     int x, y, w, h;
     osk_key_bounds(b, row, col, &x, &y, &w, &h);
     damage_add(b, x, y, w, h);
+}
+
+static void osk_navigate(struct browser *b, enum navinet_key key)
+{
+    if (b == NULL) {
+        return;
+    }
+    switch (key) {
+    case NK_LEFT: {
+        int cols = osk_row_cols(b->osk_row);
+        b->osk_col = (b->osk_col + cols - 1) % cols;
+        break;
+    }
+    case NK_RIGHT: {
+        int cols = osk_row_cols(b->osk_row);
+        b->osk_col = (b->osk_col + 1) % cols;
+        break;
+    }
+    case NK_UP:
+        b->osk_row = (b->osk_row + OSK_ROWS - 1) % OSK_ROWS;
+        if (b->osk_col >= osk_row_cols(b->osk_row)) {
+            b->osk_col = osk_row_cols(b->osk_row) - 1;
+        }
+        break;
+    case NK_DOWN:
+        b->osk_row = (b->osk_row + 1) % OSK_ROWS;
+        if (b->osk_col >= osk_row_cols(b->osk_row)) {
+            b->osk_col = osk_row_cols(b->osk_row) - 1;
+        }
+        break;
+    default:
+        break;
+    }
 }
 
 static void set_status(struct browser *b, double now, const char *fmt, ...)
@@ -2305,7 +2342,6 @@ static void open_inline_osk(struct browser *b, double now)
     clear_held(b);
     browser_update_hover(b);
     damage_pointer_redraw(b);
-    damage_top_bar(b);
     damage_status_bar(b);
     damage_osk_panel(b);
     damage_control_op(b, b->inline_edit_control);
@@ -2390,6 +2426,14 @@ static void osk_activate(struct browser *b, double now)
 {
     const struct osk_key *key =
         &osk_layers[b->osk_layer][b->osk_row][b->osk_col];
+    if (key->backspace) {
+        if (b->inline_edit_active) {
+            browser_inline_edit_backspace(b, now);
+        } else {
+            edit_backspace(b);
+        }
+        return;
+    }
     if (key->shift) {
         b->osk_shift = !b->osk_shift;
         return;
@@ -2418,28 +2462,26 @@ static void handle_inline_osk_key(struct browser *b, const struct key_event *ev,
     bool old_shift = b->osk_shift;
     switch (ev->key) {
     case NK_UP:
-        b->osk_row = (b->osk_row + OSK_ROWS - 1) % OSK_ROWS;
-        break;
     case NK_DOWN:
-        b->osk_row = (b->osk_row + 1) % OSK_ROWS;
-        break;
     case NK_LEFT:
-        b->osk_col = (b->osk_col + OSK_COLS - 1) % OSK_COLS;
-        break;
     case NK_RIGHT:
-        b->osk_col = (b->osk_col + 1) % OSK_COLS;
+        osk_navigate(b, ev->key);
         break;
     case NK_A:
         osk_activate(b, now);
         break;
     case NK_B:
-        browser_inline_edit_backspace(b, now);
+        browser_inline_edit_commit(b, now);
         break;
     case NK_Y:
         browser_inline_edit_insert(b, " ", now);
         break;
     case NK_START:
-        browser_inline_edit_commit(b, now);
+        if (b->inline_edit_control != NULL &&
+            b->inline_edit_control->kind == FC_TEXTAREA) {
+            browser_inline_edit_insert(b, "\n", now);
+            set_status(b, now, "New line");
+        }
         break;
     case NK_L1:
         browser_inline_edit_move_left(b, false, now);
@@ -2458,7 +2500,6 @@ static void handle_inline_osk_key(struct browser *b, const struct key_event *ev,
     default:
         break;
     }
-    damage_top_bar(b);
     damage_status_bar(b);
     if (!b->editing) {
         damage_osk_panel(b);
@@ -2575,7 +2616,7 @@ static void handle_editing_key(struct browser *b, const struct key_event *ev, do
         return;
     }
     if (b->find_editing) {
-        if (ev->key == NK_START) {
+        if (ev->key == NK_B) {
             if (b->edit_url[0] != '\0') {
                 find_execute(b, now);
             } else {
@@ -2599,27 +2640,15 @@ static void handle_editing_key(struct browser *b, const struct key_event *ev, do
     }
     switch (ev->key) {
     case NK_UP:
-        b->osk_row = (b->osk_row + OSK_ROWS - 1) % OSK_ROWS;
-        break;
     case NK_DOWN:
-        b->osk_row = (b->osk_row + 1) % OSK_ROWS;
-        break;
     case NK_LEFT:
-        b->osk_col = (b->osk_col + OSK_COLS - 1) % OSK_COLS;
-        break;
     case NK_RIGHT:
-        b->osk_col = (b->osk_col + 1) % OSK_COLS;
+        osk_navigate(b, ev->key);
         break;
     case NK_A:
         osk_activate(b, now);
         break;
     case NK_B:
-        edit_backspace(b);
-        break;
-    case NK_Y:
-        edit_insert(b, " ", 1);
-        break;
-    case NK_START:
         if (b->edit_control != NULL) {
             struct form_control *control = b->edit_control;
             form_control_set_value(control, b->edit_url);
@@ -2639,6 +2668,11 @@ static void handle_editing_key(struct browser *b, const struct key_event *ev, do
         } else {
             set_status(b, now, "Enter an address first");
         }
+        break;
+    case NK_Y:
+        edit_insert(b, " ", 1);
+        break;
+    case NK_START:
         break;
     case NK_L1:
         edit_cursor_left(b);
@@ -3481,7 +3515,7 @@ static void draw_top_bar(struct browser *b, struct canvas *c)
     int fy = 4;
     int fw = w - fx - 8;
     int fh = 22;
-    bool editing_field = b->editing && !b->find_editing;
+    bool editing_field = b->editing && !b->find_editing && b->edit_control == NULL;
     canvas_fill_rect(c, fx, fy, fw, fh, theme->field_bg);
     canvas_rect(c, fx, fy, fw, fh, editing_field ? theme->chrome_accent : theme->field_border);
 
@@ -3494,28 +3528,13 @@ static void draw_top_bar(struct browser *b, struct canvas *c)
         const char *url = (b->doc != NULL && b->doc->url != NULL) ? b->doc->url : "";
         font_draw_text(c, &font_small, inner_x, text_baseline, url, -1, theme->chrome_text);
     } else {
-        bool inline_form = b->inline_edit_active && b->inline_edit_control != NULL;
-        const char *source = inline_form
-                                 ? (b->inline_edit_text != NULL ? b->inline_edit_text : "")
-                                 : b->edit_url;
-        int source_len = inline_form ? (int)b->inline_edit_len : (int)strlen(source);
-        if (source_len == 0) {
+        const char *shown = b->edit_url;
+        int shown_len = (int)strlen(shown);
+        if (shown_len == 0) {
             font_draw_text(c, &font_small, inner_x + 5, text_baseline,
-                           b->edit_control != NULL ? "Type text..." : "Type an address...",
-                           -1, theme->chrome_dim);
+                           "Type an address...", -1, theme->chrome_dim);
         }
-        char masked[BROWSER_URL_MAX];
-        const char *shown = source;
-        int shown_len = source_len;
-        if (b->edit_control != NULL && b->edit_control->kind == FC_PASSWORD) {
-            if (shown_len >= (int)sizeof(masked)) {
-                shown_len = (int)sizeof(masked) - 1;
-            }
-            dmfm_memset(masked, '*', (size_t)shown_len);
-            masked[shown_len] = '\0';
-            shown = masked;
-        }
-        int cursor = inline_form ? b->inline_edit_cursor : b->edit_cursor;
+        int cursor = b->edit_cursor;
         if (cursor > shown_len) {
             cursor = shown_len;
         }
@@ -3922,7 +3941,6 @@ static void inline_edit_close_osk(struct browser *b)
     b->edit_url[0] = '\0';
     b->edit_cursor = 0;
     b->osk_shift = false;
-    damage_top_bar(b);
     damage_status_bar(b);
     damage_osk_panel(b);
     damage_pointer_redraw(b);
@@ -5075,12 +5093,17 @@ static void draw_status_bar(struct browser *b, struct canvas *c)
         left = b->status;
         color = theme->chrome_accent;
     } else if (b->find_editing) {
-        left = "A type  B del  Y space  START find  SELECT shift  L2/R2 sym  X cancel";
+        left = "A type DEL del Y space B find SELECT shift L2/R2 sym X cancel";
         color = theme->chrome_dim;
     } else if (b->editing) {
-        left = b->edit_control != NULL
-                   ? "A type  B del  Y space  START done  SELECT shift  L2/R2 sym  X cancel"
-                   : "A type  B del  Y space  START go  SELECT shift  L2/R2 sym  X cancel";
+        if (b->edit_control != NULL) {
+            left = b->inline_edit_control != NULL &&
+                           b->inline_edit_control->kind == FC_TEXTAREA
+                       ? "A type DEL del Y space START newline B done SELECT shift L2/R2 X cancel"
+                       : "A type DEL del Y space B done SELECT shift L2/R2 sym X cancel";
+        } else {
+            left = "A type DEL del Y space B go SELECT shift L2/R2 sym X cancel";
+        }
         color = theme->chrome_dim;
     } else if (b->viewer.active) {
         left = "D-pad pan  L2/R2 zoom  A fit  B back  SEL+Y save";
@@ -5202,21 +5225,16 @@ static void draw_osk(struct browser *b, struct canvas *c)
     canvas_fill_rect(c, 0, y0, w, OSK_PANEL_H, theme->osk_bg);
     canvas_fill_rect(c, 0, y0, w, 1, theme->field_border);
 
-    const int key_w = OSK_KEY_W;
-    const int key_h = OSK_KEY_H;
-    const int gap_x = OSK_GAP_X;
-    const int gap_y = OSK_GAP_Y;
-    int grid_h = OSK_ROWS * key_h + (OSK_ROWS - 1) * gap_y;
-    int grid_w = OSK_COLS * key_w + (OSK_COLS - 1) * gap_x;
-    int start_x = (w - grid_w) / 2;
-    int start_y = y0 + (OSK_PANEL_H - grid_h) / 2;
-
     for (int row = 0; row < OSK_ROWS; row++) {
-        for (int col = 0; col < OSK_COLS; col++) {
+        int cols = osk_row_cols(row);
+        for (int col = 0; col < cols; col++) {
             const struct osk_key *key = &osk_layers[b->osk_layer][row][col];
             bool selected = (row == b->osk_row && col == b->osk_col);
-            int x = start_x + col * (key_w + gap_x);
-            int y = start_y + row * (key_h + gap_y);
+            int x = 0;
+            int y = 0;
+            int key_w = 0;
+            int key_h = 0;
+            osk_key_bounds(b, row, col, &x, &y, &key_w, &key_h);
             if (!clip_intersects(c, x, y, key_w, key_h)) {
                 continue;
             }

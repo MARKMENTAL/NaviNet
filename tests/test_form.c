@@ -307,13 +307,20 @@ static void test_form_interaction(void)
     assert(b.editing);
     assert(b.edit_control == q);
     assert(strcmp(browser_inline_edit_text(&b), "abc") == 0);
-    send_key(&b, NK_B, true, 1.1);
-    send_key(&b, NK_B, false, 1.11);
-    send_key(&b, NK_A, true, 1.12); /* US OSK starts on '1'. */
+    send_key(&b, NK_LEFT, true, 1.1); /* wrap row 0 to DEL */
+    send_key(&b, NK_LEFT, false, 1.11);
+    assert(b.osk_row == 0 && b.osk_col == 10);
+    send_key(&b, NK_A, true, 1.12);
     send_key(&b, NK_A, false, 1.13);
+    assert(strcmp(browser_inline_edit_text(&b), "ab") == 0);
+    send_key(&b, NK_RIGHT, true, 1.14);
+    send_key(&b, NK_RIGHT, false, 1.15);
+    assert(b.osk_col == 0);
+    send_key(&b, NK_A, true, 1.16); /* US OSK starts on '1'. */
+    send_key(&b, NK_A, false, 1.17);
     assert(strcmp(browser_inline_edit_text(&b), "ab1") == 0);
-    send_key(&b, NK_START, true, 1.14);
-    send_key(&b, NK_START, false, 1.15);
+    send_key(&b, NK_B, true, 1.18);
+    send_key(&b, NK_B, false, 1.19);
     assert(!b.editing);
     assert(!browser_inline_edit_active(&b));
     assert(strcmp(q->value, "ab1") == 0);
@@ -324,11 +331,13 @@ static void test_form_interaction(void)
     send_key(&b, NK_A, true, 2.02);
     send_key(&b, NK_A, false, 2.03);
     assert(b.editing && b.edit_control == pw);
-    send_key(&b, NK_B, true, 2.1);
-    send_key(&b, NK_B, false, 2.11);
+    send_key(&b, NK_LEFT, true, 2.1);
+    send_key(&b, NK_LEFT, false, 2.11);
+    send_key(&b, NK_A, true, 2.12);
+    send_key(&b, NK_A, false, 2.13);
     assert(strcmp(browser_inline_edit_text(&b), "ol") == 0);
-    send_key(&b, NK_X, true, 2.12);
-    send_key(&b, NK_X, false, 2.13);
+    send_key(&b, NK_X, true, 2.14);
+    send_key(&b, NK_X, false, 2.15);
     assert(!b.editing && !browser_inline_edit_active(&b));
     assert(strcmp(pw->value, "old") == 0);
 
@@ -642,8 +651,8 @@ static void test_inline_selection_clipboard(void)
     send_key(&b, NK_A, true, 15.3); /* US OSK starts on '1'. */
     send_key(&b, NK_A, false, 15.31);
     assert(strcmp(browser_inline_edit_text(&b), "1\ntwo") == 0);
-    send_key(&b, NK_START, true, 15.4);
-    send_key(&b, NK_START, false, 15.41);
+    send_key(&b, NK_B, true, 15.4);
+    send_key(&b, NK_B, false, 15.41);
     assert(!b.editing && !browser_inline_edit_active(&b));
     assert(strcmp(ta->value, "1\ntwo") == 0);
 
@@ -818,6 +827,85 @@ static void test_inline_block_cursor_newline(void)
     browser_free(&b);
 }
 
+static void test_osk_newline_del_done(void)
+{
+    const char *html =
+        "<form action=\"/s\" method=\"get\">"
+        "<p><textarea name=\"t\" rows=\"3\" cols=\"10\">ab</textarea></p>"
+        "<p><input type=\"text\" name=\"s\" value=\"xy\" size=\"10\"></p>"
+        "</form>";
+    struct document *doc = html_parse_document(html, strlen(html),
+                                               "https://example.com/osk",
+                                               "osk");
+    assert(doc != NULL && doc->nforms == 1);
+    struct form *form = doc->forms[0];
+    struct form_control *ta = find_named(form, "t");
+    struct form_control *single = find_named(form, "s");
+    assert(ta && single);
+
+    struct browser b;
+    browser_init(&b, doc, 640, 480);
+    click_control(&b, ta, 1.0);
+    assert(!b.editing && browser_inline_edit_active(&b));
+    send_key(&b, NK_A, true, 1.03);
+    send_key(&b, NK_A, false, 1.04);
+    assert(b.editing && b.edit_control == ta);
+    for (int i = 0; i < 10; i++) {
+        send_key(&b, NK_L1, true, 1.1 + i * 0.005);
+        send_key(&b, NK_L1, false, 1.102 + i * 0.005);
+    }
+    assert(b.inline_edit_cursor == 0);
+
+    /* START inserts a newline while the OSK is open on a textarea. */
+    send_key(&b, NK_START, true, 1.2);
+    send_key(&b, NK_START, false, 1.21);
+    assert(b.editing);
+    assert(strcmp(browser_inline_edit_text(&b), "\nab") == 0);
+    assert(b.inline_edit_cursor == 1);
+    assert(strchr(browser_inline_edit_text(&b), '\r') == NULL);
+    assert(b.inline_edit_nlines == 2);
+    assert(b.inline_edit_lines[0].start == 0 &&
+           b.inline_edit_lines[0].end == 0 &&
+           b.inline_edit_lines[0].next == 1);
+    assert(b.inline_edit_lines[1].start == 1 &&
+           b.inline_edit_lines[1].end == 3);
+
+    /* DEL key (row 0 col 10) deletes the inserted newline. */
+    send_key(&b, NK_LEFT, true, 1.3);
+    send_key(&b, NK_LEFT, false, 1.31);
+    assert(b.osk_row == 0 && b.osk_col == 10);
+    send_key(&b, NK_A, true, 1.32);
+    send_key(&b, NK_A, false, 1.33);
+    assert(strcmp(browser_inline_edit_text(&b), "ab") == 0);
+    assert(b.inline_edit_cursor == 0);
+    assert(b.inline_edit_nlines == 1);
+    assert(b.inline_edit_lines[0].start == 0 &&
+           b.inline_edit_lines[0].end == 2);
+
+    /* B commits/done while the OSK is open. */
+    send_key(&b, NK_B, true, 1.4);
+    send_key(&b, NK_B, false, 1.41);
+    assert(!b.editing && !browser_inline_edit_active(&b));
+    assert(strcmp(ta->value, "ab") == 0);
+
+    /* START is a no-op while typing in a single-line field. */
+    click_control(&b, single, 2.0);
+    assert(!b.editing && browser_inline_edit_active(&b));
+    send_key(&b, NK_A, true, 2.03);
+    send_key(&b, NK_A, false, 2.04);
+    assert(b.editing && b.edit_control == single);
+    send_key(&b, NK_START, true, 2.1);
+    send_key(&b, NK_START, false, 2.11);
+    assert(b.editing);
+    assert(strcmp(browser_inline_edit_text(&b), "xy") == 0);
+    send_key(&b, NK_B, true, 2.2);
+    send_key(&b, NK_B, false, 2.21);
+    assert(!b.editing && !browser_inline_edit_active(&b));
+    assert(strcmp(single->value, "xy") == 0);
+
+    browser_free(&b);
+}
+
 static void test_onload_compat(void)
 {
     /* Exact loading-page pattern: body onload submits a hidden POST form. */
@@ -918,6 +1006,7 @@ int main(void)
     test_form_interaction();
     test_inline_selection_clipboard();
     test_inline_block_cursor_newline();
+    test_osk_newline_del_done();
     test_onload_compat();
     printf("test_form: ok\n");
     return 0;
