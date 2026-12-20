@@ -133,7 +133,7 @@ Moving the pointer near the top/bottom of the viewport auto-scrolls.
 
 **On-screen keyboard** — US 5×10 QWERTY layout with a number row and L2/R2 symbols layer. D-pad selects a key, A types it (the SHIFT key toggles shift), B backspaces, Y inserts space, START confirms/goes/searches, SELECT provides one-shot shift, L1/R1 move the caret, and X/MENU cancels.
 
-**Form fields (MSCI1)** — A on a text, password or textarea field places an inline block cursor at the pointer; D-pad moves it, A opens the OSK, and B commits the field (X/MENU cancels). Holding A for 2 seconds enters selection mode: D-pad extends the selection, L1 copies it to the bounded in-app clipboard, R1 pastes (replacing the selection or inserting at the cursor), and B returns to the block cursor. Selection-aware typing, space and backspace replace or delete selected text; the clipboard persists across fields and pages for the current app run.
+**Form fields (MSCI1/MSCI2)** — A on a text, password or textarea field places an inline block cursor at the pointer; D-pad moves it, START inserts a newline in textareas, A opens the OSK, and B commits the field (X/MENU cancels). Holding A for the inline-edit threshold (`INLINE_EDIT_HOLD_SELECT_SEC`, default 2 seconds) enters selection mode: D-pad extends the selection, L1 copies it to the bounded in-app clipboard, R1 pastes (replacing the selection or inserting at the cursor), and B returns to the block cursor. Selection-aware typing, space and backspace replace or delete selected text; the clipboard persists across fields and pages for the current app run.
 
 ## Settings, themes & fonts
 

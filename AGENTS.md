@@ -920,7 +920,14 @@ dynamically; vendor everything else statically.
   paste, textarea selection + OSK replacement, commit/cancel and DMFM cleanup;
   `test_render` covers incremental damage equivalence for block-cursor,
   selection-mode and OSK rendering. All 31 host suites pass normal and
-  `NAVINET_DMFM_GUARD=1`; clean host/ARM/desktop/package builds.
+  `NAVINET_DMFM_GUARD=1`; clean host/ARM/desktop/package builds. MSCI2 makes the
+  hold-A threshold the `INLINE_EDIT_HOLD_SELECT_SEC` constant in
+  `src/ui/browser.c` (default 2.0 s, used by `inline_edit_tick`) and lets START
+  insert a newline in block-cursor mode for textarea fields; selection-mode
+  START and single-line field START are no-ops. `test_form` covers block-cursor
+  newline insertion, line-cache splitting, D-pad movement across new lines,
+  rendered line rows, `%0A` form encoding, selection-mode no-op and single-line
+  no-op behavior.
 - SDI1 streaming/downsampling images: removed `stb_image` and replaced it with
   first-party row-pipeline codecs plus statically linked vendored libraries.
   `src/image/image.h` keeps natural `src_width`/`src_height`, adds decoded

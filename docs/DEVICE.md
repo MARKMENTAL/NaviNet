@@ -445,4 +445,11 @@ statically linked; only libc/libm/libpthread should be dynamic.
   device and `make shot` autoshot exited 0 (screenshot written, clean stop);
   the interactive Miyoo hold-A selection flow is host-tested but not manually
   exercised on-device.
+- MSCI2 verification: clean host/ARM/desktop/package builds with no warnings;
+  all 31 host suites pass normal and with `NAVINET_DMFM_GUARD=1`;
+  `make desktop-smoke` and `make host-smoke` pass. `INLINE_EDIT_HOLD_SELECT_SEC`
+  in `src/ui/browser.c` drives the hold-A selection threshold, and `test_form`
+  covers block-cursor START newline insertion, line-cache splitting, D-pad
+  movement across new lines, rendered textarea rows, `%0A` form encoding,
+  selection-mode START no-op and single-line START no-op behavior.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).
