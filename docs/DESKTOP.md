@@ -147,7 +147,10 @@ bundled in the release zip.
   externally.
 - Inline editing is covered by `test_desktop` engine checks (click focus,
   insertion/deletion, UTF-8 byte movement, selection, password masking,
-  textarea newline/scrolling, Tab commit, cancel and caret blink); the desktop
+  textarea newline/scrolling, Tab commit, cancel and caret blink). A scrolled
+  textarea regression test verifies inline text/caret render in viewport space
+  inside the field at nonzero page scroll, click-to-caret maps correctly after
+  scrolling, and page scrolling while active keeps content anchored; the desktop
   Motif build compiles cleanly with the dialog removed.
 - The device build was regression-tested after extracting the shared session
   (Red Onion async page autoshot exit 0, DMFM `live=0`).

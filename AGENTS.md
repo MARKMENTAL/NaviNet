@@ -847,7 +847,10 @@ dynamically; vendor everything else statically.
   requests, inline editing/caret/selection/password/textarea/scroll/commit/cancel/
   blink, select option, scrolling, resize relayout, find, text-size and
   controller/session navigation; host 31 suites pass normal and
-  `NAVINET_DMFM_GUARD=1`.
+  `NAVINET_DMFM_GUARD=1`. Inline drawing uses translated viewport `screen_y`
+  (not raw page `op->y`), so textarea/text/caret/selection remain aligned when
+  the page is scrolled; a regression test covers scrolled textarea rendering,
+  click-to-caret after scroll and page scroll while active.
   `src/desktop/` implements the Motif frontend: `desktop_controller.{c,h}`
   (platform-independent actions/sync), `motif_ui.{c,h}` (menu bar File/Edit/View/
   Go/NaviNet/Help, classic icon toolbar Back/Forward/Reload/Home/Search/Start/
