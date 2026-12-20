@@ -129,6 +129,35 @@ static void test_desktop_browser_api(void)
     assert(browser_find_count(&b) == 0);
     assert(strcmp(browser_find_query(&b), "Paragraph") == 0);
 
+    /* Page text selection. */
+    browser_set_scroll(&b, 0);
+    browser_desktop_select_all(&b);
+    assert(browser_desktop_selection_active(&b));
+    const char *all_text = browser_desktop_selection_text(&b);
+    assert(strstr(all_text, "Next page") != NULL);
+    assert(strstr(all_text, "Paragraph 0") != NULL);
+    browser_desktop_selection_clear(&b);
+    assert(!browser_desktop_selection_active(&b));
+    assert(browser_desktop_selection_text(&b)[0] == '\0');
+
+    const struct draw_op *para = NULL;
+    for (int i = 0; i < b.layout.nops; i++) {
+        const struct draw_op *op = &b.layout.ops[i];
+        if (op->type == OP_TEXT && op->text != NULL &&
+            strstr(op->text, "Paragraph 0") != NULL) {
+            para = op;
+            break;
+        }
+    }
+    assert(para != NULL);
+    int py = para->y - (para->font != NULL ? para->font->ascent / 2 : 0);
+    browser_desktop_selection_begin(&b, para->x - 2, py);
+    browser_desktop_selection_update(&b, para->x + para->w + 2, py);
+    assert(browser_desktop_selection_active(&b));
+    const char *sel_text = browser_desktop_selection_text(&b);
+    assert(strstr(sel_text, "Paragraph") != NULL);
+    browser_desktop_selection_clear(&b);
+
     /* Text size API. */
     browser_set_text_size_mode(&b, TEXT_SIZE_LARGE, 4.0);
     assert(browser_text_size(&b) == TEXT_SIZE_LARGE);

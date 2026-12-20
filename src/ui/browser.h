@@ -120,6 +120,12 @@ struct browser {
     bool stop_requested;
     bool desktop_mode;
     struct form_control *desktop_edit_control;
+    bool desktop_sel_active;
+    int desktop_sel_anchor_op;
+    int desktop_sel_anchor_off;
+    int desktop_sel_focus_op;
+    int desktop_sel_focus_off;
+    char *desktop_sel_text;
 
     bool held_up;
     bool held_down;
@@ -216,6 +222,12 @@ bool browser_is_desktop(const struct browser *b);
 void browser_desktop_mouse_move(struct browser *b, int x, int y, double now);
 void browser_desktop_click(struct browser *b, int x, int y, double now);
 bool browser_desktop_scroll(struct browser *b, int dy, double now);
+void browser_desktop_selection_begin(struct browser *b, int x, int y);
+void browser_desktop_selection_update(struct browser *b, int x, int y);
+void browser_desktop_selection_clear(struct browser *b);
+void browser_desktop_select_all(struct browser *b);
+bool browser_desktop_selection_active(const struct browser *b);
+const char *browser_desktop_selection_text(struct browser *b);
 struct form_control *browser_control_at(const struct browser *b, int x, int y);
 struct form_control *browser_take_edit_request(struct browser *b);
 bool browser_desktop_commit_text(struct browser *b, struct form_control *control,

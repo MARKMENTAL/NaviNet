@@ -437,6 +437,7 @@ static const char *image_url_under_pointer(struct browser *b)
 }
 
 static void browser_relayout(struct browser *b);
+static void desktop_selection_reset(struct browser *b);
 static bool browser_dispatch_event_id(struct browser *b, const char *event_name,
                                       uint32_t element_id);
 
@@ -1965,6 +1966,7 @@ static void browser_run_onload_shim(struct browser *b)
 static void browser_relayout(struct browser *b)
 {
     find_reset(b);
+    desktop_selection_reset(b);
     layout_free(&b->layout);
     layout_init(&b->layout);
     int content_w = b->screen_w - 16;
@@ -2076,6 +2078,7 @@ void browser_free(struct browser *b)
         return;
     }
     find_reset(b);
+    desktop_selection_reset(b);
     viewer_clear(b);
     browser_free_script_runtime(b);
     history_clear(b);
@@ -3462,6 +3465,233 @@ static void draw_form_control(struct browser *b, struct canvas *c,
     canvas_restore_clip(c, &saved);
 }
 
+
+#define BROWSER_DESKTOP_SEL_BG 0x00b3d7ffu
+
+static void desktop_selection_reset(struct browser *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    b->desktop_sel_active = false;
+    b->desktop_sel_anchor_op = 0;
+    b->desktop_sel_anchor_off = 0;
+    b->desktop_sel_focus_op = 0;
+    b->desktop_sel_focus_off = 0;
+    DMFM_FREE(b->desktop_sel_text);
+    b->desktop_sel_text = NULL;
+}
+
+static bool desktop_selection_ordered(const struct browser *b, int *start_op,
+                                      int *start_off, int *end_op, int *end_off)
+{
+    if (b == NULL || !b->desktop_sel_active || b->layout.ops == NULL) {
+        return false;
+    }
+    int aop = b->desktop_sel_anchor_op;
+    int aoff = b->desktop_sel_anchor_off;
+    int fop = b->desktop_sel_focus_op;
+    int foff = b->desktop_sel_focus_off;
+    if (aop < 0 || aop >= b->layout.nops || fop < 0 || fop >= b->layout.nops) {
+        return false;
+    }
+    if (aop > fop || (aop == fop && aoff > foff)) {
+        int top = aop;
+        int toff = aoff;
+        aop = fop;
+        aoff = foff;
+        fop = top;
+        foff = toff;
+    }
+    if (aop == fop && aoff == foff) {
+        return false;
+    }
+    if (start_op != NULL) {
+        *start_op = aop;
+    }
+    if (start_off != NULL) {
+        *start_off = aoff;
+    }
+    if (end_op != NULL) {
+        *end_op = fop;
+    }
+    if (end_off != NULL) {
+        *end_off = foff;
+    }
+    return true;
+}
+
+static int desktop_op_text_len(const struct draw_op *op)
+{
+    if (op == NULL || op->type != OP_TEXT || op->text == NULL) {
+        return 0;
+    }
+    return op->len >= 0 ? op->len : (int)strlen(op->text);
+}
+
+static bool desktop_op_selected_range(const struct browser *b, int op_index,
+                                      int *start_off, int *end_off)
+{
+    int sop, soff, eop, eoff;
+    if (!desktop_selection_ordered(b, &sop, &soff, &eop, &eoff) ||
+        op_index < sop || op_index > eop) {
+        return false;
+    }
+    const struct draw_op *op = &b->layout.ops[op_index];
+    int len = desktop_op_text_len(op);
+    int a = op_index == sop ? soff : 0;
+    int c = op_index == eop ? eoff : len;
+    if (a < 0) {
+        a = 0;
+    }
+    if (c > len) {
+        c = len;
+    }
+    if (c <= a) {
+        return false;
+    }
+    if (start_off != NULL) {
+        *start_off = a;
+    }
+    if (end_off != NULL) {
+        *end_off = c;
+    }
+    return true;
+}
+
+static bool desktop_point_to_text_pos(const struct browser *b, int x, int y,
+                                      int *op_out, int *off_out)
+{
+    if (b == NULL || b->layout.ops == NULL || b->layout.nops <= 0) {
+        return false;
+    }
+    int best = -1;
+    long best_score = 0;
+    for (int i = 0; i < b->layout.nops; i++) {
+        const struct draw_op *op = &b->layout.ops[i];
+        if (op->type != OP_TEXT || op->text == NULL || op->font == NULL) {
+            continue;
+        }
+        int top = op->y - op->font->ascent - 2;
+        int bottom = op->y + op->font->descent + 2;
+        long vdist = 0;
+        if (y < top) {
+            vdist = top - y;
+        } else if (y > bottom) {
+            vdist = y - bottom;
+        }
+        long hdist = 0;
+        if (x < op->x) {
+            hdist = op->x - x;
+        } else if (x > op->x + op->w) {
+            hdist = x - (op->x + op->w);
+        }
+        long score = vdist * 10000L + hdist;
+        if (best < 0 || score < best_score) {
+            best = i;
+            best_score = score;
+        }
+    }
+    if (best < 0) {
+        return false;
+    }
+    const struct draw_op *op = &b->layout.ops[best];
+    int len = desktop_op_text_len(op);
+    int off = 0;
+    if (x <= op->x) {
+        off = 0;
+    } else if (x >= op->x + op->w) {
+        off = len;
+    } else {
+        int target = x - op->x;
+        for (int i = 1; i <= len; i++) {
+            int w = font_text_width(op->font, op->text, i);
+            if (w >= target) {
+                off = i;
+                break;
+            }
+            off = i;
+        }
+    }
+    if (off < 0) {
+        off = 0;
+    }
+    if (off > len) {
+        off = len;
+    }
+    if (op_out != NULL) {
+        *op_out = best;
+    }
+    if (off_out != NULL) {
+        *off_out = off;
+    }
+    return true;
+}
+
+static void desktop_selection_append(char **buf, size_t *len, size_t *cap,
+                                     const char *data, size_t n)
+{
+    if (n == 0) {
+        return;
+    }
+    if (*len + n + 1 > *cap) {
+        size_t new_cap = *cap ? *cap : 128;
+        while (new_cap < *len + n + 1) {
+            new_cap *= 2;
+        }
+        char *nb = dmfm_realloc(*buf, new_cap);
+        if (nb == NULL) {
+            return;
+        }
+        *buf = nb;
+        *cap = new_cap;
+    }
+    dmfm_memcpy(*buf + *len, data, n);
+    *len += n;
+    (*buf)[*len] = '\0';
+}
+
+static void desktop_selection_rebuild_text(struct browser *b)
+{
+    DMFM_FREE(b->desktop_sel_text);
+    b->desktop_sel_text = NULL;
+    int sop, soff, eop, eoff;
+    if (!desktop_selection_ordered(b, &sop, &soff, &eop, &eoff)) {
+        b->desktop_sel_text = dmfm_strdup("");
+        return;
+    }
+    char *buf = NULL;
+    size_t len = 0;
+    size_t cap = 0;
+    desktop_selection_append(&buf, &len, &cap, "", 0);
+    bool have_prev = false;
+    int prev_y = 0;
+    int prev_x_end = 0;
+    for (int i = sop; i <= eop; i++) {
+        int a = 0;
+        int c = 0;
+        if (!desktop_op_selected_range(b, i, &a, &c)) {
+            continue;
+        }
+        const struct draw_op *op = &b->layout.ops[i];
+        if (have_prev) {
+            if (op->y != prev_y) {
+                desktop_selection_append(&buf, &len, &cap, "\n", 1);
+            } else if (op->x > prev_x_end) {
+                desktop_selection_append(&buf, &len, &cap, " ", 1);
+            }
+        }
+        desktop_selection_append(&buf, &len, &cap, op->text + a, (size_t)(c - a));
+        prev_y = op->y;
+        prev_x_end = op->x + op->w;
+        have_prev = true;
+    }
+    if (buf == NULL) {
+        buf = dmfm_strdup("");
+    }
+    b->desktop_sel_text = buf;
+}
+
 static void draw_content(struct browser *b, struct canvas *c)
 {
     const struct ui_theme *theme = ui_theme_at(b->theme_index);
@@ -3573,6 +3803,39 @@ static void draw_content(struct browser *b, struct canvas *c)
                     font_draw_text(c, sp->op->font, sp->rect.x, baseline,
                                    sp->op->text + sp->byte_start, sp->byte_len,
                                    BROWSER_FIND_FG);
+                }
+            }
+        }
+    }
+
+    if (b->desktop_mode && desktop_selection_ordered(b, NULL, NULL, NULL, NULL)) {
+        int sop, soff, eop, eoff;
+        if (desktop_selection_ordered(b, &sop, &soff, &eop, &eoff)) {
+            (void)soff;
+            (void)eoff;
+            for (int i = sop; i <= eop; i++) {
+                int a = 0;
+                int z = 0;
+                if (!desktop_op_selected_range(b, i, &a, &z)) {
+                    continue;
+                }
+                const struct draw_op *op = &b->layout.ops[i];
+                if (op->type != OP_TEXT || op->font == NULL || op->text == NULL) {
+                    continue;
+                }
+                int y = vy + op->y - b->scroll_y;
+                int top = y - op->font->ascent - 1;
+                int bottom = y + op->font->descent + 1;
+                if (bottom <= cy0 || top >= cy1) {
+                    continue;
+                }
+                int x0 = op->x + font_text_width(op->font, op->text, a);
+                int x1 = op->x + font_text_width(op->font, op->text, z);
+                if (x1 > x0) {
+                    canvas_fill_rect(c, x0, top, x1 - x0, bottom - top,
+                                     BROWSER_DESKTOP_SEL_BG);
+                    font_draw_text(c, op->font, x0, y, op->text + a, z - a,
+                                   op->color);
                 }
             }
         }
@@ -4055,6 +4318,10 @@ void browser_desktop_click(struct browser *b, int x, int y, double now)
     if (b->viewer.active) {
         return;
     }
+    if (b->desktop_sel_active) {
+        desktop_selection_reset(b);
+        damage_viewport(b);
+    }
     browser_desktop_mouse_move(b, x, y, now);
     uint32_t click_element = hovered_element_id(b);
     if (click_element != 0 && b->script_runtime != NULL &&
@@ -4098,6 +4365,97 @@ bool browser_desktop_scroll(struct browser *b, int dy, double now)
     int old = b->scroll_y;
     browser_set_scroll(b, b->scroll_y + dy);
     return b->scroll_y != old;
+}
+
+void browser_desktop_selection_begin(struct browser *b, int x, int y)
+{
+    if (b == NULL || b->viewer.active) {
+        return;
+    }
+    desktop_selection_reset(b);
+    int op = 0;
+    int off = 0;
+    if (desktop_point_to_text_pos(b, x, y + b->scroll_y, &op, &off)) {
+        b->desktop_sel_active = true;
+        b->desktop_sel_anchor_op = op;
+        b->desktop_sel_anchor_off = off;
+        b->desktop_sel_focus_op = op;
+        b->desktop_sel_focus_off = off;
+        damage_viewport(b);
+    }
+}
+
+void browser_desktop_selection_update(struct browser *b, int x, int y)
+{
+    if (b == NULL || !b->desktop_sel_active) {
+        return;
+    }
+    int op = 0;
+    int off = 0;
+    if (desktop_point_to_text_pos(b, x, y + b->scroll_y, &op, &off)) {
+        if (op != b->desktop_sel_focus_op || off != b->desktop_sel_focus_off) {
+            b->desktop_sel_focus_op = op;
+            b->desktop_sel_focus_off = off;
+            DMFM_FREE(b->desktop_sel_text);
+            b->desktop_sel_text = NULL;
+            damage_viewport(b);
+        }
+    }
+}
+
+void browser_desktop_selection_clear(struct browser *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    if (b->desktop_sel_active) {
+        desktop_selection_reset(b);
+        damage_viewport(b);
+    } else {
+        desktop_selection_reset(b);
+    }
+}
+
+void browser_desktop_select_all(struct browser *b)
+{
+    if (b == NULL || b->viewer.active || b->layout.ops == NULL) {
+        return;
+    }
+    int first = -1;
+    int last = -1;
+    for (int i = 0; i < b->layout.nops; i++) {
+        if (b->layout.ops[i].type == OP_TEXT &&
+            desktop_op_text_len(&b->layout.ops[i]) > 0) {
+            if (first < 0) {
+                first = i;
+            }
+            last = i;
+        }
+    }
+    desktop_selection_reset(b);
+    if (first < 0 || last < 0) {
+        return;
+    }
+    b->desktop_sel_active = true;
+    b->desktop_sel_anchor_op = first;
+    b->desktop_sel_anchor_off = 0;
+    b->desktop_sel_focus_op = last;
+    b->desktop_sel_focus_off = desktop_op_text_len(&b->layout.ops[last]);
+    damage_viewport(b);
+}
+
+bool browser_desktop_selection_active(const struct browser *b)
+{
+    return b != NULL && desktop_selection_ordered(b, NULL, NULL, NULL, NULL);
+}
+
+const char *browser_desktop_selection_text(struct browser *b)
+{
+    if (b == NULL) {
+        return "";
+    }
+    desktop_selection_rebuild_text(b);
+    return b->desktop_sel_text != NULL ? b->desktop_sel_text : "";
 }
 
 struct form_control *browser_take_edit_request(struct browser *b)
