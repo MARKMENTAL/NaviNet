@@ -907,6 +907,19 @@ dynamically; vendor everything else statically.
   Download to XDG dir, and 640×480 resize relayout. Desktop limitations: no printing, clipboard copy cap ~200 KB, same
   bounded HTML 3.2/CSS-free engine limits, offline/internal loads synchronous;
   details in `docs/DESKTOP.md` and screenshot `docs/desktop.png`.
+- MSCI4 OSK viewport and X-delete selection: while the OSK is open,
+  `browser_sync_viewport_for_osk()` reserves `OSK_PANEL_H` so `viewport_h`
+  becomes the visible page area above the keyboard and restores the full height
+  on close, updating `max_scroll`/scroll clamping. Inline fields scroll into
+  view above the OSK (`inline_edit_scroll_into_view()`, called on OSK open and
+  after caret/line updates); tall textareas keep the active caret line visible.
+  In inline selection mode, X deletes highlighted text (including newlines) and
+  keeps the edit/selection mode active with a collapsed cursor; X with no
+  selection and MENU still cancel/abort. `test_form` covers viewport
+  shrink/restore, field scroll-into-view, tall-textarea caret visibility, X
+  deletion for textarea/single-line fields, no-selection X cancel and MENU
+  cancel; `test_render` covers viewport height transitions and incremental
+  redraw equivalence for address/find/form OSK editing.
 - MSCI3 block-cursor paste: R1 now pastes the in-app clipboard in block-cursor
   mode as well as selection mode. With a collapsed block cursor (anchor ==
   cursor), paste inserts at the exact byte cursor position, including after

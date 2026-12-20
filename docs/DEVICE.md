@@ -465,4 +465,12 @@ statically linked; only libc/libm/libpthread should be dynamic.
   in block-cursor mode at the cursor after START-inserted newlines, multi-line
   clipboard paste/line-cache positions, empty-clipboard status and single-line
   newline-to-space paste behavior.
+- MSCI4 verification: clean host/ARM/desktop/package builds with no warnings;
+  all 31 host suites pass normal and with `NAVINET_DMFM_GUARD=1`;
+  `make desktop-smoke` and `make host-smoke` pass. `test_form` covers OSK
+  viewport shrink/restore, field scroll-into-view above the keyboard,
+  tall-textarea caret visibility, X deletion of highlighted textarea/single-line
+  selections, no-selection X cancel and MENU cancel; `test_render` covers
+  viewport transitions and incremental redraw equivalence for address/find/form
+  OSK editing.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).
