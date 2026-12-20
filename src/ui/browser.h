@@ -118,6 +118,8 @@ struct browser {
     enum browser_activity activity;
     char activity_label[96];
     bool stop_requested;
+    bool desktop_mode;
+    struct form_control *desktop_edit_control;
 
     bool held_up;
     bool held_down;
@@ -205,5 +207,57 @@ int browser_render_damage(struct browser *b, struct canvas *c,
                           struct browser_rect *out, int out_max);
 /* Marks the whole screen dirty (used on load/relayout/tests). */
 void browser_invalidate_all(struct browser *b);
+
+/* Desktop/Motif frontend support.  Desktop mode renders only page content into
+ * the supplied canvas; the Motif layer supplies chrome, scrollbars and status. */
+void browser_init_desktop(struct browser *b, struct document *doc, int width, int height);
+void browser_set_viewport_size(struct browser *b, int width, int height);
+bool browser_is_desktop(const struct browser *b);
+void browser_desktop_mouse_move(struct browser *b, int x, int y, double now);
+void browser_desktop_click(struct browser *b, int x, int y, double now);
+bool browser_desktop_scroll(struct browser *b, int dy, double now);
+struct form_control *browser_control_at(const struct browser *b, int x, int y);
+struct form_control *browser_take_edit_request(struct browser *b);
+bool browser_desktop_commit_text(struct browser *b, struct form_control *control,
+                                 const char *text, double now);
+void browser_desktop_cancel_edit(struct browser *b, struct form_control *control,
+                                 double now);
+void browser_desktop_select_option(struct browser *b, struct form_control *control,
+                                   int index, double now);
+
+void browser_desktop_go_back(struct browser *b, double now);
+void browser_desktop_go_forward(struct browser *b, double now);
+void browser_desktop_reload(struct browser *b, double now);
+void browser_desktop_home(struct browser *b, double now);
+void browser_desktop_navigate(struct browser *b, const char *url, double now);
+void browser_toggle_bookmark(struct browser *b, double now);
+void browser_toggle_images(struct browser *b, double now);
+void browser_set_text_size_mode(struct browser *b, enum text_size_mode mode, double now);
+void browser_request_download_current(struct browser *b, double now);
+
+void browser_find_set(struct browser *b, const char *query, double now);
+void browser_find_next(struct browser *b, double now);
+void browser_find_close(struct browser *b, double now);
+const char *browser_find_query(const struct browser *b);
+int browser_find_count(const struct browser *b);
+int browser_find_current(const struct browser *b);
+bool browser_find_truncated(const struct browser *b);
+
+bool browser_viewer_active(const struct browser *b);
+bool browser_viewer_overlay(const struct browser *b);
+void browser_viewer_zoom(struct browser *b, int direction);
+void browser_viewer_toggle_fit(struct browser *b);
+bool browser_viewer_pan(struct browser *b, int dx, int dy);
+void browser_viewer_close(struct browser *b);
+
+const char *browser_document_url(const struct browser *b);
+const char *browser_document_title(const struct browser *b);
+const char *browser_status_text(const struct browser *b);
+const char *browser_hover_url(const struct browser *b);
+enum browser_activity browser_get_activity(const struct browser *b);
+int browser_history_count(const struct browser *b);
+int browser_history_index(const struct browser *b);
+const char *browser_history_url(const struct browser *b, int index);
+enum text_size_mode browser_text_size(const struct browser *b);
 
 #endif

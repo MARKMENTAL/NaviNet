@@ -35,6 +35,9 @@ SRC           := $(sort $(wildcard src/*.c src/platform/*.c src/canvas/*.c \
                    src/script/*.c))
 ARM_OBJ       := $(patsubst src/%.c,build/arm/obj/%.o,$(SRC))
 HOST_OBJ      := $(patsubst src/%.c,build/host/obj/%.o,$(SRC))
+DESKTOP_CORE_SRC := $(filter-out src/main.c src/platform/fb.c src/platform/input.c src/ui/test_pattern.c,$(SRC))
+DESKTOP_SRC   := $(sort $(wildcard src/desktop/*.c))
+DESKTOP_OBJ   := $(patsubst src/%.c,build/desktop/obj/%.o,$(DESKTOP_CORE_SRC) $(DESKTOP_SRC))
 MBEDTLS_SRC   := $(sort $(wildcard $(MBEDTLS_DIR)/library/*.c))
 ARM_MBEDTLS_OBJ := $(patsubst $(MBEDTLS_DIR)/library/%.c,build/arm/obj/mbedtls/%.o,$(MBEDTLS_SRC))
 HOST_MBEDTLS_OBJ := $(patsubst $(MBEDTLS_DIR)/library/%.c,build/host/obj/mbedtls/%.o,$(MBEDTLS_SRC))
@@ -55,11 +58,12 @@ HOST_ZLIB_OBJ := $(addprefix build/host/obj/zlib/,$(ZLIB_SRC:.c=.o))
 
 ARM_LDFLAGS   := -Wl,--gc-sections
 LDLIBS        := -lm
+MOTIF_LIBS    ?= -lXm -lXt -lX11 -lXext
 STRIP         ?= $(CROSS)strip
 
-.PHONY: all arm host clean package deploy run shot dist release-notes icon \
+.PHONY: all arm host desktop clean package deploy run shot dist release-notes icon \
         fetch-toolchain fetch-mbedtls fetch-jpeg fetch-spng \
-        fetch-zlib host-smoke test-host \
+        fetch-zlib host-smoke test-host desktop-smoke \
         print-toolchain themes nerd-fonts
 
 all: arm
@@ -67,6 +71,11 @@ all: arm
 arm: build/arm/navinet
 
 host: build/host/navinet
+
+desktop: build/desktop/navinet
+
+desktop-smoke: build/desktop/navinet
+	@build/desktop/navinet --version
 
 build/arm/obj/%.o: src/%.c Makefile
 	@mkdir -p $(dir $@)
@@ -101,6 +110,10 @@ build/host/obj/%.o: src/%.c Makefile
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(COMMON_CFLAGS) $(HOST_CFLAGS) -c $< -o $@
 
+build/desktop/obj/%.o: src/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(COMMON_CFLAGS) $(HOST_CFLAGS) -c $< -o $@
+
 build/host/obj/mbedtls/%.o: $(MBEDTLS_DIR)/library/%.c Makefile src/net/mbedtls_navinet_config.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) -O2 -g -I$(MBEDTLS_DIR)/include -Isrc $(MBEDTLS_USER_CONFIG) -c $< -o $@
@@ -122,11 +135,16 @@ build/host/navinet: $(HOST_OBJ) $(HOST_MBEDTLS_OBJ) \
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@ $(LDLIBS)
 
+build/desktop/navinet: $(DESKTOP_OBJ) $(HOST_MBEDTLS_OBJ) \
+                       $(HOST_JPEG_OBJ) $(HOST_SPNG_OBJ) $(HOST_ZLIB_OBJ)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@ $(LDLIBS) $(MOTIF_LIBS)
+
 HOST_LIB_OBJ := $(filter-out build/host/obj/main.o,$(HOST_OBJ))
 HOST_TESTS   := build/host/test_text build/host/test_layout \
                 build/host/test_browser build/host/test_input \
                 build/host/test_url build/host/test_charset build/host/test_html build/host/test_html_arena \
-                build/host/test_async_load build/host/test_foundation build/host/test_image \
+                build/host/test_async_load build/host/test_desktop build/host/test_foundation build/host/test_image \
                 build/host/test_table build/host/test_form \
                 build/host/test_bookmarks build/host/test_render \
                 build/host/test_textsize build/host/test_theme \
@@ -136,7 +154,7 @@ HOST_TESTS   := build/host/test_text build/host/test_layout \
                 build/host/test_offline_pages build/host/test_crs4 build/host/test_crs5 \
                 build/host/test_stream_image
 
--include $(ARM_OBJ:.o=.d) $(HOST_OBJ:.o=.d) $(HOST_TESTS:=.d)
+-include $(ARM_OBJ:.o=.d) $(HOST_OBJ:.o=.d) $(DESKTOP_OBJ:.o=.d) $(HOST_TESTS:=.d)
 
 HOST_VENDOR_OBJ := $(HOST_MBEDTLS_OBJ) $(HOST_JPEG_OBJ) \
                    $(HOST_SPNG_OBJ) $(HOST_ZLIB_OBJ)
@@ -144,6 +162,10 @@ HOST_VENDOR_OBJ := $(HOST_MBEDTLS_OBJ) $(HOST_JPEG_OBJ) \
 build/host/test_%: tests/test_%.c $(HOST_LIB_OBJ) $(HOST_VENDOR_OBJ) Makefile
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(COMMON_CFLAGS) $< $(HOST_LIB_OBJ) $(HOST_VENDOR_OBJ) -o $@ $(LDLIBS)
+
+build/host/test_desktop: tests/test_desktop.c src/desktop/desktop_controller.c $(HOST_LIB_OBJ) $(HOST_VENDOR_OBJ) Makefile
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(COMMON_CFLAGS) tests/test_desktop.c src/desktop/desktop_controller.c $(HOST_LIB_OBJ) $(HOST_VENDOR_OBJ) -o $@ $(LDLIBS)
 
 test-host: build/host/navinet $(HOST_TESTS)
 	./scripts/test-host.sh

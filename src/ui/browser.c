@@ -133,11 +133,17 @@ static void damage_all(struct browser *b)
 
 static void damage_top_bar(struct browser *b)
 {
+    if (b != NULL && b->desktop_mode) {
+        return;
+    }
     damage_add(b, 0, 0, b->screen_w, CHROME_TOP);
 }
 
 static void damage_status_bar(struct browser *b)
 {
+    if (b != NULL && b->desktop_mode) {
+        return;
+    }
     damage_add(b, 0, b->screen_h - STATUS_H, b->screen_w, STATUS_H);
 }
 
@@ -189,7 +195,7 @@ static void note_scroll_change(struct browser *b, int old_scroll)
 
 static void damage_osk_panel(struct browser *b)
 {
-    if (b == NULL) {
+    if (b == NULL || b->desktop_mode) {
         return;
     }
     int y0 = b->screen_h - STATUS_H - OSK_PANEL_H;
@@ -206,7 +212,8 @@ static void damage_pointer_at(struct browser *b, int px, int py)
 
 static bool pointer_is_visible(const struct browser *b)
 {
-    return b != NULL && !b->editing && !b->viewer.active && b->pointer_x >= 0 &&
+    return b != NULL && !b->desktop_mode && !b->editing && !b->viewer.active &&
+           b->pointer_x >= 0 &&
            b->pointer_y >= 0 && b->pointer_x < b->viewport_w &&
            b->pointer_y < b->viewport_h;
 }
@@ -1280,7 +1287,7 @@ static struct browser_rect find_box_bounds(const struct browser *b)
 
 static void damage_find_box(struct browser *b)
 {
-    if (b == NULL || !b->find_active) {
+    if (b == NULL || b->desktop_mode || !b->find_active) {
         return;
     }
     struct browser_rect r = find_box_bounds(b);
@@ -1982,17 +1989,19 @@ static void browser_relayout(struct browser *b)
     damage_all(b);
 }
 
-void browser_init(struct browser *b, struct document *doc, int screen_w, int screen_h)
+static void browser_init_mode(struct browser *b, struct document *doc, int screen_w,
+                              int screen_h, bool desktop)
 {
     dmfm_memset(b, 0, sizeof(*b));
     b->doc = doc;
     b->screen_w = screen_w;
     b->screen_h = screen_h;
+    b->desktop_mode = desktop;
 
     b->viewport_x = 0;
-    b->viewport_y = CHROME_TOP;
+    b->viewport_y = desktop ? 0 : CHROME_TOP;
     b->viewport_w = screen_w;
-    b->viewport_h = screen_h - CHROME_TOP - STATUS_H;
+    b->viewport_h = desktop ? screen_h : screen_h - CHROME_TOP - STATUS_H;
     b->content_x = 8;
 
     b->pointer_x = b->viewport_w / 2;
@@ -2014,6 +2023,40 @@ void browser_init(struct browser *b, struct document *doc, int screen_w, int scr
     browser_update_hover(b);
     browser_dispatch_load_events(b);
     browser_run_onload_shim(b);
+}
+
+void browser_init(struct browser *b, struct document *doc, int screen_w, int screen_h)
+{
+    browser_init_mode(b, doc, screen_w, screen_h, false);
+}
+
+void browser_init_desktop(struct browser *b, struct document *doc, int width, int height)
+{
+    browser_init_mode(b, doc, width, height, true);
+}
+
+void browser_set_viewport_size(struct browser *b, int width, int height)
+{
+    if (b == NULL || width <= 0 || height <= 0) {
+        return;
+    }
+    if (width == b->screen_w && height == b->screen_h) {
+        return;
+    }
+    b->screen_w = width;
+    b->screen_h = height;
+    b->viewport_x = 0;
+    b->viewport_y = b->desktop_mode ? 0 : CHROME_TOP;
+    b->viewport_w = width;
+    b->viewport_h = b->desktop_mode ? height : height - CHROME_TOP - STATUS_H;
+    clamp_pointer(b);
+    browser_relayout(b);
+    damage_all(b);
+}
+
+bool browser_is_desktop(const struct browser *b)
+{
+    return b != NULL && b->desktop_mode;
 }
 
 void browser_set_clock(struct browser *b, double now)
@@ -2068,6 +2111,7 @@ void browser_load_document(struct browser *b, struct document *doc)
     b->doc = doc;
     b->editing = false;
     b->edit_control = NULL;
+    b->desktop_edit_control = NULL;
     b->edit_url[0] = '\0';
     b->edit_cursor = 0;
     b->hover_control_op = -1;
@@ -2489,6 +2533,12 @@ static void activate_form_control(struct browser *b, struct form_control *contro
     case FC_TEXT:
     case FC_PASSWORD:
     case FC_TEXTAREA:
+        if (b->desktop_mode) {
+            b->desktop_edit_control = control;
+            browser_dispatch_control_event(b, "focus", control);
+            set_status(b, now, "Editing %s", form_control_label(control));
+            break;
+        }
         open_control_edit(b, control);
         break;
     case FC_CHECKBOX:
@@ -3068,11 +3118,21 @@ void browser_tick(struct browser *b, double now)
     b->last_now = now;
 
     if (b->viewer.active) {
-        viewer_tick(b, now, dt);
+        if (!b->desktop_mode) {
+            viewer_tick(b, now, dt);
+        }
         if (b->status_until > 0.0 && now >= b->status_until) {
             b->status[0] = '\0';
             b->status_until = 0.0;
             damage_status_bar(b);
+        }
+        return;
+    }
+
+    if (b->desktop_mode) {
+        if (b->status_until > 0.0 && now >= b->status_until) {
+            b->status[0] = '\0';
+            b->status_until = 0.0;
         }
         return;
     }
@@ -3827,6 +3887,10 @@ static bool shift_viewport_pixels(struct browser *b, struct canvas *c, int delta
 
 static void draw_browser_layers(struct browser *b, struct canvas *c)
 {
+    if (b->desktop_mode) {
+        draw_content(b, c);
+        return;
+    }
     draw_top_bar(b, c);
     draw_content(b, c);
     if (!b->viewer.active) {
@@ -3872,7 +3936,10 @@ int browser_render_damage(struct browser *b, struct canvas *c,
                 damage_viewport_rect(b, b->viewport_x + b->pointer_x,
                                      b->viewport_y + b->pointer_y, 11, 16);
             }
-            damage_viewport_rect(b, b->screen_w - 6, b->viewport_y, 6, b->viewport_h);
+            if (!b->desktop_mode) {
+                damage_viewport_rect(b, b->screen_w - 6, b->viewport_y, 6,
+                                     b->viewport_h);
+            }
             if (delta > 0) {
                 damage_add(b, b->viewport_x, b->viewport_y + b->viewport_h - delta,
                            b->viewport_w, delta);
@@ -3923,6 +3990,481 @@ int browser_render_damage(struct browser *b, struct canvas *c,
         return 1;
     }
     return count;
+}
+
+
+void browser_desktop_mouse_move(struct browser *b, int x, int y, double now)
+{
+    if (b == NULL) {
+        return;
+    }
+    if (x < 0) {
+        x = 0;
+    }
+    if (y < 0) {
+        y = 0;
+    }
+    if (x >= b->viewport_w) {
+        x = b->viewport_w > 0 ? b->viewport_w - 1 : 0;
+    }
+    if (y >= b->viewport_h) {
+        y = b->viewport_h > 0 ? b->viewport_h - 1 : 0;
+    }
+    b->pointer_x = x;
+    b->pointer_y = y;
+    browser_update_hover(b);
+    if (b->script_runtime != NULL) {
+        uint32_t next_element = hovered_element_id(b);
+        if (next_element != b->hover_event_element) {
+            uint32_t old_element = b->hover_event_element;
+            b->hover_event_element = next_element;
+            if (old_element != 0) {
+                browser_dispatch_event_id(b, "mouseout", old_element);
+            }
+            if (next_element != 0) {
+                browser_dispatch_event_id(b, "mouseover", next_element);
+            }
+        }
+    }
+    (void)now;
+}
+
+struct form_control *browser_control_at(const struct browser *b, int x, int y)
+{
+    if (b == NULL || b->doc == NULL) {
+        return NULL;
+    }
+    int px = b->viewport_x + x;
+    int py = y + b->scroll_y;
+    for (int i = b->layout.nops - 1; i >= 0; i--) {
+        const struct draw_op *op = &b->layout.ops[i];
+        if (op->type == OP_CONTROL && op->control != NULL &&
+            px >= op->x && px < op->x + op->w && py >= op->y &&
+            py < op->y + op->h) {
+            return (struct form_control *)op->control;
+        }
+    }
+    return NULL;
+}
+
+void browser_desktop_click(struct browser *b, int x, int y, double now)
+{
+    if (b == NULL) {
+        return;
+    }
+    if (b->viewer.active) {
+        return;
+    }
+    browser_desktop_mouse_move(b, x, y, now);
+    uint32_t click_element = hovered_element_id(b);
+    if (click_element != 0 && b->script_runtime != NULL &&
+        crs_runtime_has_event(b->script_runtime, "click", click_element)) {
+        browser_dispatch_event_id(b, "click", click_element);
+        return;
+    }
+    if (b->hover_href != NULL &&
+        strncmp(b->hover_href, "navinet://settings", 18) == 0) {
+        const char *q = strchr(b->hover_href, '?');
+        apply_settings_query(b, q != NULL ? q + 1 : "", now);
+    } else if (b->hover_href != NULL) {
+        request_navigation(b, b->hover_href, NAV_NORMAL);
+        set_status(b, now, "Opening link...");
+    } else if (b->hover_control_op >= 0 && b->hover_control_op < b->layout.nops) {
+        const struct draw_op *op = &b->layout.ops[b->hover_control_op];
+        if (op->type == OP_CONTROL && op->control != NULL) {
+            activate_form_control(b, (struct form_control *)op->control, now);
+        } else {
+            set_status(b, now, "No control under pointer");
+        }
+    } else {
+        const struct image *img = image_under_pointer(b);
+        if (img != NULL && img->loaded && img->pixels != NULL &&
+            img->src_width > 0 && img->src_height > 0) {
+            viewer_open_image(b, img, true);
+        } else if (img != NULL) {
+            set_status(b, now, "Image not available");
+        } else {
+            set_status(b, now, "No link under pointer");
+        }
+    }
+}
+
+bool browser_desktop_scroll(struct browser *b, int dy, double now)
+{
+    (void)now;
+    if (b == NULL || b->viewer.active) {
+        return false;
+    }
+    int old = b->scroll_y;
+    browser_set_scroll(b, b->scroll_y + dy);
+    return b->scroll_y != old;
+}
+
+struct form_control *browser_take_edit_request(struct browser *b)
+{
+    if (b == NULL) {
+        return NULL;
+    }
+    struct form_control *control = b->desktop_edit_control;
+    b->desktop_edit_control = NULL;
+    return control;
+}
+
+bool browser_desktop_commit_text(struct browser *b, struct form_control *control,
+                                 const char *text, double now)
+{
+    if (b == NULL || control == NULL) {
+        return false;
+    }
+    form_control_set_value(control, text != NULL ? text : "");
+    damage_control_op(b, control);
+    set_status(b, now, "Field updated");
+    browser_dispatch_control_event(b, "change", control);
+    browser_dispatch_control_event(b, "blur", control);
+    return true;
+}
+
+void browser_desktop_cancel_edit(struct browser *b, struct form_control *control,
+                                 double now)
+{
+    if (b == NULL) {
+        return;
+    }
+    if (control != NULL) {
+        browser_dispatch_control_event(b, "blur", control);
+    }
+    set_status(b, now, "Field edit cancelled");
+}
+
+void browser_desktop_select_option(struct browser *b, struct form_control *control,
+                                   int index, double now)
+{
+    if (b == NULL || control == NULL || control->kind != FC_SELECT ||
+        index < 0 || index >= control->noptions) {
+        return;
+    }
+    form_control_select_option(control, index);
+    form_control_set_value(control, form_control_selected_value(control));
+    damage_control_op(b, control);
+    browser_dispatch_control_event(b, "change", control);
+    const char *txt = form_control_selected_text(control);
+    set_status(b, now, "%s", txt[0] != '\0' ? txt : "Option selected");
+}
+
+void browser_desktop_go_back(struct browser *b, double now)
+{
+    if (b == NULL) {
+        return;
+    }
+    if (b->viewer.active && b->viewer.overlay) {
+        viewer_close_overlay(b);
+        return;
+    }
+    if (b->history_index <= 0) {
+        set_status(b, now, "No previous page");
+        return;
+    }
+    request_navigation(b, b->history[b->history_index - 1], NAV_BACK);
+    set_status(b, now, "Back");
+}
+
+void browser_desktop_go_forward(struct browser *b, double now)
+{
+    if (b == NULL) {
+        return;
+    }
+    if (b->history_index + 1 >= b->history_count) {
+        set_status(b, now, "No next page");
+        return;
+    }
+    request_navigation(b, b->history[b->history_index + 1], NAV_FORWARD);
+    set_status(b, now, "Forward");
+}
+
+void browser_desktop_reload(struct browser *b, double now)
+{
+    if (b == NULL) {
+        return;
+    }
+    if (b->activity == BROWSER_ACTIVITY_LOADING) {
+        set_status(b, now, "Loading...");
+        return;
+    }
+    if (b->doc != NULL && b->doc->url != NULL && b->doc->url[0] != '\0') {
+        request_navigation(b, b->doc->url, NAV_RELOAD);
+        set_status(b, now, "Reloading...");
+    }
+}
+
+void browser_desktop_home(struct browser *b, double now)
+{
+    if (b == NULL) {
+        return;
+    }
+    request_navigation(b, "navinet://start", NAV_NORMAL);
+    set_status(b, now, "Home");
+}
+
+void browser_desktop_navigate(struct browser *b, const char *url, double now)
+{
+    if (b == NULL || url == NULL || url[0] == '\0') {
+        return;
+    }
+    request_navigation(b, url, NAV_NORMAL);
+    set_status(b, now, "Opening...");
+}
+
+void browser_toggle_bookmark(struct browser *b, double now)
+{
+    if (b == NULL) {
+        return;
+    }
+    const char *doc_url = (b->doc != NULL && b->doc->url != NULL) ? b->doc->url : "";
+    struct url bookmark_url;
+    char bookmark_err[64];
+    bool bookmarkable =
+        strncmp(doc_url, "http://", 7) == 0 ||
+        strncmp(doc_url, "https://", 8) == 0 ||
+        (url_parse_absolute(doc_url, &bookmark_url, bookmark_err,
+                            sizeof(bookmark_err)) == 0 &&
+         offline_url_is_pages(&bookmark_url));
+    if (!bookmarkable) {
+        set_status(b, now, "Cannot bookmark this page");
+        return;
+    }
+    const char *title =
+        (b->doc->title != NULL && b->doc->title[0] != '\0') ? b->doc->title : doc_url;
+    struct bookmark_list list;
+    bookmarks_init(&list);
+    bookmarks_load(&list);
+    int result = bookmarks_toggle(&list, doc_url, title);
+    if (result < 0) {
+        set_status(b, now, "Bookmark list full");
+    } else if (bookmarks_save(&list) != 0) {
+        set_status(b, now, "Could not save bookmark");
+    } else {
+        set_status(b, now, result == 1 ? "Bookmark added" : "Bookmark removed");
+    }
+    bookmarks_free(&list);
+}
+
+void browser_toggle_images(struct browser *b, double now)
+{
+    if (b == NULL) {
+        return;
+    }
+    if (b->activity == BROWSER_ACTIVITY_LOADING) {
+        set_status(b, now, "Loading...");
+        return;
+    }
+    b->images_enabled = !b->images_enabled;
+    settings_set_images_enabled(b->images_enabled);
+    if (b->doc != NULL && b->doc->url != NULL && b->doc->url[0] != '\0') {
+        request_navigation(b, b->doc->url, NAV_RELOAD);
+    }
+    set_status(b, now, b->images_enabled ? "Images on" : "Images off");
+}
+
+void browser_set_text_size_mode(struct browser *b, enum text_size_mode mode, double now)
+{
+    if (b == NULL || mode < TEXT_SIZE_COMPACT || mode > TEXT_SIZE_LARGE) {
+        return;
+    }
+    if (mode != b->text_size) {
+        b->text_size = mode;
+        settings_set_text_size(mode);
+        browser_relayout(b);
+    }
+    set_status(b, now, "Text size: %s", text_size_name(b->text_size));
+}
+
+void browser_request_download_current(struct browser *b, double now)
+{
+    if (b == NULL) {
+        return;
+    }
+    const char *image_url = image_url_under_pointer(b);
+    const char *target =
+        image_url != NULL
+            ? image_url
+            : ((b->doc != NULL && b->doc->url != NULL) ? b->doc->url : "");
+    if (strncmp(target, "http://", 7) != 0 &&
+        strncmp(target, "https://", 8) != 0) {
+        set_status(b, now, "Cannot download this page");
+    } else if (!request_manual_download(b, target)) {
+        set_status(b, now, "Download URL is too long");
+    } else {
+        set_status(b, now, "Downloading...");
+    }
+}
+
+void browser_find_set(struct browser *b, const char *query, double now)
+{
+    if (b == NULL) {
+        return;
+    }
+    size_t len = query != NULL ? strlen(query) : 0;
+    if (len >= sizeof(b->find_query)) {
+        len = sizeof(b->find_query) - 1;
+    }
+    dmfm_memcpy(b->find_query, query != NULL ? query : "", len);
+    b->find_query[len] = '\0';
+    b->find_editing = false;
+    b->editing = false;
+    b->find_active = true;
+    find_search(b);
+    if (b->nfind_matches > 0) {
+        find_scroll_to_current(b);
+    }
+    damage_viewport(b);
+    if (b->nfind_matches <= 0) {
+        set_status(b, now, "Find: no matches");
+    } else {
+        set_status(b, now, "Find: %d match%s%s", b->nfind_matches,
+                   b->nfind_matches == 1 ? "" : "es",
+                   b->find_truncated ? "+" : "");
+    }
+}
+
+void browser_find_next(struct browser *b, double now)
+{
+    if (b == NULL || !b->find_active || b->nfind_matches <= 0) {
+        return;
+    }
+    int old_current = b->find_current;
+    damage_match_spans(b, old_current);
+    b->find_current = (old_current + 1) % b->nfind_matches;
+    damage_match_spans(b, b->find_current);
+    find_scroll_to_current(b);
+    (void)now;
+}
+
+void browser_find_close(struct browser *b, double now)
+{
+    find_close_results(b, now);
+}
+
+const char *browser_find_query(const struct browser *b)
+{
+    return b != NULL ? b->find_query : "";
+}
+
+int browser_find_count(const struct browser *b)
+{
+    return b != NULL ? b->nfind_matches : 0;
+}
+
+int browser_find_current(const struct browser *b)
+{
+    return b != NULL ? b->find_current : 0;
+}
+
+bool browser_find_truncated(const struct browser *b)
+{
+    return b != NULL && b->find_truncated;
+}
+
+bool browser_viewer_active(const struct browser *b)
+{
+    return b != NULL && b->viewer.active;
+}
+
+bool browser_viewer_overlay(const struct browser *b)
+{
+    return b != NULL && b->viewer.overlay;
+}
+
+void browser_viewer_zoom(struct browser *b, int direction)
+{
+    viewer_zoom_step(b, direction);
+}
+
+void browser_viewer_toggle_fit(struct browser *b)
+{
+    viewer_toggle_fit(b);
+}
+
+bool browser_viewer_pan(struct browser *b, int dx, int dy)
+{
+    if (!viewer_pan_by(b, dx, dy)) {
+        return false;
+    }
+    damage_viewport(b);
+    return true;
+}
+
+void browser_viewer_close(struct browser *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    if (b->viewer.overlay) {
+        viewer_close_overlay(b);
+    } else if (b->history_index > 0) {
+        browser_desktop_go_back(b, b->last_now);
+    } else {
+        browser_desktop_home(b, b->last_now);
+    }
+}
+
+const char *browser_document_url(const struct browser *b)
+{
+    return b != NULL && b->doc != NULL && b->doc->url != NULL ? b->doc->url : "";
+}
+
+const char *browser_document_title(const struct browser *b)
+{
+    return b != NULL && b->doc != NULL && b->doc->title != NULL ? b->doc->title : "";
+}
+
+const char *browser_status_text(const struct browser *b)
+{
+    if (b == NULL) {
+        return "";
+    }
+    if (b->status[0] != '\0') {
+        return b->status;
+    }
+    if (b->activity != BROWSER_ACTIVITY_NONE && b->activity_label[0] != '\0') {
+        return b->activity_label;
+    }
+    if (b->hover_href != NULL) {
+        return b->hover_href;
+    }
+    return "";
+}
+
+const char *browser_hover_url(const struct browser *b)
+{
+    return b != NULL && b->hover_href != NULL ? b->hover_href : "";
+}
+
+enum browser_activity browser_get_activity(const struct browser *b)
+{
+    return b != NULL ? b->activity : BROWSER_ACTIVITY_NONE;
+}
+
+int browser_history_count(const struct browser *b)
+{
+    return b != NULL ? b->history_count : 0;
+}
+
+int browser_history_index(const struct browser *b)
+{
+    return b != NULL ? b->history_index : -1;
+}
+
+const char *browser_history_url(const struct browser *b, int index)
+{
+    if (b == NULL || index < 0 || index >= b->history_count) {
+        return "";
+    }
+    return b->history[index] != NULL ? b->history[index] : "";
+}
+
+enum text_size_mode browser_text_size(const struct browser *b)
+{
+    return b != NULL ? b->text_size : TEXT_SIZE_NORMAL;
 }
 
 void browser_render(struct browser *b, struct canvas *c)

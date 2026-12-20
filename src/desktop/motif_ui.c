@@ -1,0 +1,1303 @@
+#include "desktop/motif_ui.h"
+
+#include "desktop/icons.h"
+#include "desktop/x11_surface.h"
+#include "platform/dmfm.h"
+#include "platform/stackless.h"
+#include "form/form.h"
+#include "ui/browser.h"
+
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/keysym.h>
+#include <Xm/CascadeB.h>
+#include <Xm/DrawingA.h>
+#include <Xm/Form.h>
+#include <Xm/Label.h>
+#include <Xm/MessageB.h>
+#include <Xm/PushB.h>
+#include <Xm/RowColumn.h>
+#include <Xm/ScrollBar.h>
+#include <Xm/Separator.h>
+#include <Xm/Text.h>
+#include <Xm/TextF.h>
+#include <Xm/Xm.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+enum desktop_action {
+    ACT_NONE = 0,
+    ACT_BACK,
+    ACT_FORWARD,
+    ACT_RELOAD,
+    ACT_HOME,
+    ACT_SEARCH,
+    ACT_START,
+    ACT_BOOKMARKS,
+    ACT_DOWNLOAD,
+    ACT_STOP,
+    ACT_SECURITY,
+    ACT_SETTINGS,
+    ACT_PLAYGROUND,
+    ACT_OFFLINE,
+    ACT_GO,
+    ACT_HISTORY,
+    ACT_OPEN_LOCATION,
+    ACT_FIND,
+    ACT_FIND_RUN,
+    ACT_FIND_NEXT,
+    ACT_FIND_CLOSE,
+    ACT_TEXT_COMPACT,
+    ACT_TEXT_NORMAL,
+    ACT_TEXT_LARGE,
+    ACT_TOGGLE_IMAGES,
+    ACT_TOGGLE_BOOKMARK,
+    ACT_ABOUT,
+    ACT_HELP,
+    ACT_EDIT_OK,
+    ACT_EDIT_CANCEL,
+    ACT_QUIT,
+};
+
+struct desktop_ui {
+    struct desktop_controller *dc;
+    struct browser *browser;
+    struct browser_session *session;
+    XtAppContext app;
+    Display *dpy;
+    int screen;
+    Widget shell;
+    Widget root;
+    Widget menu_bar;
+    Widget toolbar;
+    Widget location_form;
+    Widget location_text;
+    Widget go_button;
+    Widget history_button;
+    Widget personal_bar;
+    Widget page_form;
+    Widget drawing;
+    Widget scrollbar;
+    Widget status_form;
+    Widget status_label;
+    Widget security_label;
+    Widget logo_label;
+
+    struct desktop_surface surface;
+    struct canvas canvas;
+    bool surface_ready;
+    unsigned long bg;
+    Pixmap icons[15];
+    Widget tool_buttons[16];
+
+    char shown_url[BROWSER_URL_MAX];
+    char shown_status[256];
+    char shown_title[256];
+    int shown_scroll;
+    int shown_max;
+    bool syncing_scroll;
+
+    XtIntervalId frame_timer;
+    XtIntervalId job_timer;
+    XtInputId job_input;
+    bool have_job_timer;
+    bool have_job_input;
+
+    Widget find_dialog;
+    Widget find_text;
+    Widget find_status;
+    Widget edit_dialog;
+    Widget edit_text;
+    Widget edit_label;
+    struct form_control *edit_control;
+    Widget message_dialog;
+
+    Widget history_menu;
+    Widget select_menu;
+    struct form_control *select_control;
+    struct form_control *pending_select;
+    Widget focus_widget;
+
+    bool viewer_dragging;
+    int drag_x;
+    int drag_y;
+    Atom wm_delete;
+    bool quit;
+};
+
+static double ui_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1000000000.0;
+}
+
+static void label_set(Widget w, const char *text)
+{
+    if (w == NULL) {
+        return;
+    }
+    XmString s = XmStringCreateLocalized((String)(text != NULL ? text : ""));
+    XtVaSetValues(w, XmNlabelString, s, NULL);
+    XmStringFree(s);
+}
+
+static void ui_schedule_job(struct desktop_ui *ui);
+static void ui_focus_later(struct desktop_ui *ui, Widget w);
+static void ui_sync_and_render(struct desktop_ui *ui);
+static void ui_refresh_chrome(struct desktop_ui *ui);
+static void ui_render(struct desktop_ui *ui);
+static void ui_perform_action(struct desktop_ui *ui, int action);
+static void shell_key_cb(Widget w, XtPointer client, XEvent *ev, Boolean *cont);
+
+static void ui_focus_timeout_cb(XtPointer client, XtIntervalId *id)
+{
+    (void)id;
+    struct desktop_ui *ui = (struct desktop_ui *)client;
+    if (ui->focus_widget != NULL && XtWindow(ui->focus_widget) != 0) {
+        XSetInputFocus(ui->dpy, XtWindow(ui->focus_widget), RevertToParent,
+                       CurrentTime);
+        XFlush(ui->dpy);
+    }
+}
+
+static void ui_focus_later(struct desktop_ui *ui, Widget w)
+{
+    ui->focus_widget = w;
+    XtAppAddTimeOut(ui->app, 80, ui_focus_timeout_cb, ui);
+}
+
+static void ui_remove_job_watchers(struct desktop_ui *ui)
+{
+    if (ui->have_job_timer) {
+        XtRemoveTimeOut(ui->job_timer);
+        ui->job_timer = 0;
+        ui->have_job_timer = false;
+    }
+    if (ui->have_job_input) {
+        XtRemoveInput(ui->job_input);
+        ui->job_input = 0;
+        ui->have_job_input = false;
+    }
+}
+
+static void ui_job_fired(struct desktop_ui *ui)
+{
+    ui_remove_job_watchers(ui);
+    double now = ui_now();
+    desktop_controller_pump(ui->dc, now, 4);
+    if (ui->browser->dirty) {
+        ui_render(ui);
+    }
+    ui_refresh_chrome(ui);
+    ui_schedule_job(ui);
+}
+
+static void ui_job_timeout_cb(XtPointer client, XtIntervalId *id)
+{
+    (void)id;
+    struct desktop_ui *ui = (struct desktop_ui *)client;
+    ui->have_job_timer = false;
+    ui->job_timer = 0;
+    ui_job_fired(ui);
+}
+
+static void ui_job_input_cb(XtPointer client, int *source, XtInputId *id)
+{
+    (void)source;
+    (void)id;
+    struct desktop_ui *ui = (struct desktop_ui *)client;
+    if (ui->have_job_input) {
+        XtRemoveInput(ui->job_input);
+        ui->job_input = 0;
+        ui->have_job_input = false;
+    }
+    ui_job_fired(ui);
+}
+
+static void ui_schedule_job(struct desktop_ui *ui)
+{
+    ui_remove_job_watchers(ui);
+    const struct sl_task *task = browser_session_wait_task(ui->session);
+    if (task == NULL) {
+        return;
+    }
+    if (task->wait_kind == SL_WAIT_FD) {
+        uintptr_t mask = 0;
+        if (task->wait_events & POLLIN) {
+            mask |= (uintptr_t)XtInputReadMask;
+        }
+        if (task->wait_events & POLLOUT) {
+            mask |= (uintptr_t)XtInputWriteMask;
+        }
+        if (mask == 0) {
+            mask = (uintptr_t)XtInputReadMask;
+        }
+        ui->job_input = XtAppAddInput(ui->app, task->wait_fd, (XtPointer)mask,
+                                      ui_job_input_cb, ui);
+        ui->have_job_input = true;
+        int64_t rem = task->wait_deadline_ms - (int64_t)(ui_now() * 1000.0);
+        if (rem < 0) {
+            rem = 0;
+        }
+        if (rem > 600000) {
+            rem = 600000;
+        }
+        ui->job_timer = XtAppAddTimeOut(ui->app, (unsigned long)rem, ui_job_timeout_cb, ui);
+        ui->have_job_timer = true;
+    } else {
+        ui->job_timer = XtAppAddTimeOut(ui->app, 1, ui_job_timeout_cb, ui);
+        ui->have_job_timer = true;
+    }
+}
+
+static void ui_resize_page(struct desktop_ui *ui, int width, int height)
+{
+    if (width < 16 || height < 16) {
+        return;
+    }
+    if (ui->surface_ready && ui->surface.width == width &&
+        ui->surface.height == height) {
+        return;
+    }
+    desktop_surface_resize(&ui->surface, width, height);
+    if (ui->surface.pixels == NULL) {
+        return;
+    }
+    ui->surface_ready = true;
+    browser_set_viewport_size(ui->browser, width, height);
+    browser_invalidate_all(ui->browser);
+    ui_render(ui);
+}
+
+static void ui_render(struct desktop_ui *ui)
+{
+    if (!ui->surface_ready || ui->surface.pixels == NULL) {
+        return;
+    }
+    if (XtWindow(ui->drawing) == 0) {
+        return;
+    }
+    canvas_init(&ui->canvas, ui->surface.pixels, ui->surface.width,
+                ui->surface.height);
+    browser_render_damage(ui->browser, &ui->canvas, NULL, 0);
+    desktop_surface_present(&ui->surface, XtWindow(ui->drawing));
+    XFlush(ui->dpy);
+}
+
+static void ui_update_scrollbar(struct desktop_ui *ui)
+{
+    if (ui->scrollbar == NULL) {
+        return;
+    }
+    int max = ui->browser->max_scroll;
+    int page = ui->browser->viewport_h;
+    if (page < 1) {
+        page = 1;
+    }
+    int maximum = max + page;
+    ui->syncing_scroll = true;
+    XtVaSetValues(ui->scrollbar, XmNmaximum, maximum, XmNsliderSize, page,
+                  XmNvalue, ui->browser->scroll_y, NULL);
+    ui->syncing_scroll = false;
+    ui->shown_scroll = ui->browser->scroll_y;
+    ui->shown_max = max;
+}
+
+static void ui_refresh_chrome(struct desktop_ui *ui)
+{
+    const char *url = browser_document_url(ui->browser);
+    const char *title = browser_document_title(ui->browser);
+    const char *status = browser_status_text(ui->browser);
+    if (url != NULL && url[0] != '\0' && strcmp(url, ui->shown_url) != 0) {
+        snprintf(ui->shown_url, sizeof(ui->shown_url), "%s", url);
+        if (XmGetFocusWidget(ui->shell) != ui->location_text) {
+            XmTextFieldSetString(ui->location_text, (char *)url);
+        }
+    }
+    char full_status[256];
+    if (status != NULL && status[0] != '\0') {
+        snprintf(full_status, sizeof(full_status), "%s", status);
+    } else if (browser_get_activity(ui->browser) != BROWSER_ACTIVITY_NONE) {
+        snprintf(full_status, sizeof(full_status), "%s", "Loading...");
+    } else if (url != NULL && url[0] != '\0') {
+        snprintf(full_status, sizeof(full_status), "Document: Done");
+    } else {
+        snprintf(full_status, sizeof(full_status), "Ready");
+    }
+    if (strcmp(full_status, ui->shown_status) != 0) {
+        snprintf(ui->shown_status, sizeof(ui->shown_status), "%s", full_status);
+        label_set(ui->status_label, full_status);
+    }
+    char full_title[256];
+    if (title != NULL && title[0] != '\0') {
+        snprintf(full_title, sizeof(full_title), "NaviNet - %s", title);
+    } else {
+        snprintf(full_title, sizeof(full_title), "NaviNet");
+    }
+    if (strcmp(full_title, ui->shown_title) != 0) {
+        snprintf(ui->shown_title, sizeof(ui->shown_title), "%s", full_title);
+        XtVaSetValues(ui->shell, XmNtitle, ui->shown_title, NULL);
+    }
+    bool secure = url != NULL && strncmp(url, "https://", 8) == 0;
+    label_set(ui->security_label, secure ? "HTTPS" : "HTTP");
+    bool loading = browser_get_activity(ui->browser) != BROWSER_ACTIVITY_NONE;
+    bool can_back = browser_history_index(ui->browser) > 0;
+    bool can_fwd = browser_history_index(ui->browser) + 1 <
+                   browser_history_count(ui->browser);
+    if (ui->tool_buttons[ACT_BACK] != NULL) {
+        XtVaSetValues(ui->tool_buttons[ACT_BACK], XmNsensitive, can_back, NULL);
+    }
+    if (ui->tool_buttons[ACT_FORWARD] != NULL) {
+        XtVaSetValues(ui->tool_buttons[ACT_FORWARD], XmNsensitive, can_fwd, NULL);
+    }
+    if (ui->tool_buttons[ACT_STOP] != NULL) {
+        XtVaSetValues(ui->tool_buttons[ACT_STOP], XmNsensitive, loading, NULL);
+    }
+    if (ui->browser->scroll_y != ui->shown_scroll ||
+        ui->browser->max_scroll != ui->shown_max) {
+        ui_update_scrollbar(ui);
+    }
+    if (ui->find_status != NULL && XtIsManaged(ui->find_dialog)) {
+        char fbuf[160];
+        int count = browser_find_count(ui->browser);
+        if (count <= 0) {
+            snprintf(fbuf, sizeof(fbuf), "No matches for \"%s\"",
+                     browser_find_query(ui->browser));
+        } else {
+            snprintf(fbuf, sizeof(fbuf), "%d/%d%s  \"%s\"",
+                     browser_find_current(ui->browser) + 1, count,
+                     browser_find_truncated(ui->browser) ? "+" : "",
+                     browser_find_query(ui->browser));
+        }
+        label_set(ui->find_status, fbuf);
+    }
+}
+
+static void ui_sync_and_render(struct desktop_ui *ui)
+{
+    double now = ui_now();
+    desktop_controller_sync(ui->dc, now);
+    if (ui->browser->dirty) {
+        ui_render(ui);
+    }
+    ui_refresh_chrome(ui);
+    ui_schedule_job(ui);
+}
+
+static void ui_frame_cb(XtPointer client, XtIntervalId *id)
+{
+    (void)id;
+    struct desktop_ui *ui = (struct desktop_ui *)client;
+    ui->frame_timer = 0;
+    ui_sync_and_render(ui);
+    ui->frame_timer = XtAppAddTimeOut(ui->app, 33, ui_frame_cb, ui);
+}
+
+static void action_cb(Widget w, XtPointer client, XtPointer call)
+{
+    (void)call;
+    struct desktop_ui *ui = (struct desktop_ui *)client;
+    XtPointer data = NULL;
+    XtVaGetValues(w, XmNuserData, &data, NULL);
+    ui_perform_action(ui, (int)(intptr_t)data);
+}
+
+static Widget make_push(Widget parent, const char *name, const char *label, int action,
+                        struct desktop_ui *ui)
+{
+    Widget w = XtVaCreateManagedWidget(
+        name, xmPushButtonWidgetClass, parent, XmNlabelString,
+        XmStringCreateLocalized((String)(label != NULL ? label : "")),
+        XmNuserData, (XtPointer)(intptr_t)action, NULL);
+    XtAddCallback(w, XmNactivateCallback, action_cb, ui);
+    return w;
+}
+
+static Widget add_menu(Widget menu_bar, const char *label)
+{
+    Widget menu = XmCreatePulldownMenu(menu_bar, (char *)label, NULL, 0);
+    XtVaCreateManagedWidget(
+        label, xmCascadeButtonWidgetClass, menu_bar, XmNlabelString,
+        XmStringCreateLocalized((String)label), XmNsubMenuId, menu, NULL);
+    return menu;
+}
+
+static Widget add_menu_item(Widget menu, const char *label, int action,
+                            struct desktop_ui *ui)
+{
+    Widget item = XtVaCreateManagedWidget(
+        label, xmPushButtonWidgetClass, menu, XmNlabelString,
+        XmStringCreateLocalized((String)label), XmNuserData,
+        (XtPointer)(intptr_t)action, NULL);
+    XtAddCallback(item, XmNactivateCallback, action_cb, ui);
+    return item;
+}
+
+static Widget add_tool_button(Widget toolbar, const char *name, const char *label,
+                              enum desktop_icon icon, int action,
+                              struct desktop_ui *ui)
+{
+    Widget item = XtVaCreateManagedWidget(
+        name, xmRowColumnWidgetClass, toolbar, XmNorientation, XmVERTICAL,
+        XmNpacking, XmPACK_TIGHT, XmNmarginWidth, 0, XmNmarginHeight, 0,
+        XmNspacing, 0, NULL);
+    Widget button = XtVaCreateManagedWidget(
+        name, xmPushButtonWidgetClass, item, XmNlabelType, XmPIXMAP,
+        XmNlabelPixmap, ui->icons[icon], XmNmarginWidth, 3, XmNmarginHeight, 2,
+        XmNuserData, (XtPointer)(intptr_t)action, NULL);
+    XtAddCallback(button, XmNactivateCallback, action_cb, ui);
+    XtVaCreateManagedWidget(
+        name, xmLabelWidgetClass, item, XmNlabelString,
+        XmStringCreateLocalized((String)label), XmNalignment, XmALIGNMENT_CENTER,
+        NULL);
+    if (action >= 0 && action < 16) {
+        ui->tool_buttons[action] = button;
+    }
+    return button;
+}
+
+static void on_location_activate(Widget w, XtPointer client, XtPointer call)
+{
+    (void)call;
+    struct desktop_ui *ui = (struct desktop_ui *)client;
+    char *text = XmTextFieldGetString(w);
+    if (text != NULL && text[0] != '\0') {
+        desktop_controller_navigate(ui->dc, text, ui_now());
+        ui_sync_and_render(ui);
+    }
+    if (text != NULL) {
+        XtFree(text);
+    }
+}
+
+static void on_scrollbar_changed(Widget w, XtPointer client, XtPointer call)
+{
+    (void)call;
+    struct desktop_ui *ui = (struct desktop_ui *)client;
+    if (ui->syncing_scroll) {
+        return;
+    }
+    int value = 0;
+    XtVaGetValues(w, XmNvalue, &value, NULL);
+    if (value != ui->browser->scroll_y) {
+        browser_set_scroll(ui->browser, value);
+        ui_render(ui);
+        ui_refresh_chrome(ui);
+    }
+}
+
+static void ui_sync_scrollbar(Widget w, XtPointer client, XtPointer call)
+{
+    on_scrollbar_changed(w, client, call);
+}
+
+static void close_message_cb(Widget w, XtPointer client, XtPointer call)
+{
+    (void)client;
+    (void)call;
+    XtUnmanageChild(w);
+}
+
+static void show_message(struct desktop_ui *ui, const char *title, const char *message)
+{
+    if (ui->message_dialog != NULL) {
+        XtDestroyWidget(ui->message_dialog);
+        ui->message_dialog = NULL;
+    }
+    Widget dialog = XmCreateInformationDialog(ui->shell, "messageDialog", NULL, 0);
+    ui->message_dialog = dialog;
+    XtVaSetValues(dialog, XmNtitle, title,
+                  XmNmessageString,
+                  XmStringCreateLocalized((String)message), NULL);
+    XtAddCallback(dialog, XmNokCallback, close_message_cb, ui);
+    XtManageChild(dialog);
+}
+
+static void ui_show_edit_dialog(struct desktop_ui *ui, struct form_control *control)
+{
+    if (control == NULL) {
+        return;
+    }
+    ui->edit_control = control;
+    if (ui->edit_dialog == NULL) {
+        Widget dialog = XmCreateFormDialog(ui->shell, "editDialog", NULL, 0);
+        ui->edit_dialog = dialog;
+        XtVaSetValues(XtParent(dialog), XmNtitle, "Edit Field", NULL);
+        XtVaSetValues(dialog, XmNwidth, 440, XmNheight, 240, NULL);
+        ui->edit_label = XtVaCreateManagedWidget(
+            "editLabel", xmLabelWidgetClass, dialog, XmNtopAttachment,
+            XmATTACH_FORM, XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment,
+            XmATTACH_FORM, XmNtopOffset, 8, XmNleftOffset, 8, XmNrightOffset, 8,
+            XmNalignment, XmALIGNMENT_BEGINNING, NULL);
+        Widget buttons = XtVaCreateManagedWidget(
+            "editButtons", xmRowColumnWidgetClass, dialog, XmNorientation,
+            XmHORIZONTAL, XmNpacking, XmPACK_TIGHT, XmNbottomAttachment,
+            XmATTACH_FORM, XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment,
+            XmATTACH_FORM, XmNbottomOffset, 6, XmNleftOffset, 8, XmNrightOffset,
+            8, XmNspacing, 6, NULL);
+        make_push(buttons, "editOk", "OK", ACT_EDIT_OK, ui);
+        make_push(buttons, "editCancel", "Cancel", ACT_EDIT_CANCEL, ui);
+        ui->edit_text = XmCreateText(dialog, "editText", NULL, 0);
+        XtVaSetValues(ui->edit_text, XmNtopAttachment, XmATTACH_WIDGET,
+                      XmNtopWidget, ui->edit_label, XmNbottomAttachment,
+                      XmATTACH_WIDGET, XmNbottomWidget, buttons,
+                      XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment,
+                      XmATTACH_FORM, XmNtopOffset, 6, XmNbottomOffset, 6,
+                      XmNleftOffset, 8, XmNrightOffset, 8, XmNeditMode,
+                      XmMULTI_LINE_EDIT, XmNwordWrap, True, XmNrows, 6,
+                      XmNcolumns, 40, NULL);
+        XtManageChild(ui->edit_text);
+    }
+    char label[200];
+    const char *name = (control->name != NULL && control->name[0] != '\0')
+                           ? control->name
+                           : form_control_label(control);
+    snprintf(label, sizeof(label), "%s:", name);
+    label_set(ui->edit_label, label);
+    if (ui->edit_text != NULL) {
+        bool multi = control->kind == FC_TEXTAREA;
+        XtVaSetValues(ui->edit_text, XmNeditMode,
+                      multi ? XmMULTI_LINE_EDIT : XmSINGLE_LINE_EDIT, NULL);
+        XmTextSetString(ui->edit_text, control->value != NULL ? control->value : "");
+    }
+    XtManageChild(ui->edit_dialog);
+    if (ui->edit_text != NULL) {
+        XtSetKeyboardFocus(ui->edit_dialog, ui->edit_text);
+        ui_focus_later(ui, ui->edit_text);
+    }
+}
+
+static void ui_show_find_dialog(struct desktop_ui *ui)
+{
+    if (ui->find_dialog == NULL) {
+        Widget dialog = XmCreateFormDialog(ui->shell, "findDialog", NULL, 0);
+        ui->find_dialog = dialog;
+        XtVaSetValues(XtParent(dialog), XmNtitle, "Find", NULL);
+        XtVaSetValues(dialog, XmNwidth, 380, XmNheight, 150, NULL);
+        ui->find_text = XtVaCreateManagedWidget(
+            "findText", xmTextFieldWidgetClass, dialog, XmNtopAttachment,
+            XmATTACH_FORM, XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment,
+            XmATTACH_FORM, XmNtopOffset, 8, XmNleftOffset, 8, XmNrightOffset, 8,
+            NULL);
+        XtAddCallback(ui->find_text, XmNactivateCallback, action_cb, ui);
+        XtVaSetValues(ui->find_text, XmNuserData,
+                      (XtPointer)(intptr_t)ACT_FIND_RUN, NULL);
+        Widget buttons = XtVaCreateManagedWidget(
+            "findButtons", xmRowColumnWidgetClass, dialog, XmNorientation,
+            XmHORIZONTAL, XmNpacking, XmPACK_TIGHT, XmNtopAttachment,
+            XmATTACH_WIDGET, XmNtopWidget, ui->find_text, XmNleftAttachment,
+            XmATTACH_FORM, XmNtopOffset, 8, XmNleftOffset, 8, XmNspacing, 6, NULL);
+        make_push(buttons, "findRun", "Find", ACT_FIND_RUN, ui);
+        make_push(buttons, "findNext", "Next", ACT_FIND_NEXT, ui);
+        make_push(buttons, "findClose", "Close", ACT_FIND_CLOSE, ui);
+        ui->find_status = XtVaCreateManagedWidget(
+            "findStatus", xmLabelWidgetClass, dialog, XmNtopAttachment,
+            XmATTACH_WIDGET, XmNtopWidget, buttons, XmNleftAttachment,
+            XmATTACH_FORM, XmNrightAttachment, XmATTACH_FORM, XmNtopOffset, 6,
+            XmNleftOffset, 8, XmNrightOffset, 8, NULL);
+    }
+    XtManageChild(ui->find_dialog);
+    XtSetKeyboardFocus(ui->find_dialog, ui->find_text);
+    ui_focus_later(ui, ui->find_text);
+}
+
+static void ui_find_run(struct desktop_ui *ui)
+{
+    char *text = XmTextFieldGetString(ui->find_text);
+    if (text != NULL && text[0] != '\0') {
+        desktop_controller_find_set(ui->dc, text, ui_now());
+    }
+    if (text != NULL) {
+        XtFree(text);
+    }
+    ui_sync_and_render(ui);
+}
+
+static void ui_find_close(struct desktop_ui *ui)
+{
+    desktop_controller_find_close(ui->dc, ui_now());
+    if (ui->find_dialog != NULL) {
+        XtUnmanageChild(ui->find_dialog);
+    }
+    ui_sync_and_render(ui);
+}
+
+static void ui_history_item_cb(Widget w, XtPointer client, XtPointer call)
+{
+    (void)call;
+    struct desktop_ui *ui = (struct desktop_ui *)client;
+    XtPointer data = NULL;
+    XtVaGetValues(w, XmNuserData, &data, NULL);
+    int index = (int)(intptr_t)data;
+    const char *url = browser_history_url(ui->browser, index);
+    if (url != NULL && url[0] != '\0') {
+        desktop_controller_navigate(ui->dc, url, ui_now());
+        ui_sync_and_render(ui);
+    }
+}
+
+static void ui_show_history_menu(struct desktop_ui *ui, XEvent *ev)
+{
+    if (ui->history_menu != NULL) {
+        XtDestroyWidget(ui->history_menu);
+        ui->history_menu = NULL;
+    }
+    Widget menu = XmCreatePopupMenu(ui->shell, "historyMenu", NULL, 0);
+    ui->history_menu = menu;
+    int count = browser_history_count(ui->browser);
+    int cur = browser_history_index(ui->browser);
+    for (int i = 0; i < count; i++) {
+        const char *url = browser_history_url(ui->browser, i);
+        char label[300];
+        snprintf(label, sizeof(label), "%s%s", i == cur ? "* " : "  ", url);
+        Widget item = XtVaCreateManagedWidget(
+            label, xmPushButtonWidgetClass, menu, XmNlabelString,
+            XmStringCreateLocalized((String)label), XmNuserData,
+            (XtPointer)(intptr_t)i, NULL);
+        XtAddCallback(item, XmNactivateCallback, ui_history_item_cb, ui);
+    }
+    if (ev != NULL) {
+        XmMenuPosition(menu, &ev->xbutton);
+    }
+    XtManageChild(menu);
+}
+
+static void ui_select_item_cb(Widget w, XtPointer client, XtPointer call)
+{
+    (void)call;
+    struct desktop_ui *ui = (struct desktop_ui *)client;
+    XtPointer data = NULL;
+    XtVaGetValues(w, XmNuserData, &data, NULL);
+    int index = (int)(intptr_t)data;
+    if (ui->select_control != NULL) {
+        browser_desktop_select_option(ui->browser, ui->select_control, index, ui_now());
+    }
+    if (ui->select_menu != NULL) {
+        XtUnmanageChild(ui->select_menu);
+    }
+    ui_sync_and_render(ui);
+}
+
+static void ui_show_select_menu(struct desktop_ui *ui, struct form_control *control,
+                                XEvent *ev)
+{
+    if (ui->select_menu != NULL) {
+        XtDestroyWidget(ui->select_menu);
+        ui->select_menu = NULL;
+    }
+    ui->select_control = control;
+    Widget menu = XmCreatePopupMenu(ui->shell, "selectMenu", NULL, 0);
+    ui->select_menu = menu;
+    for (int i = 0; i < control->noptions; i++) {
+        const char *txt = control->options[i].text != NULL
+                              ? control->options[i].text
+                              : control->options[i].value;
+        if (txt == NULL) {
+            txt = "";
+        }
+        Widget item = XtVaCreateManagedWidget(
+            txt, xmPushButtonWidgetClass, menu, XmNlabelString,
+            XmStringCreateLocalized((String)txt), XmNuserData,
+            (XtPointer)(intptr_t)i, NULL);
+        XtAddCallback(item, XmNactivateCallback, ui_select_item_cb, ui);
+    }
+    if (ev != NULL) {
+        XmMenuPosition(menu, &ev->xbutton);
+    }
+    XtManageChild(menu);
+}
+
+static void ui_perform_action(struct desktop_ui *ui, int action)
+{
+    double now = ui_now();
+    switch (action) {
+    case ACT_BACK:
+        desktop_controller_back(ui->dc, now);
+        break;
+    case ACT_FORWARD:
+        desktop_controller_forward(ui->dc, now);
+        break;
+    case ACT_RELOAD:
+        desktop_controller_reload(ui->dc, now);
+        break;
+    case ACT_HOME:
+    case ACT_START:
+    case ACT_BOOKMARKS:
+    case ACT_SETTINGS:
+        desktop_controller_home(ui->dc, now);
+        break;
+    case ACT_SEARCH:
+        desktop_controller_home(ui->dc, now);
+        break;
+    case ACT_PLAYGROUND:
+        desktop_controller_navigate(ui->dc, "navinet://playground", now);
+        break;
+    case ACT_OFFLINE:
+        desktop_controller_navigate(ui->dc, "navinet://pages/", now);
+        break;
+    case ACT_DOWNLOAD:
+        desktop_controller_download(ui->dc, now);
+        break;
+    case ACT_STOP:
+        desktop_controller_stop(ui->dc, now);
+        break;
+    case ACT_SECURITY: {
+        const char *url = browser_document_url(ui->browser);
+        bool secure = strncmp(url, "https://", 8) == 0;
+        char msg[512];
+        snprintf(msg, sizeof(msg), "%s\n\n%s", url,
+                 secure ? "HTTPS connection (certificate verified when loaded)."
+                        : "HTTP connection (not encrypted).");
+        show_message(ui, "Security", msg);
+        return;
+    }
+    case ACT_GO:
+        on_location_activate(ui->location_text, ui, NULL);
+        return;
+    case ACT_HISTORY: {
+        XEvent dummy;
+        memset(&dummy, 0, sizeof(dummy));
+        dummy.type = ButtonPress;
+        dummy.xbutton.x_root = 20;
+        dummy.xbutton.y_root = 20;
+        ui_show_history_menu(ui, &dummy);
+        return;
+    }
+    case ACT_OPEN_LOCATION: {
+        char *current = XmTextFieldGetString(ui->location_text);
+        XmTextFieldSetSelection(ui->location_text, 0,
+                                (XmTextPosition)(current != NULL ? strlen(current) : 0),
+                                CurrentTime);
+        if (current != NULL) {
+            XtFree(current);
+        }
+        XtSetKeyboardFocus(ui->shell, ui->location_text);
+        return;
+    }
+    case ACT_FIND:
+        ui_show_find_dialog(ui);
+        return;
+    case ACT_FIND_RUN:
+        ui_find_run(ui);
+        return;
+    case ACT_FIND_NEXT:
+        desktop_controller_find_next(ui->dc, now);
+        ui_sync_and_render(ui);
+        return;
+    case ACT_FIND_CLOSE:
+        ui_find_close(ui);
+        return;
+    case ACT_TEXT_COMPACT:
+        desktop_controller_text_size(ui->dc, TEXT_SIZE_COMPACT, now);
+        break;
+    case ACT_TEXT_NORMAL:
+        desktop_controller_text_size(ui->dc, TEXT_SIZE_NORMAL, now);
+        break;
+    case ACT_TEXT_LARGE:
+        desktop_controller_text_size(ui->dc, TEXT_SIZE_LARGE, now);
+        break;
+    case ACT_TOGGLE_IMAGES:
+        desktop_controller_toggle_images(ui->dc, now);
+        break;
+    case ACT_TOGGLE_BOOKMARK:
+        desktop_controller_toggle_bookmark(ui->dc, now);
+        break;
+    case ACT_ABOUT:
+        show_message(ui, "About NaviNet",
+                     "NaviNet 0.2.0 desktop\n\nA small HTML 3.2 browser with CRustScript,\n"
+                     "Motif chrome and the shared NaviNet rendering engine.");
+        return;
+    case ACT_HELP:
+        show_message(ui, "Controls",
+                     "Alt+Left/Right  Back/Forward\nCtrl+R / F5      Reload\n"
+                     "Ctrl+L           Location\nCtrl+F / Ctrl+G  Find / Find next\n"
+                     "Esc              Stop loading / close viewer\n"
+                     "Ctrl+D           Bookmark\nCtrl+S           Download page\n"
+                     "Ctrl+Q           Quit\n\nMouse: click links/controls, wheel scrolls,\n"
+                     "drag the image viewer to pan, wheel zooms.");
+        return;
+    case ACT_EDIT_OK:
+        if (ui->edit_control != NULL && ui->edit_text != NULL) {
+            char *value = XmTextGetString(ui->edit_text);
+            browser_desktop_commit_text(ui->browser, ui->edit_control,
+                                        value != NULL ? value : "", now);
+            if (value != NULL) {
+                XtFree(value);
+            }
+        }
+        ui->edit_control = NULL;
+        if (ui->edit_dialog != NULL) {
+            XtUnmanageChild(ui->edit_dialog);
+        }
+        break;
+    case ACT_EDIT_CANCEL:
+        if (ui->edit_control != NULL) {
+            browser_desktop_cancel_edit(ui->browser, ui->edit_control, now);
+        }
+        ui->edit_control = NULL;
+        if (ui->edit_dialog != NULL) {
+            XtUnmanageChild(ui->edit_dialog);
+        }
+        break;
+    case ACT_QUIT:
+        ui->quit = true;
+        return;
+    default:
+        return;
+    }
+    ui_sync_and_render(ui);
+}
+
+static void drawing_event_cb(Widget w, XtPointer client, XEvent *ev, Boolean *cont)
+{
+    (void)w;
+    (void)cont;
+    struct desktop_ui *ui = (struct desktop_ui *)client;
+    double now = ui_now();
+    switch (ev->type) {
+    case Expose:
+        ui_render(ui);
+        break;
+    case ConfigureNotify:
+        ui_resize_page(ui, ev->xconfigure.width, ev->xconfigure.height);
+        break;
+    case MotionNotify:
+        if (ui->viewer_dragging && browser_viewer_active(ui->browser)) {
+            int dx = ev->xmotion.x - ui->drag_x;
+            int dy = ev->xmotion.y - ui->drag_y;
+            ui->drag_x = ev->xmotion.x;
+            ui->drag_y = ev->xmotion.y;
+            if (browser_viewer_pan(ui->browser, dx, dy)) {
+                ui_render(ui);
+            }
+        } else {
+            browser_desktop_mouse_move(ui->browser, ev->xmotion.x, ev->xmotion.y, now);
+            if (ui->browser->dirty) {
+                ui_render(ui);
+            }
+            ui_refresh_chrome(ui);
+        }
+        break;
+    case ButtonPress:
+        XtSetKeyboardFocus(ui->shell, ui->drawing);
+        XSetInputFocus(ui->dpy, XtWindow(ui->drawing), RevertToParent, CurrentTime);
+        if (ev->xbutton.button == Button4) {
+            if (browser_viewer_active(ui->browser)) {
+                browser_viewer_zoom(ui->browser, 1);
+            } else {
+                browser_desktop_scroll(ui->browser, -48, now);
+            }
+            ui_render(ui);
+            ui_refresh_chrome(ui);
+            break;
+        }
+        if (ev->xbutton.button == Button5) {
+            if (browser_viewer_active(ui->browser)) {
+                browser_viewer_zoom(ui->browser, -1);
+            } else {
+                browser_desktop_scroll(ui->browser, 48, now);
+            }
+            ui_render(ui);
+            ui_refresh_chrome(ui);
+            break;
+        }
+        if (ev->xbutton.button == Button1) {
+            if (browser_viewer_active(ui->browser)) {
+                ui->viewer_dragging = true;
+                ui->drag_x = ev->xbutton.x;
+                ui->drag_y = ev->xbutton.y;
+                break;
+            }
+            struct form_control *ctrl =
+                browser_control_at(ui->browser, ev->xbutton.x, ev->xbutton.y);
+            if (ctrl != NULL && ctrl->kind == FC_SELECT && !ctrl->disabled) {
+                ui->pending_select = ctrl;
+                break;
+            }
+            browser_desktop_click(ui->browser, ev->xbutton.x, ev->xbutton.y, now);
+            struct form_control *edit = browser_take_edit_request(ui->browser);
+            if (edit != NULL) {
+                ui_show_edit_dialog(ui, edit);
+            }
+            ui_sync_and_render(ui);
+        }
+        break;
+    case ButtonRelease:
+        if (ev->xbutton.button == Button1) {
+            if (ui->pending_select != NULL) {
+                struct form_control *ctrl = ui->pending_select;
+                ui->pending_select = NULL;
+                ui_show_select_menu(ui, ctrl, ev);
+                break;
+            }
+            ui->viewer_dragging = false;
+        }
+        break;
+    case KeyPress: {
+        KeySym key = XLookupKeysym(&ev->xkey, 0);
+        if (browser_viewer_active(ui->browser)) {
+            if (key == XK_plus || key == XK_equal) {
+                browser_viewer_zoom(ui->browser, 1);
+                ui_render(ui);
+                ui_refresh_chrome(ui);
+                break;
+            }
+            if (key == XK_minus) {
+                browser_viewer_zoom(ui->browser, -1);
+                ui_render(ui);
+                ui_refresh_chrome(ui);
+                break;
+            }
+            if (key == XK_0) {
+                browser_viewer_toggle_fit(ui->browser);
+                ui_render(ui);
+                ui_refresh_chrome(ui);
+                break;
+            }
+            if (key == XK_Escape) {
+                browser_viewer_close(ui->browser);
+                ui_sync_and_render(ui);
+                break;
+            }
+        }
+        if (key == XK_Up) {
+            browser_desktop_scroll(ui->browser, -48, now);
+        } else if (key == XK_Down) {
+            browser_desktop_scroll(ui->browser, 48, now);
+        } else if (key == XK_Page_Up) {
+            browser_desktop_scroll(ui->browser, -ui->browser->viewport_h + 32, now);
+        } else if (key == XK_Page_Down) {
+            browser_desktop_scroll(ui->browser, ui->browser->viewport_h - 32, now);
+        } else if (key == XK_Home) {
+            browser_set_scroll(ui->browser, 0);
+        } else if (key == XK_End) {
+            browser_set_scroll(ui->browser, ui->browser->max_scroll);
+        } else {
+            break;
+        }
+        ui_render(ui);
+        ui_refresh_chrome(ui);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static void shell_key_cb(Widget w, XtPointer client, XEvent *ev, Boolean *cont)
+{
+    (void)w;
+    (void)cont;
+    struct desktop_ui *ui = (struct desktop_ui *)client;
+    if (ev->type != KeyPress) {
+        return;
+    }
+    Widget focus = XmGetFocusWidget(ui->shell);
+    if (focus == ui->location_text || focus == ui->find_text ||
+        (ui->edit_dialog != NULL && focus == ui->edit_text)) {
+        if (XLookupKeysym(&ev->xkey, 0) == XK_Escape) {
+            if (focus == ui->find_text) {
+                ui_find_close(ui);
+            } else if (focus == ui->location_text) {
+                XtSetKeyboardFocus(ui->shell, ui->drawing);
+            }
+        }
+        return;
+    }
+    KeySym key = XLookupKeysym(&ev->xkey, 0);
+    bool ctrl = (ev->xkey.state & ControlMask) != 0;
+    bool alt = (ev->xkey.state & Mod1Mask) != 0;
+    double now = ui_now();
+    if (ctrl && key == XK_q) {
+        ui->quit = true;
+    } else if (ctrl && key == XK_l) {
+        ui_perform_action(ui, ACT_OPEN_LOCATION);
+    } else if (ctrl && key == XK_f) {
+        ui_show_find_dialog(ui);
+    } else if (ctrl && key == XK_g) {
+        desktop_controller_find_next(ui->dc, now);
+        ui_sync_and_render(ui);
+    } else if (ctrl && key == XK_r) {
+        ui_perform_action(ui, ACT_RELOAD);
+    } else if (key == XK_F5) {
+        ui_perform_action(ui, ACT_RELOAD);
+    } else if (ctrl && key == XK_d) {
+        ui_perform_action(ui, ACT_TOGGLE_BOOKMARK);
+    } else if (ctrl && key == XK_s) {
+        ui_perform_action(ui, ACT_DOWNLOAD);
+    } else if (key == XK_Escape) {
+        if (browser_get_activity(ui->browser) != BROWSER_ACTIVITY_NONE) {
+            ui_perform_action(ui, ACT_STOP);
+        } else if (browser_viewer_active(ui->browser)) {
+            browser_viewer_close(ui->browser);
+            ui_sync_and_render(ui);
+        }
+    } else if (alt && key == XK_Left) {
+        ui_perform_action(ui, ACT_BACK);
+    } else if (alt && key == XK_Right) {
+        ui_perform_action(ui, ACT_FORWARD);
+    }
+}
+
+static void wm_delete_cb(Widget w, XtPointer client, XEvent *ev, Boolean *cont)
+{
+    (void)w;
+    (void)cont;
+    struct desktop_ui *ui = (struct desktop_ui *)client;
+    if (ev->type == ClientMessage &&
+        (Atom)ev->xclient.data.l[0] == ui->wm_delete) {
+        ui->quit = true;
+    }
+}
+
+static void build_menus(struct desktop_ui *ui)
+{
+    ui->menu_bar = XmCreateMenuBar(ui->root, "menuBar", NULL, 0);
+    XtVaSetValues(ui->menu_bar, XmNtopAttachment, XmATTACH_FORM,
+                  XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment,
+                  XmATTACH_FORM, NULL);
+    XtManageChild(ui->menu_bar);
+    Widget file = add_menu(ui->menu_bar, "File");
+    add_menu_item(file, "Open Location...", ACT_OPEN_LOCATION, ui);
+    add_menu_item(file, "Download Page", ACT_DOWNLOAD, ui);
+    XtVaCreateManagedWidget("sep", xmSeparatorWidgetClass, file, NULL);
+    add_menu_item(file, "Quit", ACT_QUIT, ui);
+    Widget edit = add_menu(ui->menu_bar, "Edit");
+    add_menu_item(edit, "Find...", ACT_FIND, ui);
+    add_menu_item(edit, "Find Next", ACT_FIND_NEXT, ui);
+    add_menu_item(edit, "Close Find", ACT_FIND_CLOSE, ui);
+    Widget view = add_menu(ui->menu_bar, "View");
+    add_menu_item(view, "Reload", ACT_RELOAD, ui);
+    add_menu_item(view, "Stop", ACT_STOP, ui);
+    add_menu_item(view, "Toggle Images", ACT_TOGGLE_IMAGES, ui);
+    XtVaCreateManagedWidget("sep", xmSeparatorWidgetClass, view, NULL);
+    add_menu_item(view, "Text Size: Compact", ACT_TEXT_COMPACT, ui);
+    add_menu_item(view, "Text Size: Normal", ACT_TEXT_NORMAL, ui);
+    add_menu_item(view, "Text Size: Large", ACT_TEXT_LARGE, ui);
+    Widget go = add_menu(ui->menu_bar, "Go");
+    add_menu_item(go, "Back", ACT_BACK, ui);
+    add_menu_item(go, "Forward", ACT_FORWARD, ui);
+    add_menu_item(go, "Home", ACT_HOME, ui);
+    add_menu_item(go, "Start Page", ACT_START, ui);
+    add_menu_item(go, "Playground", ACT_PLAYGROUND, ui);
+    add_menu_item(go, "Offline Pages", ACT_OFFLINE, ui);
+    Widget comm = add_menu(ui->menu_bar, "NaviNet");
+    add_menu_item(comm, "Start Page", ACT_START, ui);
+    add_menu_item(comm, "Bookmarks", ACT_BOOKMARKS, ui);
+    add_menu_item(comm, "Settings", ACT_SETTINGS, ui);
+    add_menu_item(comm, "Toggle Bookmark", ACT_TOGGLE_BOOKMARK, ui);
+    Widget help = add_menu(ui->menu_bar, "Help");
+    add_menu_item(help, "Controls", ACT_HELP, ui);
+    add_menu_item(help, "About NaviNet", ACT_ABOUT, ui);
+}
+
+static void build_toolbar(struct desktop_ui *ui)
+{
+    ui->toolbar = XtVaCreateManagedWidget(
+        "toolbar", xmRowColumnWidgetClass, ui->root, XmNorientation, XmHORIZONTAL,
+        XmNpacking, XmPACK_TIGHT, XmNspacing, 2, XmNmarginWidth, 4,
+        XmNmarginHeight, 2, XmNtopAttachment, XmATTACH_WIDGET, XmNtopWidget,
+        ui->menu_bar, XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment,
+        XmATTACH_FORM, NULL);
+    add_tool_button(ui->toolbar, "back", "Back", DESKTOP_ICON_BACK, ACT_BACK, ui);
+    add_tool_button(ui->toolbar, "forward", "Forward", DESKTOP_ICON_FORWARD,
+                    ACT_FORWARD, ui);
+    add_tool_button(ui->toolbar, "reload", "Reload", DESKTOP_ICON_RELOAD,
+                    ACT_RELOAD, ui);
+    add_tool_button(ui->toolbar, "home", "Home", DESKTOP_ICON_HOME, ACT_HOME, ui);
+    add_tool_button(ui->toolbar, "search", "Search", DESKTOP_ICON_SEARCH,
+                    ACT_SEARCH, ui);
+    add_tool_button(ui->toolbar, "start", "Start", DESKTOP_ICON_START, ACT_START,
+                    ui);
+    add_tool_button(ui->toolbar, "bookmarks", "Bookmarks", DESKTOP_ICON_BOOKMARKS,
+                    ACT_BOOKMARKS, ui);
+    add_tool_button(ui->toolbar, "download", "Download", DESKTOP_ICON_DOWNLOAD,
+                    ACT_DOWNLOAD, ui);
+    add_tool_button(ui->toolbar, "stop", "Stop", DESKTOP_ICON_STOP, ACT_STOP, ui);
+    add_tool_button(ui->toolbar, "security", "Security", DESKTOP_ICON_SECURITY,
+                    ACT_SECURITY, ui);
+    add_tool_button(ui->toolbar, "settings", "Settings", DESKTOP_ICON_SETTINGS,
+                    ACT_SETTINGS, ui);
+}
+
+static void build_location_row(struct desktop_ui *ui)
+{
+    ui->location_form = XtVaCreateManagedWidget(
+        "locationForm", xmFormWidgetClass, ui->root, XmNtopAttachment,
+        XmATTACH_WIDGET, XmNtopWidget, ui->toolbar, XmNleftAttachment,
+        XmATTACH_FORM, XmNrightAttachment, XmATTACH_FORM, NULL);
+    Widget label = XtVaCreateManagedWidget(
+        "locationLabel", xmLabelWidgetClass, ui->location_form, XmNlabelString,
+        XmStringCreateLocalized((String)"Location:"), XmNleftAttachment,
+        XmATTACH_FORM, XmNtopAttachment, XmATTACH_FORM, XmNbottomAttachment,
+        XmATTACH_FORM, XmNleftOffset, 6, NULL);
+    ui->logo_label = XtVaCreateManagedWidget(
+        "logo", xmLabelWidgetClass, ui->location_form, XmNlabelType, XmPIXMAP,
+        XmNlabelPixmap, ui->icons[DESKTOP_ICON_LOGO], XmNrightAttachment,
+        XmATTACH_FORM, XmNtopAttachment, XmATTACH_FORM, XmNbottomAttachment,
+        XmATTACH_FORM, XmNrightOffset, 6, NULL);
+    ui->go_button = make_push(ui->location_form, "go", "Go", ACT_GO, ui);
+    XtVaSetValues(ui->go_button, XmNrightAttachment, XmATTACH_WIDGET,
+                  XmNrightWidget, ui->logo_label, XmNtopAttachment,
+                  XmATTACH_FORM, XmNbottomAttachment, XmATTACH_FORM,
+                  XmNtopOffset, 2, XmNbottomOffset, 2, NULL);
+    ui->history_button = make_push(ui->location_form, "history", "v", ACT_HISTORY, ui);
+    XtVaSetValues(ui->history_button, XmNrightAttachment, XmATTACH_WIDGET,
+                  XmNrightWidget, ui->go_button, XmNtopAttachment,
+                  XmATTACH_FORM, XmNbottomAttachment, XmATTACH_FORM,
+                  XmNtopOffset, 2, XmNbottomOffset, 2, NULL);
+    ui->location_text = XtVaCreateManagedWidget(
+        "locationText", xmTextFieldWidgetClass, ui->location_form,
+        XmNleftAttachment, XmATTACH_WIDGET, XmNleftWidget, label,
+        XmNrightAttachment, XmATTACH_WIDGET, XmNrightWidget,
+        ui->history_button, XmNtopAttachment, XmATTACH_FORM,
+        XmNbottomAttachment, XmATTACH_FORM, XmNtopOffset, 2, XmNbottomOffset,
+        2, XmNleftOffset, 4, XmNrightOffset, 4, XmNcolumns, 60, NULL);
+    XtAddCallback(ui->location_text, XmNactivateCallback, on_location_activate, ui);
+}
+
+static void build_personal_bar(struct desktop_ui *ui)
+{
+    ui->personal_bar = XtVaCreateManagedWidget(
+        "personalBar", xmRowColumnWidgetClass, ui->root, XmNorientation,
+        XmHORIZONTAL, XmNpacking, XmPACK_TIGHT, XmNspacing, 3, XmNmarginWidth,
+        4, XmNmarginHeight, 1, XmNtopAttachment, XmATTACH_WIDGET,
+        XmNtopWidget, ui->location_form, XmNleftAttachment, XmATTACH_FORM,
+        XmNrightAttachment, XmATTACH_FORM, NULL);
+    make_push(ui->personal_bar, "pBookmarks", "Bookmarks", ACT_BOOKMARKS, ui);
+    make_push(ui->personal_bar, "pStart", "Start Page", ACT_START, ui);
+    make_push(ui->personal_bar, "pPlayground", "Playground", ACT_PLAYGROUND, ui);
+    make_push(ui->personal_bar, "pSettings", "Settings", ACT_SETTINGS, ui);
+    make_push(ui->personal_bar, "pOffline", "Offline Pages", ACT_OFFLINE, ui);
+}
+
+static void build_page_area(struct desktop_ui *ui)
+{
+    ui->status_form = XtVaCreateManagedWidget(
+        "statusForm", xmFormWidgetClass, ui->root, XmNbottomAttachment,
+        XmATTACH_FORM, XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment,
+        XmATTACH_FORM, XmNheight, 22, NULL);
+    ui->security_label = XtVaCreateManagedWidget(
+        "security", xmLabelWidgetClass, ui->status_form, XmNlabelString,
+        XmStringCreateLocalized((String)"HTTP"), XmNrightAttachment,
+        XmATTACH_FORM, XmNtopAttachment, XmATTACH_FORM, XmNbottomAttachment,
+        XmATTACH_FORM, XmNrightOffset, 6, NULL);
+    ui->status_label = XtVaCreateManagedWidget(
+        "status", xmLabelWidgetClass, ui->status_form, XmNlabelString,
+        XmStringCreateLocalized((String)"Ready"), XmNalignment,
+        XmALIGNMENT_BEGINNING, XmNleftAttachment, XmATTACH_FORM,
+        XmNrightAttachment, XmATTACH_WIDGET, XmNrightWidget,
+        ui->security_label, XmNtopAttachment, XmATTACH_FORM,
+        XmNbottomAttachment, XmATTACH_FORM, XmNleftOffset, 6, XmNrightOffset,
+        6, NULL);
+    ui->page_form = XtVaCreateManagedWidget(
+        "pageForm", xmFormWidgetClass, ui->root, XmNtopAttachment,
+        XmATTACH_WIDGET, XmNtopWidget, ui->personal_bar, XmNbottomAttachment,
+        XmATTACH_WIDGET, XmNbottomWidget, ui->status_form, XmNleftAttachment,
+        XmATTACH_FORM, XmNrightAttachment, XmATTACH_FORM, NULL);
+    ui->scrollbar = XmCreateScrollBar(ui->page_form, "vscroll", NULL, 0);
+    XtVaSetValues(ui->scrollbar, XmNorientation, XmVERTICAL, XmNrightAttachment,
+                  XmATTACH_FORM, XmNtopAttachment, XmATTACH_FORM,
+                  XmNbottomAttachment, XmATTACH_FORM, XmNwidth, 16,
+                  XmNminimum, 0, XmNmaximum, 100, XmNsliderSize, 50,
+                  XmNvalue, 0, NULL);
+    XtAddCallback(ui->scrollbar, XmNvalueChangedCallback, on_scrollbar_changed, ui);
+    XtAddCallback(ui->scrollbar, XmNdragCallback, ui_sync_scrollbar, ui);
+    XtManageChild(ui->scrollbar);
+    ui->drawing = XmCreateDrawingArea(ui->page_form, "page", NULL, 0);
+    XtVaSetValues(ui->drawing, XmNtopAttachment, XmATTACH_FORM,
+                  XmNbottomAttachment, XmATTACH_FORM, XmNleftAttachment,
+                  XmATTACH_FORM, XmNrightAttachment, XmATTACH_WIDGET,
+                  XmNrightWidget, ui->scrollbar, XmNbackground, BlackPixel(ui->dpy, ui->screen),
+                  XmNtraversalOn, True, NULL);
+    XtManageChild(ui->drawing);
+    XtAddEventHandler(ui->drawing,
+                      ExposureMask | StructureNotifyMask | PointerMotionMask |
+                          ButtonPressMask | ButtonReleaseMask | KeyPressMask,
+                      False, drawing_event_cb, ui);
+    XtAddEventHandler(ui->drawing, KeyPressMask, False, shell_key_cb, ui);
+}
+
+int desktop_motif_run(struct desktop_controller *dc, struct browser *browser,
+                      struct browser_session *session, const char *start_url,
+                      int width, int height)
+{
+    struct desktop_ui ui;
+    dmfm_memset(&ui, 0, sizeof(ui));
+    ui.dc = dc;
+    ui.browser = browser;
+    ui.session = session;
+
+    char *argv_buf[2];
+    argv_buf[0] = (char *)"navinet";
+    argv_buf[1] = NULL;
+    int argc = 1;
+    ui.shell = XtVaAppInitialize(&ui.app, "NaviNet", NULL, 0, &argc, argv_buf, NULL,
+                                 XmNtitle, "NaviNet", XmNwidth, width, XmNheight,
+                                 height, XmNdeleteResponse, XmDO_NOTHING, NULL);
+    if (ui.shell == NULL) {
+        return 1;
+    }
+    ui.dpy = XtDisplay(ui.shell);
+    ui.screen = XScreenNumberOfScreen(XtScreen(ui.shell));
+    ui.root = XtVaCreateManagedWidget("root", xmFormWidgetClass, ui.shell, NULL);
+    XtVaGetValues(ui.root, XmNbackground, &ui.bg, NULL);
+    if (desktop_surface_init(&ui.surface, ui.dpy, ui.screen) != 0) {
+        XtDestroyWidget(ui.shell);
+        XtDestroyApplicationContext(ui.app);
+        return 1;
+    }
+    ui.icons[DESKTOP_ICON_BACK] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_BACK, ui.bg);
+    ui.icons[DESKTOP_ICON_FORWARD] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_FORWARD, ui.bg);
+    ui.icons[DESKTOP_ICON_RELOAD] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_RELOAD, ui.bg);
+    ui.icons[DESKTOP_ICON_HOME] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_HOME, ui.bg);
+    ui.icons[DESKTOP_ICON_SEARCH] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_SEARCH, ui.bg);
+    ui.icons[DESKTOP_ICON_START] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_START, ui.bg);
+    ui.icons[DESKTOP_ICON_BOOKMARKS] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_BOOKMARKS, ui.bg);
+    ui.icons[DESKTOP_ICON_DOWNLOAD] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_DOWNLOAD, ui.bg);
+    ui.icons[DESKTOP_ICON_STOP] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_STOP, ui.bg);
+    ui.icons[DESKTOP_ICON_SECURITY] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_SECURITY, ui.bg);
+    ui.icons[DESKTOP_ICON_SETTINGS] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_SETTINGS, ui.bg);
+    ui.icons[DESKTOP_ICON_PLAYGROUND] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_PLAYGROUND, ui.bg);
+    ui.icons[DESKTOP_ICON_OFFLINE] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_OFFLINE, ui.bg);
+    ui.icons[DESKTOP_ICON_LOGO] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_LOGO, ui.bg);
+
+    build_menus(&ui);
+    build_toolbar(&ui);
+    build_location_row(&ui);
+    build_personal_bar(&ui);
+    build_page_area(&ui);
+    XtAddEventHandler(ui.shell, KeyPressMask, False, shell_key_cb, &ui);
+    XtAddEventHandler(ui.shell, NoEventMask, True, wm_delete_cb, &ui);
+    XtRealizeWidget(ui.shell);
+    ui.wm_delete = XInternAtom(ui.dpy, "WM_DELETE_WINDOW", False);
+    XSetWMProtocols(ui.dpy, XtWindow(ui.shell), &ui.wm_delete, 1);
+    XFlush(ui.dpy);
+
+    if (start_url != NULL && start_url[0] != '\0') {
+        desktop_controller_navigate(dc, start_url, ui_now());
+    }
+    ui_sync_and_render(&ui);
+    ui.frame_timer = XtAppAddTimeOut(ui.app, 33, ui_frame_cb, &ui);
+
+    while (!ui.quit) {
+        XEvent event;
+        XtAppNextEvent(ui.app, &event);
+        XtDispatchEvent(&event);
+    }
+
+    ui_remove_job_watchers(&ui);
+    if (ui.frame_timer != 0) {
+        XtRemoveTimeOut(ui.frame_timer);
+        ui.frame_timer = 0;
+    }
+    desktop_surface_free(&ui.surface);
+    XtDestroyWidget(ui.shell);
+    XtDestroyApplicationContext(ui.app);
+    return 0;
+}
