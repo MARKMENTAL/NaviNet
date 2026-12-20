@@ -53,7 +53,7 @@ NaviNet keeps settings, bookmarks, screenshots and logs under `NaviNet/data/`. D
 
 ## Features
 
-- **Retro HTML rendering** — headings, paragraphs, lists, preformatted text, rules, centered blocks, colors, links, `<base>`, inline styles and images.
+- **Retro HTML rendering** — direct-to-arena HTML 3.2 tokenizer/parser (no vendored parser), headings, paragraphs, lists, preformatted text, rules, centered blocks, colors, links, `<base>`, inline styles and images.
 - **Tables** — colspan/rowspan, captions, borders, cell spacing and padding, alignment, backgrounds, width attributes and nested tables.
 - **Images** — streaming bounded PNG, JPEG, GIF and BMP decoding with inline screen-sized and viewer 1.5 MP pixel caps that preserve natural dimensions for layout and zoom; scaling, borders, floats, alt fallback and an images on/off setting; direct image URLs open a zoomable, pannable viewer.
 - **Forms** — text, password, textarea, checkbox, radio, select, submit, reset, button and image controls, edited with the on-screen keyboard; GET and POST submission.
@@ -161,7 +161,7 @@ Implementation details, exact caps and diagnostic notes are in [`AGENTS.md`](AGE
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross-compile build/arm/navinet
-make test-host         # 28 native test suites + 180-degree blit check
+make test-host         # 29 native test suites + 180-degree blit check
 make package           # copy stripped ARM binary into app/
 make dist              # build versioned release zip + notes + SHA-256 sums
 make release-notes     # regenerate notes/checksums for the existing zip
@@ -181,10 +181,11 @@ Device helpers (`make deploy`, `make run`, `make shot`) load SSH credentials fro
 ## Under the hood
 
 - **Pure C11** — no C++, no JavaScript engine, no SDL or UI toolkit; single stripped ARMv7 binary (~4.0 MB, release zip ~1.6 MB), only libc/libm linked dynamically.
-- **Vendored static dependencies** — Gumbo 0.10.1 (HTML5-tolerant parser), mbedTLS 3.6.2 (client-only TLS config), libjpeg-turbo 3.2.2 (C-only streaming JPEG decoder), spng 0.7.4 and zlib 1.4 (streaming PNG/inflate). GIF (first frame) and BMP row decoders are first-party.
+- **Vendored static dependencies** — mbedTLS 3.6.2 (client-only TLS config), libjpeg-turbo 3.2.2 (C-only streaming JPEG decoder), spng 0.7.4 and zlib 1.4 (streaming PNG/inflate). GIF (first frame), BMP row decoders and the HTML tokenizer/parser are first-party.
+- **Direct HTML arena** — the first-party HTML 3.2 pull tokenizer builds blocks, runs, tables, forms, DOM metadata and scripts directly into a document-owned chunk arena; no Gumbo DOM or per-node parser heap trees, with bounded depth, attribute, node and arena caps.
 - **Bounded image decode** — JPEG/PNG/GIF/BMP decode via streamed rows without full-resolution RGBA temporaries; inline page images target a 640×480 screen-bounded buffer, direct image-viewer documents cap decoded pixels at 1.5 MP, and natural dimensions are preserved for layout, aspect ratio and viewer coordinates.
 - **Handheld rendering** — 640×480 32bpp framebuffer with 180° panel rotation, dirty-rect partial redraws, scroll-shift updates, raw evdev input without grabbing keymon.
-- **Memory safety** — first-party code uses the DMFM checked memory layer (headers/canaries, bounds checks, quarantine and optional guard-page mode); libjpeg-turbo, spng and zlib receive DMFM allocator hooks, while Gumbo and the framebuffer mmap remain on raw memory until the HTML-parser arena pass.
+- **Memory safety** — first-party code (including the document arena and HTML parser) uses the DMFM checked memory layer (headers/canaries, bounds checks, quarantine and optional guard-page mode); libjpeg-turbo, spng and zlib receive DMFM allocator hooks, while the framebuffer mmap remains on raw memory.
 - **CRustScript VM** — lexer, parser/AST, static type checker, bytecode compiler and bounded stack VM with page-scoped arenas; see [`docs/CRUSTSCRIPT.md`](docs/CRUSTSCRIPT.md) and [`AGENTS.md`](AGENTS.md).
 
 ## Credits & license
@@ -193,7 +194,6 @@ NaviNet is licensed under the **GNU General Public License v3 (GPLv3)**. See [`L
 
 Bundled third-party components and fonts are documented in [`THIRD_PARTY.md`](THIRD_PARTY.md) and shipped under `app/licenses/`:
 
-- Gumbo 0.10.1 (Apache-2.0)
 - mbedTLS 3.6.2 (Apache-2.0)
 - libjpeg-turbo 3.2.2 (IJG License / BSD-3-Clause)
 - spng 0.7.4 (BSD-2-Clause / libpng-2.0) and zlib 1.4 (zlib License)

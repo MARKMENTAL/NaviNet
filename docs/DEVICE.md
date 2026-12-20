@@ -112,7 +112,8 @@ statically linked; only libc/libm/libpthread should be dynamic.
 ## Performance notes
 
 - M3 device test: example.com / info.cern.ch fetch in about 1 second including
-  startup; Hacker News loads via Gumbo and uses ~4.1 MB RSS while idle.
+  startup; Hacker News loads (originally via Gumbo, now ADP1) and uses ~4.1 MB
+  RSS while idle.
 - M4b device test: the local image fixture page rendered on device with
   floated/inline images, border, linked image and alt fallback.
 - M4c device test: the local table fixture page rendered on device with
@@ -311,8 +312,9 @@ statically linked; only libc/libm/libpthread should be dynamic.
   passes with `NAVINET_DMFM_GUARD=1`.
 - M6 shipped binary is ~3.9 MB stripped / ~6.8 MB unstripped (M6 approved 3–4 MB
   binary budget for font data); release zip ~1.6 MB (under 2 MB). Static
-  mbedTLS 3.6.2 (NaviNet client config), Gumbo 0.10.1, libjpeg-turbo 3.2.2
-  (C-only decoder), spng 0.7.4, zlib 1.4, `--gc-sections`. Project license: GPLv3 (`LICENSE` and
+  mbedTLS 3.6.2 (NaviNet client config), libjpeg-turbo 3.2.2 (C-only
+  decoder), spng 0.7.4, zlib 1.4, `--gc-sections`; HTML parsing is first-party
+  since ADP1. Project license: GPLv3 (`LICENSE` and
   `licenses/NaviNet-GPL-3.0.txt`); Nerd font licenses/notice also in
   `licenses/`.
 - SDI1 image decoding verification: the 28-suite host run passes both in
@@ -344,4 +346,24 @@ statically linked; only libc/libm/libpthread should be dynamic.
   - direct 2000×1500 4:4:4 progressive JPEG rejection path: 0.17 s wall,
     `VmHWM` ~3724 KB, DMFM peak 1.41 MB, clean error page and autoshot exit 0.
 
+- ADP1 HTML arena verification: the 29-suite host run passes both in normal
+  mode and with `NAVINET_DMFM_GUARD=1` (the dedicated `test_dmfm` suite
+  toggles guard mode itself). `test_html_arena` verifies a 1200-paragraph page
+  uses ~1.49 MB of document arena and <64 live DMFM blocks instead of
+  thousands of per-node blocks, start-page document arena ~127 KB, entity/
+  title/base/body attrs, implicit p/li/table/option/select/button/textarea
+  recovery, DOM/form/image/script metadata, depth/attribute/node/script/image/
+  8 MB arena caps, and 400 deterministic malformed fuzz documents; cleanup
+  returns DMFM live blocks/bytes to their baseline. ARM cross-build succeeds
+  (`build/arm/navinet` ~8.4 MB unstripped, `app/navinet` ~3.9 MB stripped,
+  release zip ~1.8 MB, Gumbo removed). Deployed to the Miyoo and verified
+  local `navinet://pages/adp1/` fixtures, all autoshot exit 0 with DMFM
+  `live=0` at exit:
+  - start page: 0.19 s wall, `VmHWM` 3704 KB, DMFM peak 37 blocks / 1.41 MB.
+  - tables fixture: 0.18 s wall, `VmHWM` 3672 KB, DMFM peak 36 blocks / 1.40 MB.
+  - forms fixture: 0.18 s wall, `VmHWM` 3800 KB, DMFM peak 36 blocks / 1.40 MB.
+  - UTF-8/Nerd fixture: 0.17 s wall, `VmHWM` 3672 KB, DMFM peak 36 / 1.39 MB.
+  - 110 KB / 1200-paragraph page: 0.42 s wall, `VmHWM` 6072 KB, DMFM peak
+    36 blocks / 4.67 MB (layout working set dominates; 7289 short alloc/free
+    calls, live returns to zero).
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).

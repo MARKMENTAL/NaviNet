@@ -19,8 +19,9 @@ Executable Breakdown by Directory
 
 # Project: NaviNet
 
-A from-scratch C browser for HTML 3.2 pages. M3 (Gumbo parsing, rich layout,
-link hit-testing, history) is complete. M4 is complete: 4a (recursive
+A from-scratch C browser for HTML 3.2 pages. M3 (HTML parsing, rich layout,
+link hit-testing, history) is complete; the original Gumbo-based parser was
+replaced by the ADP1 direct-to-arena parser. M4 is complete: 4a (recursive
 block/image/form foundation + float-aware layout), 4b (image fetching,
 streaming bounded image decoding, floats/alt fallback, SELECT+X image toggle), 4c (real
 table layout), 4d (interactive forms + GET submission) and 4e (bookmarks +
@@ -40,7 +41,7 @@ src/main.c             app modes, navigation glue, loading/error flow
 src/platform/          fbdev, evdev, logging, DMFM checked memory runtime
 src/canvas/            clipping canvas, PPM screenshots, VGA canvas_text helper
 src/text/              UTF-8, font metrics/draw, Terminus/Nerd generated data, font-family/text-size enums
-src/doc/               recursive block_list document tree; owns text/urls/images/forms
+src/doc/               recursive block model + document chunk/bump arena (arena.*)
 src/layout/            recursive layout, float context, line breaking, OP_TEXT/RECT/HLINE/IMAGE/CONTROL
 src/image/             image model, bounded streaming JPEG/PNG/GIF/BMP codecs, DMFM libjpeg memory manager
 src/form/              form/form_control model, options, defaults/reset, query encoding
@@ -48,10 +49,9 @@ third_party/libjpeg-turbo/ vendored 3.2.2 C-only decoder src + wrapper/ (decoder
 third_party/spng/      vendored spng 0.7.4 PNG decoder
 third_party/zlib/      vendored zlib 1.4 inflate/deflate runtime
 src/net/               url, charset, HTTP/1.1 (GET/POST, bounded cookie jar), downloads, offline pages, mbedTLS TLS/config, loader
-src/html/              Gumbo DOM-to-document parser, style/color parsing, HTML color names, JDFC1 onload forms shim
+src/html/              first-party pull HTML tokenizer/direct builder, entities, color parsing, JDFC1 onload shim
 src/ui/                browser chrome/state, image viewer, OSK, start page, playground, themes, bookmarks, settings, storage, pointer, test pattern
 src/script/            CRustScript: value model, lexer, AST/parser, type checker, bytecode compiler, VM/builtins, DOM host, runtime arenas
-third_party/gumbo/     vendored Gumbo 0.10.1 (src/, COPYING)
 third_party/mbedtls/   vendored mbedTLS 3.6.2 (library/, include/, LICENSE)
 nerd-fonts/           source TTF/OTF for selectable Nerd Font families
 themes.toml           source terminal color themes (39)
@@ -66,13 +66,12 @@ docs/                  CRustScript syntax reference, device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 28 suites (fonts, layout, browser/OSK, URL, charset, HTML, foundation, image, image_view, offline_pages, stream_image, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, crs4, crs5, http, input, 180° blit)
+make test-host         # native tests: 29 suites (fonts, layout, browser/OSK, URL, charset, HTML, html_arena, foundation, image, image_view, offline_pages, stream_image, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, crs4, crs5, http, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1 (all BMP glyphs)
 make nerd-fonts        # regenerate src/text/nerd_fonts_data.c from nerd-fonts/ (Pillow)
 make themes            # regenerate src/ui/themes_data.c from themes.toml
 make fetch-mbedtls     # re-vendor third_party/mbedtls from pinned mbedTLS 3.6.2
-make fetch-gumbo       # re-vendor third_party/gumbo from pinned Gumbo 0.10.1
 make fetch-jpeg        # re-vendor third_party/libjpeg-turbo 3.2.2 (pinned tarball)
 make fetch-spng        # re-vendor third_party/spng 0.7.4 (pinned tarball)
 make fetch-zlib        # re-vendor third_party/zlib 1.4 (pinned tarball)
@@ -152,11 +151,13 @@ dynamically; vendor everything else statically.
   based on `nav_mode`) for final pages; loading pages use
   `browser_load_document` without history changes. Main owns the network fetch
   and calls `browser_load_document` for the loading page.
-- HTML parsing (`src/html/html_parse.c`) walks Gumbo's DOM with a style state
-  (bold/small/code/underline/color/font size/href) and builds blocks/runs.
-  Text and hrefs are copied via `doc_strdup_len`. Tables build `BLOCK_TABLE`
-  structures; images and form controls become structured runs owned by the
-  document.
+- HTML parsing (`src/html/html_tokenizer.c`, `src/html/html_entities.c`,
+  `src/html/html_parse.c`, `src/doc/arena.*`) is first-party ADP1: a pull
+  tokenizer decodes tags/attributes/entities and drives a direct builder with
+  a style state (bold/small/code/underline/color/font size/href) into blocks/
+  runs/tables/forms/DOM metadata/scripts. Document-owned strings and model
+  arrays are allocated from a DMFM-backed chunk/bump arena, not individual
+  checked blocks; details are in the ADP1 section below.
 - Document colors use `DOC_COLOR_SET | 0xRRGGBB` so explicit black differs from
   the default. Link ops carry `href`; browser hit-tests `OP_TEXT` and `OP_IMAGE`
   ops with href.
@@ -166,7 +167,7 @@ dynamically; vendor everything else statically.
   `OP_IMAGE` (top-left y) and `OP_CONTROL`; `canvas_blit_image` does scaled
   nearest-neighbour alpha blending. `doc->body` replaces the old top-level
   `doc->blocks` fields.
-- 4b images: Gumbo `<img>` creates `struct image` entries (deduped by URL +
+- 4b images: the HTML parser creates `struct image` entries (deduped by URL +
   alt + attrs) with resolved URL, alt/fallback, width/height, align left/right,
   hspace/vspace, border. Loader fetches images after HTML sequentially:
   1.5 MB download cap, 4096 px natural dimension cap, max 20 fetches, 8 MB
@@ -181,7 +182,8 @@ dynamically; vendor everything else statically.
   cells, caption block list, border/cellpadding/cellspacing/width/align/bgcolor);
   cells hold a `block_list` (nested content, nested tables). Cell defaults:
   colspan/rowspan=1, th centered bold, td left, valign top; colspan clamped
-  1..64, rowspan 1..200. Gumbo's tbody/thead/tfoot are transparent containers.
+  1..64, rowspan 1..200. The parser treats tbody/thead/tfoot as transparent
+  containers and recovers implicit rows/cells.
   Layout (`layout_table` in `src/layout/layout.c`): occupancy grid with spans
   (max 64 columns), intrinsic min/max measurement for column allocation
   (`measure_block_list_minmax`/`measure_table_minmax`), fit-to-width px/%
@@ -189,7 +191,7 @@ dynamically; vendor everything else statically.
   table backgrounds, 1 px border grid when `border > 0`, caption laid out above,
   cell content laid out recursively with isolated float contexts and optional
   center/right alignment override. Budgets/limits: table depth 8, cell counts
-  not hard-capped beyond parser spans.
+  bounded by parser row/cell caps (4096 rows / 32768 cells).
 - 4d forms: `html_parse.c` builds `struct form` (action/method) and
   `form_control` entries (kind, name, value/default, label, checked/default,
   disabled, size/rows/cols, options with selected/default); `input` types
@@ -725,6 +727,46 @@ dynamically; vendor everything else statically.
   theme + ProggyClean CE on live `https://mentalnet.xyz/hobby.php` so Nerd
   glyphs render). Verified with host 27 suites, device `make shot`, and README
   image-link checks.
+- ADP1 direct-to-arena HTML parser: removed Gumbo (`third_party/gumbo`,
+  `scripts/fetch-gumbo.sh`, Makefile objects/rules and packaged license) and
+  replaced it with first-party HTML 3.2 parsing. `src/doc/arena.{c,h}` adds a
+  DMFM-checked chunk/bump arena embedded in `struct document` (8 MB default
+  limit, 4 KB initial chunks doubling to 64 KB; large requests get dedicated
+  chunks) with `doc_arena_alloc/calloc/strdup_len`, `doc_arena_allocated_bytes`
+  and `doc_arena_peak_bytes`. `doc_create` initializes the arena; document
+  strings, blocks/block arrays/runs, tables/rows/cells, images, forms/
+  controls/options, DOM elements/attrs/scripts arrays and strings allocate from
+  it. Standalone `table_create`/`form_create`/`image_create` remain DMFM
+  fallbacks; decoded image pixel buffers stay individual DMFM blocks and are
+  freed by `image_free` before `doc_arena_free`. `doc_free` frees standalone
+  pieces/pixels then releases arena chunks in one pass; script DOM mutations
+  (`set_text`, attributes, attach/remove) reset arena pointers without freeing
+  old arena memory.
+  `src/html/html_tokenizer.{c,h}` implements a bounded pull tokenizer (tag/
+  attribute buffers, attr pool capped by parser, 8 KB text chunks, rawtext/
+  RCDATA modes for script/style/title/textarea, HTML5 named entity table
+  generated into `src/html/html_entities.c`, numeric refs + Windows-1252
+  mapping). `src/html/html_parse.c` is a direct builder using a fixed 160-frame
+  stack with overflow suppression, auto-closing for paragraphs/list items/
+  headings/table cells+rows/options, table structural levels (caption/
+  sections/rows/cells), form/control/select/button/textarea/image handling,
+  style stack, DOM element/attribute metadata, inline/external CRustScript
+  ordering (head and body), `body onload`, global `<base>` pre-scan, body
+  colors/onload and malformed/non-UTF-8-safe recovery. Parser hard caps:
+  depth 160, 32768 blocks, 4096 table rows, 32768 table cells, 256 images,
+  256 forms, 4096 elements, 128 scripts, 64 attrs/tag, 65 KB attr pool, plus
+  the 8 MB document arena cap. `tests/test_html_arena.c` (29th suite) covers
+  1200-paragraph arena storage/cleanup, entity/base/title/body attrs, implicit
+  p/li/table/option closing, controls/DOM metadata, images, script order,
+  depth/attr/script/image/large-text/8 MB arena limits and 400 deterministic
+  malformed-document fuzz cases. All 29 host suites pass normal and
+  `NAVINET_DMFM_GUARD=1` (test_dmfm toggles guard mode itself). Host
+  measurements: 1200 paragraphs use ~1.49 MB of document arena with <64 live
+  DMFM blocks (chunks + doc) instead of thousands of per-node blocks; start
+  page document arena ~127 KB (28 DMFM blocks at peak). Device deploy and
+  autoshots verified start/tables/forms/utf8 fixtures and a 110 KB 1200-
+  paragraph page (see `docs/DEVICE.md`). After ADP1: `build/arm/navinet` ~8.4
+  MB unstripped, `app/navinet` ~3.9 MB stripped, release zip under 2 MB.
 - SDI1 streaming/downsampling images: removed `stb_image` and replaced it with
   first-party row-pipeline codecs plus statically linked vendored libraries.
   `src/image/image.h` keeps natural `src_width`/`src_height`, adds decoded
@@ -771,11 +813,12 @@ dynamically; vendor everything else statically.
 - Network fetch is synchronous with a 180 s default per-hop deadline (NNTT1;
   image/script fetches 15 s) and a 2 MB page-body cap; DLI1 file downloads
   stream up to 64 MiB.
-- Gumbo uses its default build; mbedTLS uses the NaviNet user config above.
-  After SDI1 `build/arm/navinet` is ~9.3 MB unstripped and `app/navinet` ~4.2 MB
-  stripped (font bitmap data dominates rodata, plus static codec code); release
-  zip remains under 2 MB. Peak RAM is bounded by the 8 MB page image budget,
-  1.5 MP viewer target (6 MB) and codec row/progressive working sets.
+- HTML parsing is first-party (ADP1); mbedTLS uses the NaviNet user config
+  above. After ADP1/SDI1 `build/arm/navinet` is ~8.4 MB unstripped and
+  `app/navinet` ~3.9 MB stripped (font bitmap data dominates rodata, plus
+  static codec code); release zip remains under 2 MB. Peak RAM is bounded by
+  the 8 MB document arena, 8 MB page image budget, 1.5 MP viewer target (6 MB)
+  and codec row/progressive working sets.
 - Project license: GNU GPLv3 (`LICENSE`; packaged in
   `app/licenses/NaviNet-GPL-3.0.txt`). Bundled third-party components are
   GPLv3-compatible and documented in `THIRD_PARTY.md` / `app/licenses/`.

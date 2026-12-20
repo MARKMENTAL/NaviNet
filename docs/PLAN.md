@@ -13,7 +13,7 @@ evdev ──► input ──► browser state (history, pointer, viewport)
                  net: URL → DNS → HTTP/1.1 → TLS (mbedTLS)
                          │ UTF-8 HTML
                          ▼
-                 Gumbo (HTML5-tolerant parse) → compact NaviNet node tree
+                 first-party HTML 3.2 pull tokenizer/parser → document arena tree
                          ▼
                  style: UA defaults + HTML presentational hints
                          ▼
@@ -52,7 +52,7 @@ Text: HTML 3.2 entities, numeric entities, `&nbsp;`, whitespace collapsing,
 `<pre>`.
 
 Charsets: UTF-8, ISO-8859-1, Windows-1252, detected from the HTTP header or a
-`meta` tag, converted to UTF-8 before Gumbo sees it.
+`meta` tag, converted to UTF-8 before the parser sees it.
 
 Links: relative resolution, `<base>`, fragments/anchors.
 
@@ -60,8 +60,8 @@ Images: GIF (first frame)/PNG/JPEG/BMP via streaming bounded decoders (libjpeg-t
 left/right floats, fit-to-width, images on/off.
 
 Tables: auto layout, colspan/rowspan, border/cellspacing/cellpadding,
-alignment, bgcolor, nested tables. Gumbo inserts `tbody`, so treat
-`thead/tbody/tfoot` as transparent.
+alignment, bgcolor, nested tables. The parser treats `thead/tbody/tfoot` as
+transparent containers and recovers implicit rows/cells.
 
 Forms: rendered and interactive; text/password/radio/checkbox/select/textarea,
 submit/reset/button controls, on-screen keyboard editing, GET submission with
@@ -84,11 +84,12 @@ cookies, HTTP/2, authentication, downloads, media, tabs, SVG.
 | 0 | done | Scaffolding, pinned toolchain, fb/input/canvas bring-up, deploy/shot scripts, Apps entry |
 | 1 | done | Terminus bitmap font pipeline, text, wrapping, clipping, scrolling viewport, chrome, pointer |
 | 2 | done | URL/HTTP/TLS (mbedTLS 3.6.2 + CA bundle), error/loading pages, OSK, HTML-to-text view |
-| 3 | done | Gumbo HTML5 parser, block/run style resolution (colors, links, headings/lists/pre/hr), pointer hit-testing, history |
+| 3 | done | HTML parser (Gumbo initially; replaced by ADP1 direct arena parser), block/run style resolution (colors, links, headings/lists/pre/hr), pointer hit-testing, history |
 | 4 | done | Images with floats/alt, tables with spans, forms + GET submission, bookmarks, start page — 4a foundation + 4b images + 4c tables + 4d forms + 4e bookmarks/start page |
 | 5 | done | Performance/memory tuning, smaller TLS build, text sizes, fit-to-width, packaging, device soak — 5a rendering/scroll shift, 5b measure-only layout, 5c trimmed mbedTLS/stripped binary, 5d text sizes/fit-to-width, 5e packaging/GPLv3/soak |
 | 6 | done | Start-page settings, terminal color themes (page + chrome), selectable Terminus/Nerd font families, BMP UTF-8/Nerd glyph coverage |
 | 7 | optional | Minimal CSS subset, gzip, cookies, POST, meta-refresh, downloads |
+| 8 | done | 0.2: SDI1 bounded streaming image codecs + ADP1 direct-to-arena HTML parser replacing Gumbo |
 
 ## Planned controls
 
@@ -127,8 +128,8 @@ recolor page and browser chrome (header/footer/controls/OSK/scrollbars).
 - Scroll redraw: < 16 ms.
 - Peak RAM: < 24 MB; page cap 4 MB; image cap 8 MB.
 - Binary: < 2 MB through M5; M6 expanded the approved binary budget to 3–4 MB
-  for bundled Nerd/Terminus glyph data (~3.9 MB stripped; ~6.8 MB unstripped).
-  Release zip remains < 2 MB (~1.6 MB).
+  for bundled Nerd/Terminus glyph data; after ADP1/SDI1 ~4.0 MB stripped
+  (~8.4 MB unstripped) with Gumbo removed. Release zip remains < 2 MB.
 
 ## Testing
 
@@ -146,7 +147,9 @@ redraw; a partial `fb_present_rect` test checks rotated/unrotated regions.
 `tests/test_table.c` includes a large nested/spanned table stress case to
 exercise the measure-only height pass. `tests/test_textsize.c` covers
 settings persistence, Compact/Normal/Large font presets, L2/R2 behavior and
-fit-to-width bounds across presets. M6 adds `tests/test_theme.c` (theme table,
+fit-to-width bounds across presets; `tests/test_html_arena.c` covers direct
+arena HTML parsing, implicit tag recovery, entities/base/DOM/scripts, limits
+and malformed-document fuzzing (29 host suites total). M6 adds `tests/test_theme.c` (theme table,
 settings, start-page apply/theme links, color override layout/browser chrome)
 and `tests/test_font.c` (UTF-8 sparse glyph lookup, four families, Nerd glyphs
 and Terminus fallback, synthetic bold), plus `tests/fixtures/utf8_nerd.html`. M5e device soak ran a 12-URL remote/local

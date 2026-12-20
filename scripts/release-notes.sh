@@ -211,7 +211,7 @@ BEGIN {
     print "- ARMv7 hard-float Linux with glibc 2.28 runtime compatibility"
     print "- 640x480 32bpp framebuffer (`/dev/fb0`) and `/dev/input/event0`"
     print "- About 10 MB free SD card space for the extracted app and data"
-    print "- No extra runtime packages; TLS CA bundle, mbedTLS, Gumbo, libjpeg-turbo, spng and zlib are bundled"
+    print "- No extra runtime packages; TLS CA bundle, mbedTLS, libjpeg-turbo, spng and zlib are bundled"
     print ""
     print "## Highlights"
     print ""
