@@ -488,4 +488,13 @@ statically linked; only libc/libm/libpthread should be dynamic.
   palettes, interlacing, frame/byte caps, truncated cleanup, offline loader
   frames, inline/desktop/viewer animation ticks and incremental render
   equivalence.
+- DIB1 verification: clean host/ARM/desktop/package builds with no warnings;
+  all 31 host suites pass normal and with `NAVINET_DMFM_GUARD=1`;
+  `make desktop-smoke` and `make host-smoke` pass. `test_stream_image` covers
+  100 distinct offline images loading with no fetch-count cap, the 16 MB raw
+  image download budget stopping later images, and the 8 MB decoded budget
+  stopping later images; `test_async_load` covers a cooperative HTTP page with
+  25 images. The badge-gallery page's 29 image entries total about 1.8 MB
+  decoded, so the previous missing bottom images were caused by the 20-fetch
+  cap rather than memory exhaustion.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).

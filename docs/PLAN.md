@@ -101,6 +101,7 @@ HTTP/2, authentication, media, tabs, SVG, progressive page reveal.
 | 14 | done | MSCI3 block-cursor paste — R1 pastes at the inline block cursor in both block-cursor and selection modes, following newlines and cursor movement |
 | 15 | done | MSCI4 OSK viewport and X-delete selection — reserve viewport above OSK, scroll active field/caret into view, X deletes highlighted selection in selection mode |
 | 16 | done | AGIF1 animated GIF support — bounded multi-frame GIF decode (disposal, transparency, loops), loader budget accounting, page/desktop/viewer animation ticks |
+| 17 | done | DIB1 dynamic image budgeting — remove image fetch-count cap; page-wide 16 MB raw image download budget + 8 MB decoded budget |
 
 ## Planned controls
 

@@ -181,9 +181,11 @@ dynamically; vendor everything else statically.
 - 4b images: the HTML parser creates `struct image` entries (deduped by URL +
   alt + attrs) with resolved URL, alt/fallback, width/height, align left/right,
   hspace/vspace, border. Loader fetches images after HTML sequentially:
-  1.5 MB download cap, 4096 px natural dimension cap, max 20 fetches, 8 MB
-  decoded budget (inline targets plan to <=640×480; direct viewer docs decode
-  to <=1.5 MP while preserving natural dimensions); failures mark `failed` and
+  1.5 MB per-image download cap, 4096 px natural dimension cap, 8 MB decoded
+  page budget and 16 MB raw image download page budget (inline targets plan to
+  <=640×480; direct viewer docs decode to <=1.5 MP while preserving natural
+  dimensions); no fetch-count cap beyond the parser's 256 image-entry limit;
+  failures mark `failed` and
   layout renders the fallback text instead of `OP_IMAGE`. Decoded pixels are
   0xAARRGGBB via the SDI1 streaming codecs (`src/image/image_*.c`; see below).
   `src/ui/settings.*` stores `images=0/1` and `text_size=0/1/2` in
@@ -907,6 +909,16 @@ dynamically; vendor everything else statically.
   Download to XDG dir, and 640×480 resize relayout. Desktop limitations: no printing, clipboard copy cap ~200 KB, same
   bounded HTML 3.2/CSS-free engine limits, offline/internal loads synchronous;
   details in `docs/DESKTOP.md` and screenshot `docs/desktop.png`.
+- DIB1 dynamic image budgeting: removed the `IMAGE_MAX_FETCHES` 20-image
+  fetch cap from both synchronous and cooperative page image loaders so
+  image-heavy pages (e.g. mentalnet.xyz/badge-gallery.html with 29 images) load
+  all entries up to the parser's structural `HTML_MAX_IMAGES` limit. Loaders now
+  enforce a page-wide `IMAGE_DOWNLOAD_BUDGET` (16 MB raw image bytes) alongside
+  the existing 8 MB `IMAGE_DECODED_BUDGET` and per-image 1.5 MB download cap,
+  logging download/decoded budget failures. `test_stream_image` covers 100
+  distinct offline images loading with no count cutoff, the 16 MB raw download
+  budget stopping later images, and the 8 MB decoded budget stopping later
+  images; `test_async_load` covers a cooperative HTTP page with 25 images.
 - AGIF1 animated GIF support: `struct image` now owns optional `image_frame`
   arrays (`pixels` + `delay_ms`), animation playback fields (`current_frame`,
   `loop_count` where 0 is infinite, `loops_done`, `next_frame_at`, `animated`,
