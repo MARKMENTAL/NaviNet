@@ -69,6 +69,13 @@ struct browser_request {
     size_t body_len;
 };
 
+struct desktop_edit_line {
+    int start;
+    int end;
+    int next;
+    int width;
+};
+
 struct image_viewer_state {
     bool active;
     bool overlay;
@@ -120,6 +127,22 @@ struct browser {
     bool stop_requested;
     bool desktop_mode;
     struct form_control *desktop_edit_control;
+    bool desktop_inline_active;
+    struct form_control *desktop_inline_control;
+    char *desktop_inline_text;
+    size_t desktop_inline_len;
+    size_t desktop_inline_cap;
+    int desktop_inline_cursor;
+    int desktop_inline_anchor;
+    int desktop_inline_scroll_x;
+    int desktop_inline_scroll_line;
+    bool desktop_inline_caret_on;
+    double desktop_inline_blink_at;
+    struct desktop_edit_line *desktop_inline_lines;
+    int desktop_inline_nlines;
+    int desktop_inline_lines_cap;
+    int desktop_inline_layout_width;
+    char *desktop_inline_sel_text;
     bool desktop_sel_active;
     int desktop_sel_anchor_op;
     int desktop_sel_anchor_off;
@@ -229,6 +252,28 @@ void browser_desktop_select_all(struct browser *b);
 bool browser_desktop_selection_active(const struct browser *b);
 const char *browser_desktop_selection_text(struct browser *b);
 struct form_control *browser_control_at(const struct browser *b, int x, int y);
+bool browser_desktop_edit_active(const struct browser *b);
+struct form_control *browser_desktop_edit_control(const struct browser *b);
+bool browser_desktop_edit_begin(struct browser *b, struct form_control *control,
+                                double now);
+bool browser_desktop_edit_begin_at(struct browser *b, struct form_control *control,
+                                   int x, int y, double now);
+void browser_desktop_edit_insert(struct browser *b, const char *text, double now);
+void browser_desktop_edit_backspace(struct browser *b, double now);
+void browser_desktop_edit_delete(struct browser *b, double now);
+void browser_desktop_edit_move_left(struct browser *b, bool extend, double now);
+void browser_desktop_edit_move_right(struct browser *b, bool extend, double now);
+void browser_desktop_edit_move_up(struct browser *b, bool extend, double now);
+void browser_desktop_edit_move_down(struct browser *b, bool extend, double now);
+void browser_desktop_edit_home(struct browser *b, bool extend, double now);
+void browser_desktop_edit_end(struct browser *b, bool extend, double now);
+void browser_desktop_edit_select_all(struct browser *b);
+const char *browser_desktop_edit_selection_text(struct browser *b);
+void browser_desktop_edit_replace_selection(struct browser *b, const char *text,
+                                            double now);
+void browser_desktop_edit_commit(struct browser *b, double now);
+void browser_desktop_edit_cancel(struct browser *b, double now);
+bool browser_desktop_edit_next_field(struct browser *b, bool forward, double now);
 struct form_control *browser_take_edit_request(struct browser *b);
 bool browser_desktop_commit_text(struct browser *b, struct form_control *control,
                                  const char *text, double now);

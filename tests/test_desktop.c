@@ -170,6 +170,104 @@ static void test_desktop_browser_api(void)
     rmdir(dir);
 }
 
+static void test_desktop_inline_edit_engine(void)
+{
+    char tmpl[] = "/tmp/opencode/navinet_inline_XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    assert(dir != NULL);
+    assert(setenv("NAVINET_DATA_DIR", dir, 1) == 0);
+    const char *html =
+        "<html><body><form action=\"/x\">"
+        "<p><input type=\"text\" name=\"t\" value=\"abc\"></p>"
+        "<p><input type=\"password\" name=\"p\" value=\"pw\"></p>"
+        "<p><textarea name=\"a\" rows=\"3\" cols=\"12\"></textarea></p>"
+        "<p><input type=\"text\" name=\"t2\" value=\"next\"></p>"
+        "</form></body></html>";
+    struct document *doc =
+        html_parse_document(html, strlen(html), "http://example.test/form.html",
+                            "Form");
+    assert(doc != NULL);
+    struct browser b;
+    browser_init_desktop(&b, doc, 400, 300);
+    struct form_control *text_ctrl = NULL;
+    struct form_control *pass_ctrl = NULL;
+    struct form_control *area_ctrl = NULL;
+    for (int i = 0; i < b.layout.nops; i++) {
+        const struct draw_op *op = &b.layout.ops[i];
+        if (op->type != OP_CONTROL || op->control == NULL) {
+            continue;
+        }
+        if (op->control->kind == FC_TEXT && text_ctrl == NULL) {
+            text_ctrl = (struct form_control *)op->control;
+        } else if (op->control->kind == FC_PASSWORD && pass_ctrl == NULL) {
+            pass_ctrl = (struct form_control *)op->control;
+        } else if (op->control->kind == FC_TEXTAREA && area_ctrl == NULL) {
+            area_ctrl = (struct form_control *)op->control;
+        }
+    }
+    assert(text_ctrl != NULL && pass_ctrl != NULL && area_ctrl != NULL);
+
+    /* Basic insert, backspace, caret movement, selection and commit. */
+    assert(browser_desktop_edit_begin(&b, text_ctrl, 1.0));
+    assert(browser_desktop_edit_active(&b));
+    assert(browser_desktop_edit_control(&b) == text_ctrl);
+    browser_desktop_edit_insert(&b, "XY", 1.0);
+    browser_desktop_edit_backspace(&b, 1.0);
+    browser_desktop_edit_move_left(&b, false, 1.0);
+    browser_desktop_edit_insert(&b, "Z", 1.0);
+    browser_desktop_edit_select_all(&b);
+    assert(strcmp(browser_desktop_edit_selection_text(&b), "abcZX") == 0);
+    browser_desktop_edit_replace_selection(&b, "new", 1.0);
+    browser_desktop_edit_commit(&b, 1.0);
+    assert(!browser_desktop_edit_active(&b));
+    assert(strcmp(text_ctrl->value, "new") == 0);
+
+    /* Cancel restores old value. */
+    assert(browser_desktop_edit_begin(&b, text_ctrl, 2.0));
+    browser_desktop_edit_insert(&b, "ignored", 2.0);
+    browser_desktop_edit_cancel(&b, 2.0);
+    assert(strcmp(text_ctrl->value, "new") == 0);
+
+    /* Password field keeps the real value internally. */
+    assert(browser_desktop_edit_begin(&b, pass_ctrl, 3.0));
+    browser_desktop_edit_select_all(&b);
+    browser_desktop_edit_replace_selection(&b, "secret", 3.0);
+    browser_desktop_edit_commit(&b, 3.0);
+    assert(strcmp(pass_ctrl->value, "secret") == 0);
+
+    /* Textarea multiline editing, newline, vertical movement and scrolling. */
+    assert(browser_desktop_edit_begin(&b, area_ctrl, 4.0));
+    browser_desktop_edit_insert(&b, "line1\nline2\nline3\nline4\nline5", 4.0);
+    assert(browser_desktop_edit_active(&b));
+    browser_desktop_edit_move_up(&b, false, 4.0);
+    browser_desktop_edit_home(&b, false, 4.0);
+    browser_desktop_edit_insert(&b, ">", 4.0);
+    browser_desktop_edit_move_down(&b, false, 4.0);
+    browser_desktop_edit_end(&b, false, 4.0);
+    browser_desktop_edit_commit(&b, 4.0);
+    assert(strstr(area_ctrl->value, "\n") != NULL);
+    assert(strstr(area_ctrl->value, ">line4") != NULL);
+
+    /* Tab/commit to next field, click-to-position and caret blinking. */
+    assert(browser_desktop_edit_begin(&b, text_ctrl, 5.0));
+    browser_desktop_edit_insert(&b, "!", 5.0);
+    assert(browser_desktop_edit_next_field(&b, true, 5.0));
+    assert(browser_desktop_edit_control(&b) != text_ctrl);
+    assert(strcmp(text_ctrl->value, "new!") == 0);
+    browser_desktop_edit_commit(&b, 5.0);
+    assert(browser_desktop_edit_begin_at(&b, text_ctrl, 0, 0, 6.0));
+    bool initial_caret = b.desktop_inline_caret_on;
+    browser_tick(&b, 6.6);
+    assert(b.desktop_inline_caret_on != initial_caret);
+    browser_tick(&b, 7.2);
+    assert(b.desktop_inline_caret_on == initial_caret);
+    browser_desktop_edit_cancel(&b, 7.2);
+
+    browser_free(&b);
+    unsetenv("NAVINET_DATA_DIR");
+    rmdir(dir);
+}
+
 static void test_desktop_controller(void)
 {
     char tmpl[] = "/tmp/opencode/navinet_ctl_XXXXXX";
@@ -209,6 +307,7 @@ static void test_desktop_controller(void)
 int main(void)
 {
     test_desktop_browser_api();
+    test_desktop_inline_edit_engine();
     test_desktop_controller();
     printf("test_desktop: ok\n");
     return 0;
