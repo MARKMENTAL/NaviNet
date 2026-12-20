@@ -410,7 +410,7 @@ statically linked; only libc/libm/libpthread should be dynamic.
 - Release 0.2.0 verification (Red Onion v4.6.0-20261212): `Makefile` version
   bumped to 0.2.0, host and ARM builds report `NaviNet 0.2.0`, and all 30 host
   suites pass normal and with `NAVINET_DMFM_GUARD=1`; `make host-smoke` passes.
-  `make dist` produced `dist/NaviNet-0.2.0.zip` (1,808,775 bytes), stripped
+  `make dist` produced `dist/NaviNet-0.2.0.zip` (1,809,741 bytes), stripped
   `app/navinet` (4,065,128 bytes), `dist/NaviNet-v0.2.0.md` and
   `dist/NaviNet-v0.2.0-SHA256SUMS.txt`; zip integrity and `sha256sum -c`
   verified. On the Red Onion device (SSH login cwd `/`), `make deploy` and
@@ -422,4 +422,10 @@ statically linked; only libc/libm/libpthread should be dynamic.
   async page (HTML + BMP image + external `.crs`, 150 ms delays) autoshot
   exited 0 in 0.75 s wall with `VmHWM` 4164 KB, DMFM peak 36 blocks / 1.75 MB
   and `live=0`.
+- DESKTOP1 device regression: after extracting the shared session/navigation
+  code and adding desktop browser APIs, the ARM package was rebuilt/deployed on
+  Red Onion v4.6.0; the local HTTP test page (HTML + image + external `.crs`)
+  autoshot exited 0, rendered the page, and reported DMFM `live=0` (peak 36
+  blocks / 1.75 MB). Desktop itself was verified on the Linux Xorg display with
+  Motif 2.3.8; see `docs/DESKTOP.md`.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).

@@ -42,6 +42,12 @@ Pinned tarball hashes:
 Regenerate/update vendor sources with `make fonts`, `make fetch-mbedtls`,
 `make fetch-jpeg`, `make fetch-spng` and `make fetch-zlib`.
 
+The optional Linux/Motif desktop frontend links dynamically against the system
+Motif (`libXm`) and X11/Xt/Xext libraries at build time; these are not vendored
+or included in the Miyoo release package. Motif is distributed under its own
+permissive license (LGPL-2+ for Motif/libmotif); X11/Xt/Xext are MIT-style.
+The Miyoo ARM target does not link these libraries.
+
 Nothing GPL-incompatible is linked into the browser. The GPLv3 toolchain is
 used only as a build tool; release binaries link libc/libm dynamically against
 the device glibc 2.28. The full license texts for NaviNet and all bundled

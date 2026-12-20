@@ -33,7 +33,8 @@ release binary), 5d (text size presets + fit-to-width polish) and 5e
 start-page settings, terminal color themes (page + chrome), selectable
 Terminus/Nerd font families and broader BMP UTF-8/Nerd glyph support. LDR1
 completes cooperative non-blocking page/asset/download loading on stackless
-tasks. See `docs/PLAN.md` for the full architecture, feature scope and roadmap.
+tasks. DESKTOP1 adds a Linux/Motif desktop frontend sharing the browser core.
+See `docs/PLAN.md` for the full architecture, feature scope and roadmap.
 
 ## Layout
 
@@ -51,7 +52,8 @@ third_party/spng/      vendored spng 0.7.4 PNG decoder
 third_party/zlib/      vendored zlib 1.4 inflate/deflate runtime
 src/net/               url, charset, incremental HTTP/1.1 jobs (GET/POST, bounded cookie jar), cooperative downloads, offline pages, mbedTLS TLS/config, async/sync loader
 src/html/              first-party pull HTML tokenizer/direct builder, entities, color parsing, JDFC1 onload shim
-src/ui/                browser chrome/state, image viewer, OSK, start page, playground, themes, bookmarks, settings, storage, pointer, test pattern
+src/ui/                browser chrome/state, shared navigation session, image viewer, OSK, start page, playground, themes, bookmarks, settings, storage, pointer, test pattern
+src/desktop/           Linux/Motif frontend: controller, Motif widgets/Xt loop, X11 surface, icons, desktop main
 src/script/            CRustScript: value model, lexer, AST/parser, type checker, bytecode compiler, VM/builtins, DOM host, runtime arenas
 third_party/mbedtls/   vendored mbedTLS 3.6.2 (library/, include/, LICENSE)
 nerd-fonts/           source TTF/OTF for selectable Nerd Font families
@@ -67,8 +69,10 @@ docs/                  CRustScript syntax reference, device notes and plan
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross build: build/arm/navinet
-make test-host         # native tests: 30 suites (fonts, layout, browser/OSK, URL, charset, HTML, html_arena, async_load, foundation, image, image_view, offline_pages, stream_image, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, crs4, crs5, http, input, 180° blit)
+make test-host         # native tests: 31 suites (fonts, layout, browser/OSK, URL, charset, HTML, html_arena, async_load, desktop, foundation, image, image_view, offline_pages, stream_image, table, form, bookmarks, render, textsize, theme, font, find, dmfm, crs, crs2, crs3, crs4, crs5, http, input, 180° blit)
 make host-smoke        # host build + PPM/PNG screenshot, no device needed
+make desktop           # Linux/Motif desktop build (needs system libmotif/X11 dev)
+make desktop-smoke     # print desktop binary version
 make fonts             # regenerate src/text/fonts_data.c from Terminus 4.49.1 (all BMP glyphs)
 make nerd-fonts        # regenerate src/text/nerd_fonts_data.c from nerd-fonts/ (Pillow)
 make themes            # regenerate src/ui/themes_data.c from themes.toml
@@ -821,6 +825,51 @@ dynamically; vendor everything else statically.
   HTML parse/layout/image decode are synchronous bounded phases, progressive
   page reveal is not implemented, and offline/internal loads are still
   synchronous. Device notes and release sizes are in `docs/DEVICE.md`.
+- DESKTOP1 Linux/Motif desktop port: added a separate `make desktop` target
+  (`build/desktop/navinet`, system `-lXm -lXt -lX11 -lXext`, desktop objects in
+  `build/desktop/obj`, ARM/Miyoo build and dynamic deps unchanged). Extracted
+  navigation/loading/download orchestration from `src/main.c` into
+  `src/ui/session.{c,h}` (`browser_session_init/free/navigate/download/stop/
+  step/pump_sync/active_kind/wait_task`) shared by the device main and desktop
+  frontend; device `main.c` now drives the session and the Red Onion async-page
+  autoshot regression passed with DMFM `live=0`.
+  `src/ui/browser.{c,h}` gained desktop mode (`browser_init_desktop`,
+  `browser_set_viewport_size`) which renders page content only (no mobile
+  chrome/pointer/OSK; mobile damage helpers gated) plus coordinate desktop APIs:
+  mouse move/click/scroll, form control lookup/native text commit/cancel/select
+  option, history/back/forward/reload/home/navigate, bookmark/images/text-size,
+  manual download, find set/next/close/count/current/query, viewer zoom/fit/pan/
+  close, chrome/status/URL/title/history accessors. Default handheld behavior is
+  unchanged; `tests/test_desktop.c` (31st suite) covers page-only rendering,
+  link click requests, text edit request/commit, select option, scrolling,
+  resize relayout, find, text-size and controller/session navigation; host 31
+  suites pass normal and `NAVINET_DMFM_GUARD=1`.
+  `src/desktop/` implements the Motif frontend: `desktop_controller.{c,h}`
+  (platform-independent actions/sync), `motif_ui.{c,h}` (menu bar File/Edit/View/
+  Go/NaviNet/Help, classic icon toolbar Back/Forward/Reload/Home/Search/Start/
+  Bookmarks/Download/Stop/Security/Settings, editable location field with
+  history dropdown, personal toolbar, `XmDrawingArea` page + Motif scrollbar,
+  status/security bar, native Find/edit/select/About/Security/Controls dialogs,
+  Xt 30 Hz timer + `XtAppAddInput`/timeout job pumping, mouse/wheel/keyboard
+  shortcuts, resize relayout), `x11_surface.{c,h}` (DMFM canvas → XImage direct
+  32-bit TrueColor fast path + conversion fallback), `icons.{c,h}` (original
+  24×24 Xlib-drawn icons/NaviNet emblem, no Netscape assets), and `main.c`
+  (CLI/version/help, XDG defaults for data/downloads/pages and CA lookup).
+  Desktop defaults: `NAVINET_DATA_DIR` or `$XDG_DATA_HOME/navinet` (fallback
+  `~/.local/share/navinet`), `NAVINET_DOWNLOAD_DIR` or
+  `~/Downloads/NaviNet`, `NAVINET_PAGES_DIR` or `<data>/pages`; CA from
+  `NAVINET_CA_BUNDLE`, `app/res/cacert.pem`, `res/cacert.pem`, executable-relative
+  `res/cacert.pem`/`../share/navinet/cacert.pem`, or `<data>/cacert.pem`.
+  Desktop dependencies are system Motif 2.3/X11 only (not bundled in release
+  zip). Verified on Debian 13/Xorg with Motif 2.3.8: `make desktop` warning-
+  clean, `--version` 0.2.0, X11 screenshots of start page and a local HTTP page
+  with image/external `.crs`/forms/links; XTest interactions verified link
+  navigation, Back, form text edit dialog + commit, select popup, checkbox/
+  submit query, find highlights/count, Download to XDG dir, and 640×480 resize
+  relayout. Desktop limitations: no printing/page-text selection, password
+  dialog not masked, same bounded HTML 3.2/CSS-free engine limits, offline/
+  internal loads synchronous; details in `docs/DESKTOP.md` and screenshot
+  `docs/desktop.png`.
 - SDI1 streaming/downsampling images: removed `stb_image` and replaced it with
   first-party row-pipeline codecs plus statically linked vendored libraries.
   `src/image/image.h` keeps natural `src_width`/`src_height`, adds decoded

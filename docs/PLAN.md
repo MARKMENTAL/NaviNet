@@ -26,7 +26,8 @@ Design constraints:
 
 - Single-threaded event loop; network reads, asset fetches and downloads use
   stackless cooperative tasks and an I/O poll driver, keeping the UI responsive
-  without threads.
+  without threads. The Linux/Motif desktop frontend shares the browser core and
+  uses native Motif chrome plus the same page canvas engine.
 - Framebuffer is 640×480×32bpp XRGB, panel mounted upside down. Keep a logical
   backbuffer, rotate dirty rectangles when blitting.
 - Raw evdev, no input grab, so OnionOS `keymon` hotkeys keep working.
@@ -93,6 +94,7 @@ HTTP/2, authentication, media, tabs, SVG, progressive page reveal.
 | 7 | optional | Minimal CSS subset, gzip, cookies, POST, meta-refresh, downloads |
 | 8 | done | 0.2: SDI1 bounded streaming image codecs + ADP1 direct-to-arena HTML parser replacing Gumbo |
 | 9 | done | 0.2.0: LDR1 responsive cooperative loading — stackless task macros, incremental HTTP, async page/script/image/download jobs, cancel and superseded navigation |
+| 10 | done | DESKTOP1 Linux/Motif desktop port — shared session extraction, desktop browser APIs, Motif chrome/toolbars/dialogs, X11 page surface, cooperative loading, forms/find/downloads |
 
 ## Planned controls
 
@@ -156,7 +158,9 @@ arena HTML parsing, implicit tag recovery, entities/base/DOM/scripts, limits
 and malformed-document fuzzing; `tests/test_async_load.c` covers stackless
 resume/wait propagation, incremental HTTP, staged page/image/script order,
 cooperative downloads, cancellation cleanup and browser stop/Back activity
-handling (30 host suites total). M6 adds `tests/test_theme.c` (theme table,
+handling; `tests/test_desktop.c` covers desktop browser APIs, page-only
+rendering, desktop interactions and shared controller/session navigation
+(31 host suites total). M6 adds `tests/test_theme.c` (theme table,
 settings, start-page apply/theme links, color override layout/browser chrome)
 and `tests/test_font.c` (UTF-8 sparse glyph lookup, four families, Nerd glyphs
 and Terminus fallback, synthetic bold), plus `tests/fixtures/utf8_nerd.html`. M5e device soak ran a 12-URL remote/local

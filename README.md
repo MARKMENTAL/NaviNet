@@ -158,12 +158,30 @@ theme=Default
 
 Implementation details, exact caps and diagnostic notes are in [`AGENTS.md`](AGENTS.md) and [`docs/DEVICE.md`](docs/DEVICE.md).
 
+## Desktop (Linux / Motif)
+
+NaviNet also builds as a native Linux desktop app using **libmotif**, with a
+Netscape Communicator 4.x inspired layout: Motif menu bar, icon toolbar,
+location bar with history, personal toolbar, page viewport with Motif scrollbar,
+status bar and native form/find dialogs. Page content is rendered by the same
+shared canvas engine as the handheld build.
+
+![NaviNet desktop Motif window](docs/desktop.png)
+
+Desktop dependencies (Debian/Ubuntu names): `libmotif-dev`, `libx11-dev`,
+`libxt-dev`, `libxext-dev`. Build and run with `make desktop` then
+`./build/desktop/navinet`; use `--url URL` or `--geometry WxH` as needed. Desktop
+data defaults to XDG paths (`~/.local/share/navinet`, `~/Downloads/NaviNet`),
+overridable with `NAVINET_DATA_DIR`/`NAVINET_DOWNLOAD_DIR`/`NAVINET_PAGES_DIR`.
+See [`docs/DESKTOP.md`](docs/DESKTOP.md) for controls, architecture and limits.
+
 ## Build from source
 
 ```sh
 make fetch-toolchain   # GCC 8.3 / glibc 2.28 into .toolchain/ (pinned SHA-256)
 make                   # cross-compile build/arm/navinet
-make test-host         # 30 native test suites + 180-degree blit check
+make desktop           # Linux/Motif desktop build (system libmotif + X11)
+make test-host         # 31 native test suites + 180-degree blit check
 make package           # copy stripped ARM binary into app/
 make dist              # build versioned release zip + notes + SHA-256 sums
 make release-notes     # regenerate notes/checksums for the existing zip
@@ -187,6 +205,7 @@ Device helpers (`make deploy`, `make run`, `make shot`) load SSH credentials fro
 - **Direct HTML arena** — the first-party HTML 3.2 pull tokenizer builds blocks, runs, tables, forms, DOM metadata and scripts directly into a document-owned chunk arena; no Gumbo DOM or per-node parser heap trees, with bounded depth, attribute, node and arena caps.
 - **Bounded image decode** — JPEG/PNG/GIF/BMP decode via streamed rows without full-resolution RGBA temporaries; inline page images target a 640×480 screen-bounded buffer, direct image-viewer documents cap decoded pixels at 1.5 MP, and natural dimensions are preserved for layout, aspect ratio and viewer coordinates.
 - **Stackless cooperative tasks** — Protothreads-style switch continuations drive incremental HTTP/1.1, the staged page loader and downloads without threads or per-resume allocation; synchronous APIs remain thin drivers over the same state machines.
+- **Motif desktop frontend** — native Motif widgets provide the Linux chrome/menus/toolbars/dialogs while the shared canvas engine renders page content into an `XmDrawingArea`; the ARM build is unchanged.
 - **Handheld rendering** — 640×480 32bpp framebuffer with 180° panel rotation, dirty-rect partial redraws, scroll-shift updates, raw evdev input without grabbing keymon.
 - **Memory safety** — first-party code (including the document arena and HTML parser) uses the DMFM checked memory layer (headers/canaries, bounds checks, quarantine and optional guard-page mode); libjpeg-turbo, spng and zlib receive DMFM allocator hooks, while the framebuffer mmap remains on raw memory.
 - **CRustScript VM** — lexer, parser/AST, static type checker, bytecode compiler and bounded stack VM with page-scoped arenas; see [`docs/CRUSTSCRIPT.md`](docs/CRUSTSCRIPT.md) and [`AGENTS.md`](AGENTS.md).
