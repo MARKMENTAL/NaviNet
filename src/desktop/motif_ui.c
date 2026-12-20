@@ -34,6 +34,10 @@
 #include <string.h>
 #include <time.h>
 
+#ifndef NAVINET_VERSION
+#define NAVINET_VERSION "dev"
+#endif
+
 enum desktop_action {
     ACT_NONE = 0,
     ACT_BACK,
@@ -1210,7 +1214,8 @@ static void ui_perform_action(struct desktop_ui *ui, int action)
         break;
     case ACT_ABOUT:
         show_message(ui, "About NaviNet",
-                     "NaviNet 0.2.0 desktop\n\nA small HTML 3.2 browser with CRustScript,\n"
+                     "NaviNet " NAVINET_VERSION
+                     " desktop\n\nA small HTML 3.2 browser with CRustScript,\n"
                      "Motif chrome and the shared NaviNet rendering engine.");
         return;
     case ACT_HELP:

@@ -4,7 +4,7 @@
 # `make host` builds with the host compiler for fast syntax checks and for
 # running the framebuffer test against a regular file instead of /dev/fb0.
 
-VERSION       := 0.2.0
+VERSION       := 0.2.1
 ROOT          := $(CURDIR)
 TOOLCHAIN     ?= $(ROOT)/.toolchain/miyoomini-toolchain
 CROSS         ?= $(TOOLCHAIN)/usr/bin/arm-linux-gnueabihf-
