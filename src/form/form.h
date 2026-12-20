@@ -21,6 +21,7 @@ enum form_control_kind {
 
 struct form;
 struct form_control;
+struct doc_arena;
 
 struct form_option {
     char *text;
@@ -56,9 +57,11 @@ struct form {
     int ncontrols;
     int controls_capacity;
     uint32_t element_id;
+    struct doc_arena *arena;
 };
 
 struct form *form_create(void);
+struct form *form_create_in_arena(struct doc_arena *arena);
 void form_free(struct form *form);
 struct form_control *form_add_control(struct form *form, enum form_control_kind kind);
 void form_control_set_name(struct form_control *control, const char *name);

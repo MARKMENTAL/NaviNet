@@ -1,6 +1,8 @@
 #ifndef NAVINET_DOC_DOCUMENT_H
 #define NAVINET_DOC_DOCUMENT_H
 
+#include "doc/arena.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -72,6 +74,7 @@ struct block_list {
     struct block *blocks;
     int nblocks;
     int capacity;
+    struct doc_arena *arena;
 };
 
 struct block {
@@ -84,6 +87,7 @@ struct block {
     struct table *table; /* non-NULL for BLOCK_TABLE */
     uint32_t element_id;
     bool hidden;
+    struct doc_arena *arena;
 };
 
 struct dom_attr {
@@ -104,6 +108,7 @@ struct dom_element {
     struct block detached; /* owned detached block when not attached */
     const struct form_control *control;
     const struct form *form;
+    struct doc_arena *arena;
 };
 
 struct table_cell {
@@ -121,6 +126,7 @@ struct table_row {
     struct table_cell *cells;
     int ncells;
     int capacity;
+    struct doc_arena *arena;
 };
 
 struct table {
@@ -135,6 +141,7 @@ struct table {
     enum h_align align;
     uint32_t bg_color;
     struct block_list caption;
+    struct doc_arena *arena;
 };
 
 struct doc_script {
@@ -169,6 +176,7 @@ struct document {
     struct doc_script *scripts;
     int nscripts;
     int scripts_capacity;
+    struct doc_arena arena;
 };
 
 struct document *doc_create(const char *title, const char *url);
@@ -199,6 +207,7 @@ struct form *doc_add_form(struct document *doc);
 
 /* Table construction helpers. The table is owned by the BLOCK_TABLE block. */
 struct table *table_create(void);
+struct table *doc_table_create(struct document *doc);
 struct table_row *table_add_row(struct table *table);
 struct table_cell *table_row_add_cell(struct table_row *row);
 
@@ -224,5 +233,9 @@ bool doc_element_attach_child(struct document *doc, struct dom_element *parent,
                               struct dom_element *child);
 bool doc_element_remove_child(struct document *doc, struct dom_element *parent,
                               struct dom_element *child);
+
+/* Arena diagnostics for parser/memory tests. */
+size_t doc_arena_allocated_bytes(const struct document *doc);
+size_t doc_arena_peak_bytes(const struct document *doc);
 
 #endif

@@ -20,6 +20,8 @@
  * on a manually constructed image means "same as natural" (legacy tests).
  * attr_width/attr_height come from the HTML width/height attributes.
  */
+struct doc_arena;
+
 struct image {
     char *url;
     char *alt;
@@ -37,9 +39,11 @@ struct image {
     uint32_t *pixels;
     bool loaded;
     bool failed;
+    struct doc_arena *arena;
 };
 
 struct image *image_create(void);
+struct image *image_create_in_arena(struct doc_arena *arena);
 void image_free(struct image *img);
 void image_set_url(struct image *img, const char *url);
 void image_set_alt(struct image *img, const char *alt);

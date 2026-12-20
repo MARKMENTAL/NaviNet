@@ -8,13 +8,26 @@
 #include <string.h>
 #include <strings.h>
 
-static int grow(void **items, int *capacity, int count, size_t item_size)
+static int grow_items(struct doc_arena *arena, void **items, int *capacity,
+                      int count, size_t item_size)
 {
     if (count < *capacity) {
         return 0;
     }
     int new_capacity = *capacity == 0 ? 8 : *capacity * 2;
-    void *p = dmfm_realloc(*items, (size_t)new_capacity * item_size);
+    if (new_capacity <= *capacity) {
+        return -1;
+    }
+    size_t bytes = (size_t)new_capacity * item_size;
+    void *p;
+    if (arena != NULL) {
+        p = doc_arena_alloc(arena, bytes);
+        if (p != NULL && count > 0 && *items != NULL) {
+            dmfm_memcpy(p, *items, (size_t)count * item_size);
+        }
+    } else {
+        p = dmfm_realloc(*items, bytes);
+    }
     if (p == NULL) {
         return -1;
     }
@@ -23,15 +36,28 @@ static int grow(void **items, int *capacity, int count, size_t item_size)
     return 0;
 }
 
+
 struct document *doc_create(const char *title, const char *url)
 {
     struct document *doc = dmfm_calloc(1, sizeof(*doc));
     if (doc == NULL) {
         return NULL;
     }
+    doc_arena_init(&doc->arena, DOC_ARENA_DEFAULT_MAX);
+    doc->body.arena = &doc->arena;
     doc->title = title;
     doc->url = url;
     return doc;
+}
+
+size_t doc_arena_allocated_bytes(const struct document *doc)
+{
+    return doc != NULL ? doc->arena.bytes : 0;
+}
+
+size_t doc_arena_peak_bytes(const struct document *doc)
+{
+    return doc != NULL ? doc->arena.peak_bytes : 0;
 }
 
 static void block_list_free(struct block_list *list);
@@ -46,10 +72,24 @@ static void block_clear(struct block *block)
     if (block == NULL) {
         return;
     }
-    DMFM_FREE(block->runs);
+    struct doc_arena *arena = block->arena;
+    if (arena == NULL) {
+        DMFM_FREE(block->runs);
+    }
     block_list_free(&block->children);
     table_free(block->table);
-    dmfm_memset(block, 0, sizeof(*block));
+    block->runs = NULL;
+    block->nruns = 0;
+    block->capacity = 0;
+    block->children.blocks = NULL;
+    block->children.nblocks = 0;
+    block->children.capacity = 0;
+    block->table = NULL;
+    if (arena == NULL) {
+        dmfm_memset(block, 0, sizeof(*block));
+    } else {
+        block->arena = arena;
+    }
 }
 
 static void block_list_free(struct block_list *list)
@@ -57,13 +97,17 @@ static void block_list_free(struct block_list *list)
     if (list == NULL) {
         return;
     }
+    struct doc_arena *arena = list->arena;
     for (int i = 0; i < list->nblocks; i++) {
         block_clear(&list->blocks[i]);
     }
-    DMFM_FREE(list->blocks);
+    if (arena == NULL) {
+        DMFM_FREE(list->blocks);
+    }
     list->blocks = NULL;
     list->nblocks = 0;
     list->capacity = 0;
+    list->arena = arena;
 }
 
 static void table_free(struct table *table)
@@ -71,28 +115,60 @@ static void table_free(struct table *table)
     if (table == NULL) {
         return;
     }
+    struct doc_arena *arena = table->arena;
     for (int r = 0; r < table->nrows; r++) {
         struct table_row *row = &table->rows[r];
         for (int c = 0; c < row->ncells; c++) {
             block_list_free(&row->cells[c].blocks);
         }
-        DMFM_FREE(row->cells);
+        if (row->arena == NULL) {
+            DMFM_FREE(row->cells);
+        }
+        row->cells = NULL;
+        row->ncells = 0;
+        row->capacity = 0;
     }
-    DMFM_FREE(table->rows);
+    if (arena == NULL) {
+        DMFM_FREE(table->rows);
+    }
+    table->rows = NULL;
+    table->nrows = 0;
+    table->capacity = 0;
     block_list_free(&table->caption);
-    DMFM_FREE(table);
+    if (arena == NULL) {
+        DMFM_FREE(table);
+    } else {
+        table->arena = arena;
+    }
 }
 
-struct table *table_create(void)
+static struct table *table_create_with_arena(struct doc_arena *arena)
 {
-    struct table *table = dmfm_calloc(1, sizeof(*table));
+    struct table *table;
+    if (arena != NULL) {
+        table = doc_arena_calloc(arena, 1, sizeof(*table));
+    } else {
+        table = dmfm_calloc(1, sizeof(*table));
+    }
     if (table == NULL) {
         return NULL;
     }
+    table->arena = arena;
+    table->caption.arena = arena;
     table->cellpadding = 1;
     table->cellspacing = 2;
     table->align = HALIGN_LEFT;
     return table;
+}
+
+struct table *table_create(void)
+{
+    return table_create_with_arena(NULL);
+}
+
+struct table *doc_table_create(struct document *doc)
+{
+    return doc != NULL ? table_create_with_arena(&doc->arena) : NULL;
 }
 
 struct table_row *table_add_row(struct table *table)
@@ -102,7 +178,16 @@ struct table_row *table_add_row(struct table *table)
     }
     if (table->nrows >= table->capacity) {
         int cap = table->capacity == 0 ? 4 : table->capacity * 2;
-        struct table_row *p = dmfm_realloc(table->rows, (size_t)cap * sizeof(*p));
+        size_t bytes = (size_t)cap * sizeof(*table->rows);
+        struct table_row *p;
+        if (table->arena != NULL) {
+            p = doc_arena_alloc(table->arena, bytes);
+            if (p != NULL && table->nrows > 0) {
+                dmfm_memcpy(p, table->rows, (size_t)table->nrows * sizeof(*p));
+            }
+        } else {
+            p = dmfm_realloc(table->rows, bytes);
+        }
         if (p == NULL) {
             return NULL;
         }
@@ -111,6 +196,7 @@ struct table_row *table_add_row(struct table *table)
     }
     struct table_row *row = &table->rows[table->nrows++];
     dmfm_memset(row, 0, sizeof(*row));
+    row->arena = table->arena;
     return row;
 }
 
@@ -121,7 +207,16 @@ struct table_cell *table_row_add_cell(struct table_row *row)
     }
     if (row->ncells >= row->capacity) {
         int cap = row->capacity == 0 ? 4 : row->capacity * 2;
-        struct table_cell *p = dmfm_realloc(row->cells, (size_t)cap * sizeof(*p));
+        size_t bytes = (size_t)cap * sizeof(*row->cells);
+        struct table_cell *p;
+        if (row->arena != NULL) {
+            p = doc_arena_alloc(row->arena, bytes);
+            if (p != NULL && row->ncells > 0) {
+                dmfm_memcpy(p, row->cells, (size_t)row->ncells * sizeof(*p));
+            }
+        } else {
+            p = dmfm_realloc(row->cells, bytes);
+        }
         if (p == NULL) {
             return NULL;
         }
@@ -134,6 +229,7 @@ struct table_cell *table_row_add_cell(struct table_row *row)
     cell->rowspan = 1;
     cell->align = HALIGN_LEFT;
     cell->valign = VALIGN_TOP;
+    cell->blocks.arena = row->arena;
     return cell;
 }
 
@@ -150,28 +246,29 @@ void doc_free(struct document *doc)
     for (int i = 0; i < doc->nimages; i++) {
         image_free(doc->images[i]);
     }
-    DMFM_FREE(doc->images);
     for (int i = 0; i < doc->nforms; i++) {
         form_free(doc->forms[i]);
     }
-    DMFM_FREE(doc->forms);
     for (int i = 0; i < doc->nelements; i++) {
         struct dom_element *el = doc->elements[i];
         if (el == NULL) {
             continue;
         }
-        DMFM_FREE(el->tag);
-        DMFM_FREE(el->dom_id);
-        for (int j = 0; j < el->nattrs; j++) {
-            DMFM_FREE(el->attrs[j].name);
-            DMFM_FREE(el->attrs[j].value);
+        if (el->arena == NULL) {
+            DMFM_FREE(el->tag);
+            DMFM_FREE(el->dom_id);
+            for (int j = 0; j < el->nattrs; j++) {
+                DMFM_FREE(el->attrs[j].name);
+                DMFM_FREE(el->attrs[j].value);
+            }
+            DMFM_FREE(el->attrs);
         }
-        DMFM_FREE(el->attrs);
         block_clear(&el->detached);
-        DMFM_FREE(el);
+        if (el->arena == NULL) {
+            DMFM_FREE(el);
+        }
     }
-    DMFM_FREE(doc->elements);
-    DMFM_FREE(doc->scripts);
+    doc_arena_free(&doc->arena);
     DMFM_FREE(doc);
 }
 
@@ -180,18 +277,7 @@ const char *doc_strdup_len(struct document *doc, const char *text, size_t len)
     if (doc == NULL || text == NULL) {
         return NULL;
     }
-    if (grow((void **)&doc->owned, &doc->owned_capacity, doc->nowned,
-             sizeof(char *)) != 0) {
-        return NULL;
-    }
-    char *copy = dmfm_malloc(len + 1);
-    if (copy == NULL) {
-        return NULL;
-    }
-    dmfm_memcpy(copy, text, len);
-    copy[len] = '\0';
-    doc->owned[doc->nowned++] = copy;
-    return copy;
+    return doc_arena_strdup_len(&doc->arena, text, len);
 }
 
 void doc_add_script(struct document *doc, const char *source)
@@ -199,8 +285,8 @@ void doc_add_script(struct document *doc, const char *source)
     if (doc == NULL || source == NULL) {
         return;
     }
-    if (grow((void **)&doc->scripts, &doc->scripts_capacity, doc->nscripts,
-             sizeof(*doc->scripts)) != 0) {
+    if (grow_items(&doc->arena, (void **)&doc->scripts, &doc->scripts_capacity,
+                   doc->nscripts, sizeof(*doc->scripts)) != 0) {
         return;
     }
     const char *copy = doc_strdup_len(doc, source, strlen(source));
@@ -218,8 +304,8 @@ void doc_add_external_script(struct document *doc, const char *src_url)
     if (doc == NULL || src_url == NULL) {
         return;
     }
-    if (grow((void **)&doc->scripts, &doc->scripts_capacity, doc->nscripts,
-             sizeof(*doc->scripts)) != 0) {
+    if (grow_items(&doc->arena, (void **)&doc->scripts, &doc->scripts_capacity,
+                   doc->nscripts, sizeof(*doc->scripts)) != 0) {
         return;
     }
     const char *copy = doc_strdup_len(doc, src_url, strlen(src_url));
@@ -237,13 +323,15 @@ struct block *block_list_add(struct block_list *list, enum block_kind kind)
     if (list == NULL) {
         return NULL;
     }
-    if (grow((void **)&list->blocks, &list->capacity, list->nblocks,
-             sizeof(*list->blocks)) != 0) {
+    if (grow_items(list->arena, (void **)&list->blocks, &list->capacity,
+                   list->nblocks, sizeof(*list->blocks)) != 0) {
         return NULL;
     }
     struct block *b = &list->blocks[list->nblocks++];
     dmfm_memset(b, 0, sizeof(*b));
     b->kind = kind;
+    b->arena = list->arena;
+    b->children.arena = list->arena;
     return b;
 }
 
@@ -260,8 +348,8 @@ static struct text_run *add_run_slot(struct block *block)
     if (block == NULL) {
         return NULL;
     }
-    if (grow((void **)&block->runs, &block->capacity, block->nruns,
-             sizeof(*block->runs)) != 0) {
+    if (grow_items(block->arena, (void **)&block->runs, &block->capacity,
+                   block->nruns, sizeof(*block->runs)) != 0) {
         return NULL;
     }
     struct text_run *run = &block->runs[block->nruns++];
@@ -333,11 +421,11 @@ struct image *doc_add_image(struct document *doc)
     if (doc == NULL) {
         return NULL;
     }
-    if (grow((void **)&doc->images, &doc->images_capacity, doc->nimages,
-             sizeof(*doc->images)) != 0) {
+    if (grow_items(&doc->arena, (void **)&doc->images, &doc->images_capacity,
+                   doc->nimages, sizeof(*doc->images)) != 0) {
         return NULL;
     }
-    struct image *img = image_create();
+    struct image *img = image_create_in_arena(&doc->arena);
     if (img == NULL) {
         return NULL;
     }
@@ -350,11 +438,11 @@ struct form *doc_add_form(struct document *doc)
     if (doc == NULL) {
         return NULL;
     }
-    if (grow((void **)&doc->forms, &doc->forms_capacity, doc->nforms,
-             sizeof(*doc->forms)) != 0) {
+    if (grow_items(&doc->arena, (void **)&doc->forms, &doc->forms_capacity,
+                   doc->nforms, sizeof(*doc->forms)) != 0) {
         return NULL;
     }
-    struct form *form = form_create();
+    struct form *form = form_create_in_arena(&doc->arena);
     if (form == NULL) {
         return NULL;
     }
@@ -401,24 +489,22 @@ struct dom_element *doc_add_element(struct document *doc, const char *tag,
     if (doc == NULL) {
         return NULL;
     }
-    if (grow((void **)&doc->elements, &doc->elements_capacity, doc->nelements,
-             sizeof(*doc->elements)) != 0) {
+    if (grow_items(&doc->arena, (void **)&doc->elements, &doc->elements_capacity,
+                   doc->nelements, sizeof(*doc->elements)) != 0) {
         return NULL;
     }
-    struct dom_element *el = dmfm_calloc(1, sizeof(*el));
+    struct dom_element *el = doc_arena_calloc(&doc->arena, 1, sizeof(*el));
     if (el == NULL) {
         return NULL;
     }
-    el->tag = dmfm_strdup(tag != NULL && tag[0] != '\0' ? tag : "P");
+    el->arena = &doc->arena;
+    el->tag = doc_arena_strdup(&doc->arena, tag != NULL && tag[0] != '\0' ? tag : "P");
     if (el->tag == NULL) {
-        DMFM_FREE(el);
         return NULL;
     }
     if (dom_id != NULL && dom_id[0] != '\0') {
-        el->dom_id = dmfm_strdup(dom_id);
+        el->dom_id = doc_arena_strdup(&doc->arena, dom_id);
         if (el->dom_id == NULL) {
-            DMFM_FREE(el->tag);
-            DMFM_FREE(el);
             return NULL;
         }
     }
@@ -429,6 +515,7 @@ struct dom_element *doc_add_element(struct document *doc, const char *tag,
     el->visible = true;
     el->detached.kind = kind_for_tag(el->tag);
     el->detached.element_id = el->element_id;
+    el->detached.arena = &doc->arena;
     doc->elements[doc->nelements++] = el;
     return el;
 }
@@ -668,8 +755,8 @@ static bool block_list_insert_block(struct block_list *list, int index,
     if (index > list->nblocks) {
         index = list->nblocks;
     }
-    if (grow((void **)&list->blocks, &list->capacity, list->nblocks,
-             sizeof(*list->blocks)) != 0) {
+    if (grow_items(list->arena, (void **)&list->blocks, &list->capacity,
+                   list->nblocks, sizeof(*list->blocks)) != 0) {
         return false;
     }
     if (list->nblocks > index) {
@@ -695,6 +782,14 @@ const char *doc_element_get_attribute(const struct dom_element *element,
     return NULL;
 }
 
+static char *element_strdup(struct dom_element *element, const char *text)
+{
+    if (element->arena != NULL) {
+        return doc_arena_strdup(element->arena, text != NULL ? text : "");
+    }
+    return dmfm_strdup(text != NULL ? text : "");
+}
+
 void doc_element_set_attribute(struct dom_element *element, const char *name,
                                const char *value)
 {
@@ -705,42 +800,53 @@ void doc_element_set_attribute(struct dom_element *element, const char *name,
         value = "";
     }
     if (strcasecmp(name, "id") == 0) {
-        char *new_id = dmfm_strdup(value);
+        char *new_id = element_strdup(element, value);
         if (new_id == NULL) {
             return;
         }
-        DMFM_FREE(element->dom_id);
-        element->dom_id = value[0] != '\0' ? new_id : NULL;
-        if (value[0] == '\0') {
-            DMFM_FREE(new_id);
+        if (element->arena == NULL) {
+            DMFM_FREE(element->dom_id);
         }
+        element->dom_id = value[0] != '\0' ? new_id : NULL;
     }
     for (int i = 0; i < element->nattrs; i++) {
         if (strcasecmp(element->attrs[i].name, name) == 0) {
-            char *copy = dmfm_strdup(value);
+            char *copy = element_strdup(element, value);
             if (copy == NULL) {
                 return;
             }
-            DMFM_FREE(element->attrs[i].value);
+            if (element->arena == NULL) {
+                DMFM_FREE(element->attrs[i].value);
+            }
             element->attrs[i].value = copy;
             return;
         }
     }
     if (element->nattrs >= element->attr_capacity) {
         int cap = element->attr_capacity == 0 ? 4 : element->attr_capacity * 2;
-        struct dom_attr *attrs =
-            dmfm_realloc(element->attrs, (size_t)cap * sizeof(*attrs));
+        struct dom_attr *attrs;
+        if (element->arena != NULL) {
+            attrs = doc_arena_alloc(element->arena, (size_t)cap * sizeof(*attrs));
+            if (attrs != NULL && element->nattrs > 0) {
+                dmfm_memcpy(attrs, element->attrs,
+                            (size_t)element->nattrs * sizeof(*attrs));
+            }
+        } else {
+            attrs = dmfm_realloc(element->attrs, (size_t)cap * sizeof(*attrs));
+        }
         if (attrs == NULL) {
             return;
         }
         element->attrs = attrs;
         element->attr_capacity = cap;
     }
-    char *name_copy = dmfm_strdup(name);
-    char *value_copy = dmfm_strdup(value);
+    char *name_copy = element_strdup(element, name);
+    char *value_copy = element_strdup(element, value);
     if (name_copy == NULL || value_copy == NULL) {
-        DMFM_FREE(name_copy);
-        DMFM_FREE(value_copy);
+        if (element->arena == NULL) {
+            DMFM_FREE(name_copy);
+            DMFM_FREE(value_copy);
+        }
         return;
     }
     struct dom_attr *attr = &element->attrs[element->nattrs++];
@@ -756,10 +862,15 @@ bool doc_element_remove_attribute(struct dom_element *element, const char *name)
     for (int i = 0; i < element->nattrs; i++) {
         if (strcasecmp(element->attrs[i].name, name) == 0) {
             if (strcasecmp(name, "id") == 0) {
-                DMFM_FREE(element->dom_id);
+                if (element->arena == NULL) {
+                    DMFM_FREE(element->dom_id);
+                }
+                element->dom_id = NULL;
             }
-            DMFM_FREE(element->attrs[i].name);
-            DMFM_FREE(element->attrs[i].value);
+            if (element->arena == NULL) {
+                DMFM_FREE(element->attrs[i].name);
+                DMFM_FREE(element->attrs[i].value);
+            }
             if (i + 1 < element->nattrs) {
                 dmfm_memmove(&element->attrs[i], &element->attrs[i + 1],
                              (size_t)(element->nattrs - i - 1) * sizeof(*element->attrs));
@@ -781,7 +892,9 @@ bool doc_element_set_text(struct document *doc, struct dom_element *element,
     if (block == NULL) {
         return false;
     }
-    DMFM_FREE(block->runs);
+    if (block->arena == NULL) {
+        DMFM_FREE(block->runs);
+    }
     block->runs = NULL;
     block->nruns = 0;
     block->capacity = 0;

@@ -168,7 +168,7 @@ static void add_theme_links(struct document *doc, int current_theme)
     if (table_block == NULL) {
         return;
     }
-    struct table *table = table_create();
+    struct table *table = doc_table_create(doc);
     if (table == NULL) {
         return;
     }

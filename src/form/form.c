@@ -1,18 +1,71 @@
 #include "platform/dmfm.h"
+#include "doc/arena.h"
 #include "form/form.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static char *dup_str(const char *s)
+static char *form_dup(struct form *form, const char *s)
 {
-    return s != NULL ? dmfm_strdup(s) : NULL;
+    if (s == NULL) {
+        return NULL;
+    }
+    if (form != NULL && form->arena != NULL) {
+        return doc_arena_strdup(form->arena, s);
+    }
+    return dmfm_strdup(s);
 }
+
+static void form_release(struct form *form, char *ptr)
+{
+    if (form != NULL && form->arena != NULL) {
+        return;
+    }
+    DMFM_FREE(ptr);
+}
+
+static int form_grow(struct doc_arena *arena, void **items, int *capacity,
+                     int count, size_t item_size)
+{
+    if (count < *capacity) {
+        return 0;
+    }
+    int cap = *capacity == 0 ? 8 : *capacity * 2;
+    if (cap <= *capacity) {
+        return -1;
+    }
+    size_t bytes = (size_t)cap * item_size;
+    void *p;
+    if (arena != NULL) {
+        p = doc_arena_alloc(arena, bytes);
+        if (p != NULL && count > 0 && *items != NULL) {
+            dmfm_memcpy(p, *items, (size_t)count * item_size);
+        }
+    } else {
+        p = dmfm_realloc(*items, bytes);
+    }
+    if (p == NULL) {
+        return -1;
+    }
+    *items = p;
+    *capacity = cap;
+    return 0;
+}
+
 
 struct form *form_create(void)
 {
     return dmfm_calloc(1, sizeof(struct form));
+}
+
+struct form *form_create_in_arena(struct doc_arena *arena)
+{
+    struct form *form = doc_arena_calloc(arena, 1, sizeof(*form));
+    if (form != NULL) {
+        form->arena = arena;
+    }
+    return form;
 }
 
 static void control_free(struct form_control *control)
@@ -37,6 +90,9 @@ void form_free(struct form *form)
     if (form == NULL) {
         return;
     }
+    if (form->arena != NULL) {
+        return;
+    }
     DMFM_FREE(form->action);
     DMFM_FREE(form->name);
     DMFM_FREE(form->method);
@@ -52,8 +108,8 @@ void form_set_action(struct form *form, const char *action)
     if (form == NULL) {
         return;
     }
-    char *copy = dup_str(action);
-    DMFM_FREE(form->action);
+    char *copy = form_dup(form, action);
+    form_release(form, form->action);
     form->action = copy;
 }
 
@@ -62,8 +118,8 @@ void form_set_name(struct form *form, const char *name)
     if (form == NULL) {
         return;
     }
-    char *copy = dup_str(name);
-    DMFM_FREE(form->name);
+    char *copy = form_dup(form, name);
+    form_release(form, form->name);
     form->name = copy;
 }
 
@@ -72,7 +128,7 @@ void form_set_method(struct form *form, const char *method)
     if (form == NULL) {
         return;
     }
-    char *copy = dup_str(method != NULL && method[0] != '\0' ? method : "get");
+    char *copy = form_dup(form, method != NULL && method[0] != '\0' ? method : "get");
     if (copy != NULL) {
         for (char *p = copy; *p != '\0'; p++) {
             if (*p >= 'A' && *p <= 'Z') {
@@ -80,7 +136,7 @@ void form_set_method(struct form *form, const char *method)
             }
         }
     }
-    DMFM_FREE(form->method);
+    form_release(form, form->method);
     form->method = copy;
 }
 
@@ -91,14 +147,27 @@ struct form_control *form_add_control(struct form *form, enum form_control_kind 
     }
     if (form->ncontrols >= form->controls_capacity) {
         int cap = form->controls_capacity == 0 ? 8 : form->controls_capacity * 2;
-        struct form_control **p = dmfm_realloc(form->controls, (size_t)cap * sizeof(*p));
+        struct form_control **p;
+        if (form->arena != NULL) {
+            p = doc_arena_alloc(form->arena, (size_t)cap * sizeof(*p));
+            if (p != NULL && form->ncontrols > 0) {
+                dmfm_memcpy(p, form->controls, (size_t)form->ncontrols * sizeof(*p));
+            }
+        } else {
+            p = dmfm_realloc(form->controls, (size_t)cap * sizeof(*p));
+        }
         if (p == NULL) {
             return NULL;
         }
         form->controls = p;
         form->controls_capacity = cap;
     }
-    struct form_control *control = dmfm_calloc(1, sizeof(*control));
+    struct form_control *control;
+    if (form->arena != NULL) {
+        control = doc_arena_calloc(form->arena, 1, sizeof(*control));
+    } else {
+        control = dmfm_calloc(1, sizeof(*control));
+    }
     if (control == NULL) {
         return NULL;
     }
@@ -113,8 +182,9 @@ void form_control_set_name(struct form_control *control, const char *name)
     if (control == NULL) {
         return;
     }
-    char *copy = dup_str(name);
-    DMFM_FREE(control->name);
+    struct form *form = control->form;
+    char *copy = form_dup(form, name);
+    form_release(form, control->name);
     control->name = copy;
 }
 
@@ -123,8 +193,9 @@ void form_control_set_value(struct form_control *control, const char *value)
     if (control == NULL) {
         return;
     }
-    char *copy = dup_str(value);
-    DMFM_FREE(control->value);
+    struct form *form = control->form;
+    char *copy = form_dup(form, value);
+    form_release(form, control->value);
     control->value = copy;
 }
 
@@ -133,8 +204,9 @@ void form_control_set_default_value(struct form_control *control, const char *va
     if (control == NULL) {
         return;
     }
-    char *copy = dup_str(value);
-    DMFM_FREE(control->default_value);
+    struct form *form = control->form;
+    char *copy = form_dup(form, value);
+    form_release(form, control->default_value);
     control->default_value = copy;
 }
 
@@ -143,8 +215,9 @@ void form_control_set_label(struct form_control *control, const char *label)
     if (control == NULL) {
         return;
     }
-    char *copy = dup_str(label);
-    DMFM_FREE(control->label);
+    struct form *form = control->form;
+    char *copy = form_dup(form, label);
+    form_release(form, control->label);
     control->label = copy;
 }
 
@@ -255,22 +328,21 @@ struct form_option *form_control_add_option(struct form_control *control,
     if (control == NULL) {
         return NULL;
     }
-    if (control->noptions >= control->options_capacity) {
-        int cap = control->options_capacity == 0 ? 8 : control->options_capacity * 2;
-        struct form_option *p = dmfm_realloc(control->options, (size_t)cap * sizeof(*p));
-        if (p == NULL) {
-            return NULL;
-        }
-        control->options = p;
-        control->options_capacity = cap;
+    struct form *form = control->form;
+    struct doc_arena *arena = form != NULL ? form->arena : NULL;
+    if (form_grow(arena, (void **)&control->options, &control->options_capacity,
+                  control->noptions, sizeof(*control->options)) != 0) {
+        return NULL;
     }
     struct form_option *opt = &control->options[control->noptions++];
     dmfm_memset(opt, 0, sizeof(*opt));
-    opt->text = dup_str(text != NULL ? text : "");
-    opt->value = dup_str(value != NULL ? value : (text != NULL ? text : ""));
+    opt->text = form_dup(form, text != NULL ? text : "");
+    opt->value = form_dup(form, value != NULL ? value : (text != NULL ? text : ""));
     if (opt->text == NULL || opt->value == NULL) {
-        DMFM_FREE(opt->text);
-        DMFM_FREE(opt->value);
+        if (arena == NULL) {
+            DMFM_FREE(opt->text);
+            DMFM_FREE(opt->value);
+        }
         control->noptions--;
         return NULL;
     }

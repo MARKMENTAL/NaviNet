@@ -1,9 +1,10 @@
 #include "platform/dmfm.h"
 #include "html/html_parse.h"
 
-#include "gumbo.h"
+#include "doc/arena.h"
 #include "form/form.h"
 #include "html/color.h"
+#include "html/html_tokenizer.h"
 #include "image/image.h"
 #include "net/offline_pages.h"
 #include "net/url.h"
@@ -11,12 +12,21 @@
 
 #include <ctype.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
-#define MAX_DEPTH 160
+#define HTML_MAX_DEPTH 160
+#define HTML_MAX_BLOCKS 32768
+#define HTML_MAX_TABLE_ROWS 4096
+#define HTML_MAX_TABLE_CELLS 32768
+#define HTML_MAX_IMAGES 256
+#define HTML_MAX_FORMS 256
+#define HTML_MAX_ELEMENTS 4096
+#define HTML_MAX_SCRIPTS 128
+#define HTML_MAX_ATTR_VALUE 65535
 
 struct style_state {
     bool bold;
@@ -39,17 +49,104 @@ struct builder {
     bool in_pre;
     uint32_t current_parent_element;
     struct dom_element *pending_element;
+    int blocks_created;
+    int table_cells_created;
 };
 
-static struct dom_element *create_dom_element(struct builder *b, GumboElement *el);
-static void attach_control_dom(struct builder *b, GumboNode *node,
+enum frame_kind {
+    FRAME_TRANSPARENT = 0,
+    FRAME_STYLE,
+    FRAME_BLOCK,
+    FRAME_BLOCK_GROUP,
+    FRAME_PRE,
+    FRAME_FORM,
+    FRAME_TABLE,
+    FRAME_TABLE_SECTION,
+    FRAME_TABLE_ROW,
+    FRAME_TABLE_CELL,
+    FRAME_TABLE_CAPTION,
+    FRAME_SELECT,
+    FRAME_OPTION,
+    FRAME_SELECT_MARK,
+    FRAME_BUTTON,
+    FRAME_BUTTON_MARK,
+    FRAME_TEXTAREA,
+    FRAME_SCRIPT,
+    FRAME_TITLE,
+    FRAME_SUPPRESS,
+    FRAME_HEAD,
+};
+
+struct parse_frame {
+    char tag[HTML_TOK_NAME_MAX];
+    enum frame_kind kind;
+    struct style_state saved_style;
+    struct dom_element *dom;
+    uint32_t prev_parent;
+    struct dom_element *prev_pending;
+    struct block_list *saved_target;
+    struct block *saved_cur;
+    enum block_kind saved_pending;
+    bool saved_in_pre;
+    bool restore_layout;
+    struct form *saved_form;
+    struct table *table;
+    struct table_row *row;
+    struct table_cell *cell;
+    struct form_control *control;
+    char *aux;
+    bool flag;
+};
+
+struct parser {
+    struct document *doc;
+    struct builder b;
+    struct html_tokenizer tok;
+    struct style_state style;
+    struct parse_frame frames[HTML_MAX_DEPTH];
+    int nframes;
+    int suppress_depth;
+    int overflow_depth;
+    bool head_active;
+    bool body_seen;
+    bool title_seen;
+    char title_buf[256];
+    size_t title_len;
+    char option_buf[512];
+    size_t option_len;
+    bool option_pending;
+    char button_buf[512];
+    size_t button_len;
+    bool button_pending;
+    char textarea_buf[2048];
+    size_t textarea_len;
+};
+
+static void pop_frame(struct parser *p);
+static struct dom_element *create_dom_element(struct builder *b,
+                                               const struct html_token *tok);
+static void attach_control_dom(struct builder *b, const struct html_token *tok,
                                struct form_control *control);
-static void attach_form_dom(struct builder *b, GumboNode *node, struct form *form);
+static void attach_form_dom(struct builder *b, const struct html_token *tok,
+                            struct form *form);
+
+static struct block *parser_add_block(struct builder *b, struct block_list *list,
+                                      enum block_kind kind)
+{
+    if (list == NULL || b->blocks_created >= HTML_MAX_BLOCKS) {
+        return NULL;
+    }
+    struct block *block = block_list_add(list, kind);
+    if (block != NULL) {
+        b->blocks_created++;
+    }
+    return block;
+}
 
 static struct block *ensure_block(struct builder *b)
 {
     if (b->cur == NULL) {
-        b->cur = block_list_add(b->target, b->pending_kind);
+        b->cur = parser_add_block(b, b->target, b->pending_kind);
         if (b->cur != NULL && b->pending_element != NULL) {
             doc_block_assign_element(b->cur, b->pending_element);
             b->pending_element = NULL;
@@ -88,6 +185,9 @@ static void add_text(struct builder *b, const char *text, size_t len,
     if (text == NULL || len == 0) {
         return;
     }
+    if (len > 65535u) {
+        len = 65535u;
+    }
     size_t cap = b->in_pre ? len * 4 + 1 : len + 1;
     char *buf = dmfm_malloc(cap);
     if (buf == NULL) {
@@ -123,7 +223,6 @@ static void add_text(struct builder *b, const char *text, size_t len,
         DMFM_FREE(buf);
         return;
     }
-
     struct block *block = ensure_block(b);
     if (block != NULL) {
         enum text_style style = current_style(st);
@@ -163,77 +262,6 @@ static void add_placeholder(struct builder *b, const char *prefix, const char *v
     DMFM_FREE(buf);
 }
 
-static bool is_block_tag(GumboTag tag)
-{
-    switch (tag) {
-    case GUMBO_TAG_H1:
-    case GUMBO_TAG_H2:
-    case GUMBO_TAG_H3:
-    case GUMBO_TAG_H4:
-    case GUMBO_TAG_H5:
-    case GUMBO_TAG_H6:
-    case GUMBO_TAG_HGROUP:
-    case GUMBO_TAG_P:
-    case GUMBO_TAG_DIV:
-    case GUMBO_TAG_BLOCKQUOTE:
-    case GUMBO_TAG_ADDRESS:
-    case GUMBO_TAG_ARTICLE:
-    case GUMBO_TAG_SECTION:
-    case GUMBO_TAG_NAV:
-    case GUMBO_TAG_ASIDE:
-    case GUMBO_TAG_HEADER:
-    case GUMBO_TAG_FOOTER:
-    case GUMBO_TAG_MAIN:
-    case GUMBO_TAG_FIGURE:
-    case GUMBO_TAG_FIGCAPTION:
-    case GUMBO_TAG_DETAILS:
-    case GUMBO_TAG_SUMMARY:
-    case GUMBO_TAG_FORM:
-    case GUMBO_TAG_FIELDSET:
-    case GUMBO_TAG_LEGEND:
-    case GUMBO_TAG_DL:
-    case GUMBO_TAG_DT:
-    case GUMBO_TAG_DD:
-    case GUMBO_TAG_MENU:
-    case GUMBO_TAG_DIR:
-    case GUMBO_TAG_CENTER:
-    case GUMBO_TAG_PRE:
-    case GUMBO_TAG_LISTING:
-    case GUMBO_TAG_XMP:
-    case GUMBO_TAG_PLAINTEXT:
-    case GUMBO_TAG_HR:
-    case GUMBO_TAG_UL:
-    case GUMBO_TAG_OL:
-    case GUMBO_TAG_LI:
-    case GUMBO_TAG_TABLE:
-    case GUMBO_TAG_CAPTION:
-    case GUMBO_TAG_THEAD:
-    case GUMBO_TAG_TBODY:
-    case GUMBO_TAG_TFOOT:
-    case GUMBO_TAG_TR:
-    case GUMBO_TAG_TD:
-    case GUMBO_TAG_TH:
-        return true;
-    default:
-        return false;
-    }
-}
-
-static void walk_node(struct builder *b, GumboNode *node, const struct style_state *st,
-                      int depth);
-
-static void walk_children(struct builder *b, GumboNode *node, const struct style_state *st,
-                          int depth)
-{
-    if (depth > MAX_DEPTH) {
-        return;
-    }
-    GumboElement *el = &node->v.element;
-    for (unsigned int i = 0; i < el->children.length; i++) {
-        walk_node(b, (GumboNode *)el->children.data[i], st, depth + 1);
-    }
-}
-
 static int parse_font_size(const char *s)
 {
     if (s == NULL) {
@@ -257,45 +285,12 @@ static int parse_font_size(const char *s)
     return value;
 }
 
-static void resolve_link(struct builder *b, GumboElement *el,
-                         const struct style_state *st, struct style_state *s2)
+static int parse_dim_attr(const char *value)
 {
-    GumboAttribute *href = gumbo_get_attribute(&el->attributes, "href");
-    if (href == NULL) {
-        return;
-    }
-    s2->link = true;
-    s2->href = NULL;
-    if (href->value == NULL || href->value[0] == '\0') {
-        return;
-    }
-    struct url u;
-    char err[128];
-    if (url_resolve(b->base_url, href->value, &u, err, sizeof(err)) != 0) {
-        return;
-    }
-    if (strcmp(u.scheme, "http") != 0 && strcmp(u.scheme, "https") != 0 &&
-        strcmp(u.scheme, "navinet") != 0) {
-        return;
-    }
-    char abs[URL_MAX];
-    if (url_to_string(&u, abs, sizeof(abs)) != 0) {
-        return;
-    }
-    const char *copy = doc_strdup_len(b->doc, abs, strlen(abs));
-    if (copy != NULL) {
-        s2->href = copy;
-    }
-    (void)st;
-}
-
-
-static int parse_dim_attr(const GumboAttribute *attr)
-{
-    if (attr == NULL || attr->value == NULL) {
+    if (value == NULL) {
         return 0;
     }
-    const char *s = attr->value;
+    const char *s = value;
     while (*s == ' ' || *s == '\t') {
         s++;
     }
@@ -321,12 +316,12 @@ static int parse_dim_attr(const GumboAttribute *attr)
     return (int)v;
 }
 
-static int parse_space_attr(const GumboAttribute *attr)
+static int parse_space_attr(const char *value)
 {
-    if (attr == NULL || attr->value == NULL) {
+    if (value == NULL) {
         return 0;
     }
-    const char *s = attr->value;
+    const char *s = value;
     while (*s == ' ' || *s == '\t') {
         s++;
     }
@@ -343,73 +338,28 @@ static int parse_space_attr(const GumboAttribute *attr)
     return (int)v;
 }
 
-static char parse_align_attr(const GumboAttribute *attr)
+static char parse_align_attr(const char *value)
 {
-    if (attr == NULL || attr->value == NULL) {
+    if (value == NULL) {
         return 0;
     }
-    if (strcasecmp(attr->value, "left") == 0) {
+    if (strcasecmp(value, "left") == 0) {
         return 'L';
     }
-    if (strcasecmp(attr->value, "right") == 0) {
+    if (strcasecmp(value, "right") == 0) {
         return 'R';
     }
     return 0;
 }
 
-static struct image *find_or_create_image(struct document *doc, const char *url,
-                                          const char *alt, int aw, int ah, char align,
-                                          int hspace, int vspace, bool border)
-{
-    if (url == NULL) {
-        return NULL;
-    }
-    for (int i = 0; i < doc->nimages; i++) {
-        struct image *img = doc->images[i];
-        if (img->url != NULL && strcmp(img->url, url) == 0 &&
-            ((img->alt == NULL && alt == NULL) ||
-             (img->alt != NULL && alt != NULL && strcmp(img->alt, alt) == 0)) &&
-            img->attr_width == aw && img->attr_height == ah &&
-            img->align == align && img->hspace == hspace &&
-            img->vspace == vspace && img->border == border) {
-            return img;
-        }
-    }
-    struct image *img = doc_add_image(doc);
-    if (img == NULL) {
-        return NULL;
-    }
-    image_set_url(img, url);
-    image_set_alt(img, alt);
-    size_t alen = alt != NULL ? strlen(alt) : 0;
-    char *fb = dmfm_malloc(alen + 8);
-    if (fb != NULL) {
-        if (alen > 0) {
-            snprintf(fb, alen + 8, "[%s]", alt);
-        } else {
-            snprintf(fb, alen + 8, "[image]");
-        }
-        image_set_fallback(img, fb);
-        DMFM_FREE(fb);
-    }
-    img->attr_width = aw;
-    img->attr_height = ah;
-    img->align = align;
-    img->hspace = hspace;
-    img->vspace = vspace;
-    img->border = border;
-    return img;
-}
-
-
-static void parse_width_attr(const GumboAttribute *attr, int *px, int *pct)
+static void parse_width_attr(const char *value, int *px, int *pct)
 {
     *px = 0;
     *pct = 0;
-    if (attr == NULL || attr->value == NULL) {
+    if (value == NULL) {
         return;
     }
-    const char *s = attr->value;
+    const char *s = value;
     while (*s == ' ' || *s == '\t') {
         s++;
     }
@@ -442,14 +392,14 @@ static void parse_width_attr(const GumboAttribute *attr, int *px, int *pct)
     *px = (int)v;
 }
 
-static int parse_int_attr(const GumboAttribute *attr, int defval, int lo, int hi)
+static int parse_int_attr(const char *value, int defval, int lo, int hi)
 {
-    if (attr == NULL || attr->value == NULL || attr->value[0] == '\0') {
+    if (value == NULL || value[0] == '\0') {
         return defval;
     }
     char *end = NULL;
-    long v = strtol(attr->value, &end, 10);
-    if (end == attr->value) {
+    long v = strtol(value, &end, 10);
+    if (end == value) {
         return defval;
     }
     if (v < lo) {
@@ -461,49 +411,49 @@ static int parse_int_attr(const GumboAttribute *attr, int defval, int lo, int hi
     return (int)v;
 }
 
-static enum h_align parse_halign_attr(const GumboAttribute *attr, enum h_align defval)
+static enum h_align parse_halign_attr(const char *value, enum h_align defval)
 {
-    if (attr == NULL || attr->value == NULL) {
+    if (value == NULL) {
         return defval;
     }
-    if (strcasecmp(attr->value, "left") == 0) {
+    if (strcasecmp(value, "left") == 0) {
         return HALIGN_LEFT;
     }
-    if (strcasecmp(attr->value, "center") == 0) {
+    if (strcasecmp(value, "center") == 0) {
         return HALIGN_CENTER;
     }
-    if (strcasecmp(attr->value, "right") == 0) {
+    if (strcasecmp(value, "right") == 0) {
         return HALIGN_RIGHT;
     }
     return defval;
 }
 
-static enum v_align parse_valign_attr(const GumboAttribute *attr, enum v_align defval)
+static enum v_align parse_valign_attr(const char *value, enum v_align defval)
 {
-    if (attr == NULL || attr->value == NULL) {
+    if (value == NULL) {
         return defval;
     }
-    if (strcasecmp(attr->value, "top") == 0) {
+    if (strcasecmp(value, "top") == 0) {
         return VALIGN_TOP;
     }
-    if (strcasecmp(attr->value, "middle") == 0) {
+    if (strcasecmp(value, "middle") == 0) {
         return VALIGN_MIDDLE;
     }
-    if (strcasecmp(attr->value, "bottom") == 0) {
+    if (strcasecmp(value, "bottom") == 0) {
         return VALIGN_BOTTOM;
     }
     return defval;
 }
 
-static int parse_border_attr(const GumboAttribute *attr)
+static int parse_border_attr(bool present, const char *value)
 {
-    if (attr == NULL) {
+    if (!present) {
         return 0;
     }
-    if (attr->value == NULL || attr->value[0] == '\0') {
+    if (value == NULL || value[0] == '\0') {
         return 1;
     }
-    int v = atoi(attr->value);
+    int v = atoi(value);
     if (v < 0) {
         v = 0;
     }
@@ -513,254 +463,93 @@ static int parse_border_attr(const GumboAttribute *attr)
     return v;
 }
 
-static void parse_caption(struct builder *b, GumboNode *node, struct table *table,
-                          const struct style_state *st, int depth)
+static void resolve_link(struct builder *b, const struct html_token *tok,
+                         struct style_state *s2)
 {
-    struct block_list *old_target = b->target;
-    struct block *old_cur = b->cur;
-    enum block_kind old_pending = b->pending_kind;
-    bool old_pre = b->in_pre;
-    b->target = &table->caption;
-    b->cur = NULL;
-    b->pending_kind = BLOCK_CENTER;
-    b->in_pre = false;
-    walk_children(b, node, st, depth + 1);
-    finish_block(b);
-    b->target = old_target;
-    b->cur = old_cur;
-    b->pending_kind = old_pending;
-    b->in_pre = old_pre;
-}
-
-static void parse_table_row(struct builder *b, GumboNode *node, struct table *table,
-                            const struct style_state *st, int depth)
-{
-    struct table_row *row = table_add_row(table);
-    if (row == NULL) {
+    const char *value = html_tok_attr(tok, "href");
+    if (value == NULL) {
         return;
     }
-    GumboElement *el = &node->v.element;
-    for (unsigned int i = 0; i < el->children.length; i++) {
-        GumboNode *child = (GumboNode *)el->children.data[i];
-        if (child == NULL || child->type != GUMBO_NODE_ELEMENT) {
-            continue;
-        }
-        GumboElement *ce = &child->v.element;
-        if (ce->tag_namespace != GUMBO_NAMESPACE_HTML) {
-            continue;
-        }
-        if (ce->tag != GUMBO_TAG_TD && ce->tag != GUMBO_TAG_TH) {
-            continue;
-        }
-        struct table_cell *cell = table_row_add_cell(row);
-        if (cell == NULL) {
-            continue;
-        }
-        cell->colspan = parse_int_attr(gumbo_get_attribute(&ce->attributes, "colspan"), 1, 1, 64);
-        cell->rowspan = parse_int_attr(gumbo_get_attribute(&ce->attributes, "rowspan"), 1, 1, 200);
-        cell->align = parse_halign_attr(gumbo_get_attribute(&ce->attributes, "align"),
-                                        ce->tag == GUMBO_TAG_TH ? HALIGN_CENTER : HALIGN_LEFT);
-        cell->valign = parse_valign_attr(gumbo_get_attribute(&ce->attributes, "valign"), VALIGN_TOP);
-        parse_width_attr(gumbo_get_attribute(&ce->attributes, "width"), &cell->width,
-                         &cell->width_pct);
-        GumboAttribute *bg = gumbo_get_attribute(&ce->attributes, "bgcolor");
-        uint32_t rgb = 0;
-        if (bg != NULL && bg->value != NULL && html_parse_color(bg->value, &rgb)) {
-            cell->bg_color = DOC_COLOR_SET | rgb;
-        }
-
-        struct block_list *old_target = b->target;
-        struct block *old_cur = b->cur;
-        enum block_kind old_pending = b->pending_kind;
-        bool old_pre = b->in_pre;
-        b->target = &cell->blocks;
-        b->cur = NULL;
-        b->pending_kind = BLOCK_P;
-        b->in_pre = false;
-        struct style_state s2 = *st;
-        if (ce->tag == GUMBO_TAG_TH) {
-            s2.bold = true;
-        }
-        walk_children(b, child, &s2, depth + 1);
-        finish_block(b);
-        b->target = old_target;
-        b->cur = old_cur;
-        b->pending_kind = old_pending;
-        b->in_pre = old_pre;
+    s2->link = true;
+    s2->href = NULL;
+    if (value[0] == '\0') {
+        return;
+    }
+    struct url u;
+    char err[128];
+    if (url_resolve(b->base_url, value, &u, err, sizeof(err)) != 0) {
+        return;
+    }
+    if (strcmp(u.scheme, "http") != 0 && strcmp(u.scheme, "https") != 0 &&
+        strcmp(u.scheme, "navinet") != 0) {
+        return;
+    }
+    char abs[URL_MAX];
+    if (url_to_string(&u, abs, sizeof(abs)) != 0) {
+        return;
+    }
+    const char *copy = doc_strdup_len(b->doc, abs, strlen(abs));
+    if (copy != NULL) {
+        s2->href = copy;
     }
 }
 
-static void parse_table_element(struct builder *b, GumboNode *node, struct table *table,
-                                const struct style_state *st, int depth)
+static struct image *find_or_create_image(struct builder *b, const struct html_token *tok,
+                                          const char *url, const char *alt, int aw, int ah,
+                                          char align, int hspace, int vspace, bool border)
 {
-    if (depth > MAX_DEPTH) {
-        return;
+    if (url == NULL) {
+        return NULL;
     }
-    GumboElement *el = &node->v.element;
-    for (unsigned int i = 0; i < el->children.length; i++) {
-        GumboNode *child = (GumboNode *)el->children.data[i];
-        if (child == NULL || child->type != GUMBO_NODE_ELEMENT) {
-            continue;
-        }
-        GumboElement *ce = &child->v.element;
-        if (ce->tag_namespace != GUMBO_NAMESPACE_HTML) {
-            continue;
-        }
-        switch (ce->tag) {
-        case GUMBO_TAG_CAPTION:
-            parse_caption(b, child, table, st, depth + 1);
-            break;
-        case GUMBO_TAG_THEAD:
-        case GUMBO_TAG_TBODY:
-        case GUMBO_TAG_TFOOT:
-            parse_table_element(b, child, table, st, depth + 1);
-            break;
-        case GUMBO_TAG_TR:
-            parse_table_row(b, child, table, st, depth + 1);
-            break;
-        default:
-            break;
+    struct document *doc = b->doc;
+    for (int i = 0; i < doc->nimages; i++) {
+        struct image *img = doc->images[i];
+        if (img->url != NULL && strcmp(img->url, url) == 0 &&
+            ((img->alt == NULL && alt == NULL) ||
+             (img->alt != NULL && alt != NULL && strcmp(img->alt, alt) == 0)) &&
+            img->attr_width == aw && img->attr_height == ah &&
+            img->align == align && img->hspace == hspace &&
+            img->vspace == vspace && img->border == border) {
+            return img;
         }
     }
-}
-
-static void parse_table(struct builder *b, GumboNode *node, const struct style_state *st,
-                        int depth)
-{
-    finish_block(b);
-    struct block *tb = block_list_add(b->target, BLOCK_TABLE);
-    if (tb == NULL) {
-        return;
+    if (doc->nimages >= HTML_MAX_IMAGES) {
+        return NULL;
     }
-    if (b->pending_element != NULL) {
-        doc_block_assign_element(tb, b->pending_element);
-        b->pending_element = NULL;
+    struct image *img = doc_add_image(doc);
+    if (img == NULL) {
+        return NULL;
     }
-    struct table *table = table_create();
-    if (table == NULL) {
-        return;
-    }
-    tb->table = table;
-    GumboElement *el = &node->v.element;
-    table->border = parse_border_attr(gumbo_get_attribute(&el->attributes, "border"));
-    if (gumbo_get_attribute(&el->attributes, "cellpadding") != NULL) {
-        table->cellpadding = parse_int_attr(
-            gumbo_get_attribute(&el->attributes, "cellpadding"), 1, 0, 64);
-    }
-    if (gumbo_get_attribute(&el->attributes, "cellspacing") != NULL) {
-        table->cellspacing = parse_int_attr(
-            gumbo_get_attribute(&el->attributes, "cellspacing"), 2, 0, 64);
-    }
-    parse_width_attr(gumbo_get_attribute(&el->attributes, "width"), &table->width,
-                     &table->width_pct);
-    table->align = parse_halign_attr(gumbo_get_attribute(&el->attributes, "align"),
-                                     HALIGN_LEFT);
-    GumboAttribute *bg = gumbo_get_attribute(&el->attributes, "bgcolor");
-    uint32_t rgb = 0;
-    if (bg != NULL && bg->value != NULL && html_parse_color(bg->value, &rgb)) {
-        table->bg_color = DOC_COLOR_SET | rgb;
-    }
-    parse_table_element(b, node, table, st, depth + 1);
-    finish_block(b);
-}
-
-
-static bool has_attr(const GumboElement *el, const char *name)
-{
-    return gumbo_get_attribute(&el->attributes, name) != NULL;
-}
-
-static void collect_flat_text_rec(GumboNode *node, char *buf, size_t cap, size_t *len,
-                                  bool *pending_space, int depth)
-{
-    if (node == NULL || depth > 64) {
-        return;
-    }
-    if (node->type == GUMBO_NODE_TEXT || node->type == GUMBO_NODE_WHITESPACE ||
-        node->type == GUMBO_NODE_CDATA) {
-        const char *t = node->v.text.text;
-        if (t == NULL) {
-            return;
+    image_set_url(img, url);
+    image_set_alt(img, alt);
+    size_t alen = alt != NULL ? strlen(alt) : 0;
+    char *fb = dmfm_malloc(alen + 8u);
+    if (fb != NULL) {
+        if (alen > 0) {
+            snprintf(fb, alen + 8u, "[%s]", alt);
+        } else {
+            snprintf(fb, alen + 8u, "[image]");
         }
-        for (; *t != '\0'; t++) {
-            unsigned char c = (unsigned char)*t;
-            if (isspace(c)) {
-                if (*len > 0) {
-                    *pending_space = true;
-                }
-                continue;
-            }
-            if (*pending_space && *len + 1 < cap) {
-                buf[(*len)++] = ' ';
-            }
-            *pending_space = false;
-            if (*len + 1 < cap) {
-                buf[(*len)++] = (char)c;
-            }
-        }
-        buf[*len] = '\0';
-    } else if (node->type == GUMBO_NODE_ELEMENT) {
-        GumboElement *el = &node->v.element;
-        if (el->tag == GUMBO_TAG_SCRIPT || el->tag == GUMBO_TAG_STYLE ||
-            el->tag == GUMBO_TAG_TEMPLATE) {
-            return;
-        }
-        for (unsigned int i = 0; i < el->children.length; i++) {
-            collect_flat_text_rec((GumboNode *)el->children.data[i], buf, cap, len,
-                                  pending_space, depth + 1);
-        }
+        image_set_fallback(img, fb);
+        DMFM_FREE(fb);
     }
-}
-
-static void collect_flat_text(GumboNode *node, char *buf, size_t cap)
-{
-    if (buf == NULL || cap == 0) {
-        return;
-    }
-    size_t len = 0;
-    bool pending = false;
-    buf[0] = '\0';
-    collect_flat_text_rec(node, buf, cap, &len, &pending, 0);
-    buf[len] = '\0';
-}
-
-static void collect_raw_text_rec(GumboNode *node, char *buf, size_t cap, size_t *len,
-                                 int depth)
-{
-    if (node == NULL || depth > 64) {
-        return;
-    }
-    if (node->type == GUMBO_NODE_TEXT || node->type == GUMBO_NODE_WHITESPACE ||
-        node->type == GUMBO_NODE_CDATA) {
-        const char *t = node->v.text.text;
-        if (t == NULL) {
-            return;
-        }
-        for (; *t != '\0'; t++) {
-            if (*t == '\r') {
-                continue;
-            }
-            if (*len + 1 < cap) {
-                buf[(*len)++] = *t;
-            }
-        }
-        buf[*len] = '\0';
-    } else if (node->type == GUMBO_NODE_ELEMENT) {
-        GumboElement *el = &node->v.element;
-        if (el->tag == GUMBO_TAG_SCRIPT || el->tag == GUMBO_TAG_STYLE) {
-            return;
-        }
-        for (unsigned int i = 0; i < el->children.length; i++) {
-            collect_raw_text_rec((GumboNode *)el->children.data[i], buf, cap, len,
-                                 depth + 1);
-        }
-    }
+    img->attr_width = aw;
+    img->attr_height = ah;
+    img->align = align;
+    img->hspace = hspace;
+    img->vspace = vspace;
+    img->border = border;
+    (void)tok;
+    return img;
 }
 
 static struct form_control *new_control(struct builder *b, enum form_control_kind kind)
 {
     struct form *form = b->form;
     if (form == NULL) {
+        if (b->doc->nforms >= HTML_MAX_FORMS) {
+            return NULL;
+        }
         form = doc_add_form(b->doc);
         if (form == NULL) {
             return NULL;
@@ -780,11 +569,145 @@ static void add_control_run(struct builder *b, const struct form_control *contro
     }
 }
 
-static void parse_input_control(struct builder *b, GumboNode *node)
+static struct dom_element *create_dom_element(struct builder *b,
+                                               const struct html_token *tok)
 {
-    GumboElement *el = &node->v.element;
-    GumboAttribute *type = gumbo_get_attribute(&el->attributes, "type");
-    const char *ts = (type != NULL && type->value != NULL) ? type->value : "text";
+    if (b->doc->nelements >= HTML_MAX_ELEMENTS) {
+        return NULL;
+    }
+    const char *dom_id = html_tok_attr(tok, "id");
+    struct dom_element *dom = doc_add_element(b->doc, tok->name, dom_id,
+                                              b->current_parent_element);
+    if (dom == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < tok->nattrs; i++) {
+        doc_element_set_attribute(dom, tok->attrs[i].name, tok->attrs[i].value);
+    }
+    return dom;
+}
+
+static void attach_control_dom(struct builder *b, const struct html_token *tok,
+                               struct form_control *control)
+{
+    if (control == NULL) {
+        return;
+    }
+    const char *id = html_tok_attr(tok, "id");
+    if (id == NULL || id[0] == '\0') {
+        return;
+    }
+    struct dom_element *dom = create_dom_element(b, tok);
+    if (dom != NULL) {
+        doc_control_assign_element(control, dom);
+    }
+}
+
+static void attach_form_dom(struct builder *b, const struct html_token *tok,
+                            struct form *form)
+{
+    if (form == NULL) {
+        return;
+    }
+    const char *id = html_tok_attr(tok, "id");
+    if (id == NULL || id[0] == '\0') {
+        return;
+    }
+    struct dom_element *dom = create_dom_element(b, tok);
+    if (dom != NULL) {
+        doc_form_assign_element(form, dom);
+    }
+}
+
+static bool is_dom_block_tag(const char *tag)
+{
+    static const char *const tags[] = {
+        "h1", "h2", "h3", "h4", "h5", "h6", "center", "pre", "listing",
+        "xmp", "plaintext", "hr", "li", "p", "div", "blockquote", "address",
+        "article", "section", "nav", "aside", "header", "footer", "main",
+        "figure", "figcaption", "details", "summary", "dl", "dt", "dd",
+        "hgroup", "table",
+    };
+    for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
+        if (strcmp(tag, tags[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_block_tag_name(const char *tag)
+{
+    static const char *const tags[] = {
+        "h1", "h2", "h3", "h4", "h5", "h6", "hgroup", "p", "div",
+        "blockquote", "address", "article", "section", "nav", "aside",
+        "header", "footer", "main", "figure", "figcaption", "details",
+        "summary", "form", "fieldset", "legend", "dl", "dt", "dd", "menu",
+        "dir", "center", "pre", "listing", "xmp", "plaintext", "hr", "ul",
+        "ol", "li", "table", "caption", "thead", "tbody", "tfoot", "tr",
+        "td", "th",
+    };
+    for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
+        if (strcmp(tag, tags[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool closes_paragraph(const char *tag)
+{
+    static const char *const tags[] = {
+        "address", "article", "aside", "blockquote", "center", "details",
+        "dir", "div", "dl", "fieldset", "figcaption", "figure", "footer",
+        "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup",
+        "hr", "main", "menu", "nav", "ol", "p", "pre", "listing", "xmp",
+        "plaintext", "section", "table", "ul",
+    };
+    for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
+        if (strcmp(tag, tags[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_void_tag(const char *tag)
+{
+    static const char *const tags[] = {
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+        "meta", "param", "source", "track", "wbr", "frame", "keygen",
+    };
+    for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
+        if (strcmp(tag, tags[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_ignored_tag(const char *tag)
+{
+    static const char *const tags[] = {
+        "style", "noscript", "template", "noframes", "iframe", "frameset",
+        "embed", "object", "param", "video", "audio", "source", "track",
+        "canvas", "svg", "math", "map", "area", "applet", "base", "meta",
+        "link",
+    };
+    for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
+        if (strcmp(tag, tags[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void parse_input_control(struct builder *b, const struct html_token *tok)
+{
+    const char *ts = html_tok_attr(tok, "type");
+    if (ts == NULL || ts[0] == '\0') {
+        ts = "text";
+    }
     enum form_control_kind kind = FC_TEXT;
     if (strcasecmp(ts, "password") == 0) {
         kind = FC_PASSWORD;
@@ -807,14 +730,14 @@ static void parse_input_control(struct builder *b, GumboNode *node)
     if (control == NULL) {
         return;
     }
-    GumboAttribute *name = gumbo_get_attribute(&el->attributes, "name");
-    if (name != NULL && name->value != NULL) {
-        form_control_set_name(control, name->value);
+    const char *name = html_tok_attr(tok, "name");
+    if (name != NULL) {
+        form_control_set_name(control, name);
     }
-    GumboAttribute *value = gumbo_get_attribute(&el->attributes, "value");
-    const char *v = (value != NULL && value->value != NULL) ? value->value : "";
-    GumboAttribute *size = gumbo_get_attribute(&el->attributes, "size");
-    control->disabled = has_attr(el, "disabled");
+    const char *value = html_tok_attr(tok, "value");
+    const char *v = value != NULL ? value : "";
+    const char *size = html_tok_attr(tok, "size");
+    control->disabled = html_tok_has_attr(tok, "disabled");
     switch (kind) {
     case FC_TEXT:
     case FC_PASSWORD:
@@ -829,7 +752,7 @@ static void parse_input_control(struct builder *b, GumboNode *node)
         }
         form_control_set_value(control, v);
         form_control_set_default_value(control, v);
-        control->checked = has_attr(el, "checked");
+        control->checked = html_tok_has_attr(tok, "checked");
         control->default_checked = control->checked;
         break;
     case FC_SUBMIT:
@@ -856,81 +779,165 @@ static void parse_input_control(struct builder *b, GumboNode *node)
     default:
         break;
     }
-    attach_control_dom(b, node, control);
+    attach_control_dom(b, tok, control);
     add_control_run(b, control);
 }
 
-static void parse_textarea_control(struct builder *b, GumboNode *node)
+struct table_cell *table_row_add_cell(struct table_row *row);
+
+static struct table_cell *parse_create_cell(struct parser *p, const struct html_token *tok,
+                                            struct table_row *row)
 {
-    GumboElement *el = &node->v.element;
-    struct form_control *control = new_control(b, FC_TEXTAREA);
-    if (control == NULL) {
-        return;
+    if (p->b.table_cells_created >= HTML_MAX_TABLE_CELLS) {
+        return NULL;
     }
-    GumboAttribute *name = gumbo_get_attribute(&el->attributes, "name");
-    if (name != NULL && name->value != NULL) {
-        form_control_set_name(control, name->value);
+    struct table_cell *cell = table_row_add_cell(row);
+    if (cell == NULL) {
+        return NULL;
     }
-    control->rows = parse_int_attr(gumbo_get_attribute(&el->attributes, "rows"), 4, 1, 100);
-    control->cols = parse_int_attr(gumbo_get_attribute(&el->attributes, "cols"), 40, 1, 200);
-    control->size = control->cols;
-    char value[2048];
-    size_t len = 0;
-    value[0] = '\0';
-    collect_raw_text_rec(node, value, sizeof(value), &len, 0);
-    form_control_set_value(control, value);
-    form_control_set_default_value(control, value);
-    control->disabled = has_attr(el, "disabled");
-    attach_control_dom(b, node, control);
-    add_control_run(b, control);
+    p->b.table_cells_created++;
+    const char *colspan = html_tok_attr(tok, "colspan");
+    const char *rowspan = html_tok_attr(tok, "rowspan");
+    cell->colspan = parse_int_attr(colspan, 1, 1, 64);
+    cell->rowspan = parse_int_attr(rowspan, 1, 1, 200);
+    bool th = strcmp(tok->name, "th") == 0;
+    cell->align = parse_halign_attr(html_tok_attr(tok, "align"),
+                                    th ? HALIGN_CENTER : HALIGN_LEFT);
+    cell->valign = parse_valign_attr(html_tok_attr(tok, "valign"), VALIGN_TOP);
+    parse_width_attr(html_tok_attr(tok, "width"), &cell->width, &cell->width_pct);
+    const char *bg = html_tok_attr(tok, "bgcolor");
+    uint32_t rgb = 0;
+    if (bg != NULL && bg[0] != '\0' && html_parse_color(bg, &rgb)) {
+        cell->bg_color = DOC_COLOR_SET | rgb;
+    }
+    return cell;
 }
 
-static void parse_select_options(struct form_control *control, GumboNode *node, int depth)
+static bool is_table_structural(const struct parser *p)
 {
-    if (depth > 64) {
-        return;
+    if (p->nframes <= 0) {
+        return false;
     }
-    GumboElement *el = &node->v.element;
-    for (unsigned int i = 0; i < el->children.length; i++) {
-        GumboNode *child = (GumboNode *)el->children.data[i];
-        if (child == NULL || child->type != GUMBO_NODE_ELEMENT) {
-            continue;
+    enum frame_kind kind = p->frames[p->nframes - 1].kind;
+    return kind == FRAME_TABLE || kind == FRAME_TABLE_SECTION || kind == FRAME_TABLE_ROW;
+}
+
+static struct parse_frame *current_table_frame(struct parser *p)
+{
+    for (int i = p->nframes - 1; i >= 0; i--) {
+        if (p->frames[i].kind == FRAME_TABLE) {
+            return &p->frames[i];
         }
-        GumboElement *ce = &child->v.element;
-        if (ce->tag == GUMBO_TAG_OPTGROUP) {
-            parse_select_options(control, child, depth + 1);
-            continue;
+    }
+    return NULL;
+}
+
+static void pop_until_table_level(struct parser *p)
+{
+    while (p->nframes > 0) {
+        enum frame_kind kind = p->frames[p->nframes - 1].kind;
+        if (kind == FRAME_TABLE) {
+            break;
         }
-        if (ce->tag != GUMBO_TAG_OPTION) {
-            continue;
+        pop_frame(p);
+    }
+}
+
+static void pop_until_row_level(struct parser *p)
+{
+    while (p->nframes > 0) {
+        enum frame_kind kind = p->frames[p->nframes - 1].kind;
+        if (kind == FRAME_TABLE || kind == FRAME_TABLE_SECTION ||
+            kind == FRAME_TABLE_ROW) {
+            break;
         }
-        char label[512];
-        collect_flat_text(child, label, sizeof(label));
-        GumboAttribute *value = gumbo_get_attribute(&ce->attributes, "value");
-        const char *v = (value != NULL && value->value != NULL) ? value->value : label;
-        struct form_option *opt = form_control_add_option(control, label, v);
+        pop_frame(p);
+    }
+}
+
+static struct parse_frame *nearest_select(struct parser *p)
+{
+    for (int i = p->nframes - 1; i >= 0; i--) {
+        if (p->frames[i].kind == FRAME_SELECT) {
+            return &p->frames[i];
+        }
+    }
+    return NULL;
+}
+
+static struct parse_frame *nearest_option(struct parser *p)
+{
+    for (int i = p->nframes - 1; i >= 0; i--) {
+        if (p->frames[i].kind == FRAME_OPTION) {
+            return &p->frames[i];
+        }
+        if (p->frames[i].kind == FRAME_SELECT) {
+            return NULL;
+        }
+    }
+    return NULL;
+}
+
+static struct parse_frame *nearest_button(struct parser *p)
+{
+    for (int i = p->nframes - 1; i >= 0; i--) {
+        if (p->frames[i].kind == FRAME_BUTTON) {
+            return &p->frames[i];
+        }
+    }
+    return NULL;
+}
+
+static struct parse_frame *push_frame(struct parser *p, enum frame_kind kind,
+                                      const char *tag)
+{
+    if (p->nframes >= HTML_MAX_DEPTH) {
+        return NULL;
+    }
+    struct parse_frame *fr = &p->frames[p->nframes++];
+    dmfm_memset(fr, 0, sizeof(*fr));
+    fr->kind = kind;
+    fr->saved_style = p->style;
+    fr->saved_in_pre = p->b.in_pre;
+    fr->prev_parent = p->b.current_parent_element;
+    fr->prev_pending = p->b.pending_element;
+    fr->saved_form = p->b.form;
+    if (tag != NULL) {
+        snprintf(fr->tag, sizeof(fr->tag), "%s", tag);
+    }
+    return fr;
+}
+
+static void free_frame_state(struct parser *p, struct parse_frame *fr)
+{
+    (void)p;
+    if (fr->aux != NULL) {
+        DMFM_FREE(fr->aux);
+    }
+}
+
+static void finalize_option(struct parser *p, struct parse_frame *fr)
+{
+    if (fr->control != NULL) {
+        const char *label = p->option_buf;
+        const char *value = fr->aux != NULL ? fr->aux : label;
+        struct form_option *opt = form_control_add_option(fr->control, label, value);
         if (opt != NULL) {
-            bool selected = has_attr(ce, "selected");
-            opt->selected = selected;
-            opt->default_selected = selected;
+            opt->selected = fr->flag;
+            opt->default_selected = fr->flag;
         }
     }
+    p->option_len = 0;
+    p->option_pending = false;
+    p->option_buf[0] = '\0';
 }
 
-static void parse_select_control(struct builder *b, GumboNode *node)
+static void finalize_select(struct parser *p, struct parse_frame *fr)
 {
-    GumboElement *el = &node->v.element;
-    struct form_control *control = new_control(b, FC_SELECT);
+    struct form_control *control = fr->control;
     if (control == NULL) {
         return;
     }
-    GumboAttribute *name = gumbo_get_attribute(&el->attributes, "name");
-    if (name != NULL && name->value != NULL) {
-        form_control_set_name(control, name->value);
-    }
-    control->disabled = has_attr(el, "disabled");
-    control->size = parse_int_attr(gumbo_get_attribute(&el->attributes, "size"), 1, 1, 100);
-    parse_select_options(control, node, 0);
     if (control->noptions > 0) {
         int selected = -1;
         for (int i = 0; i < control->noptions; i++) {
@@ -949,36 +956,17 @@ static void parse_select_control(struct builder *b, GumboNode *node)
         form_control_set_value(control, val);
         form_control_set_default_value(control, val);
     }
-    attach_control_dom(b, node, control);
-    add_control_run(b, control);
+    add_control_run(&p->b, control);
 }
 
-static void parse_button_control(struct builder *b, GumboNode *node)
+static void finalize_button(struct parser *p, struct parse_frame *fr)
 {
-    GumboElement *el = &node->v.element;
-    GumboAttribute *type = gumbo_get_attribute(&el->attributes, "type");
-    enum form_control_kind kind = FC_SUBMIT;
-    if (type != NULL && type->value != NULL) {
-        if (strcasecmp(type->value, "reset") == 0) {
-            kind = FC_RESET;
-        } else if (strcasecmp(type->value, "button") == 0) {
-            kind = FC_BUTTON;
-        }
-    }
-    struct form_control *control = new_control(b, kind);
+    struct form_control *control = fr->control;
     if (control == NULL) {
         return;
     }
-    GumboAttribute *name = gumbo_get_attribute(&el->attributes, "name");
-    if (name != NULL && name->value != NULL) {
-        form_control_set_name(control, name->value);
-    }
-    char label[512];
-    collect_flat_text(node, label, sizeof(label));
-    GumboAttribute *value = gumbo_get_attribute(&el->attributes, "value");
-    const char *v = (value != NULL && value->value != NULL && value->value[0] != '\0')
-                        ? value->value
-                        : label;
+    const char *label = p->button_buf;
+    const char *v = fr->aux != NULL ? fr->aux : label;
     form_control_set_value(control, v);
     form_control_set_default_value(control, v);
     if (label[0] != '\0') {
@@ -986,620 +974,1337 @@ static void parse_button_control(struct builder *b, GumboNode *node)
     } else if (v[0] != '\0') {
         form_control_set_label(control, v);
     }
-    control->disabled = has_attr(el, "disabled");
-    attach_control_dom(b, node, control);
-    add_control_run(b, control);
+    add_control_run(&p->b, control);
 }
 
-struct script_buf {
-    char *data;
-    size_t len;
-    size_t cap;
-    bool failed;
-};
-
-static bool script_buf_append(struct script_buf *sb, const char *text, size_t len)
+static void finalize_textarea(struct parser *p, struct parse_frame *fr)
 {
-    if (sb->failed || len == 0) {
-        return false;
-    }
-    if (sb->len + len + 1 > sb->cap) {
-        size_t cap = sb->cap == 0 ? 256 : sb->cap;
-        while (cap < sb->len + len + 1) {
-            cap *= 2;
-        }
-        char *buf = dmfm_realloc(sb->data, cap);
-        if (buf == NULL) {
-            sb->failed = true;
-            return false;
-        }
-        sb->data = buf;
-        sb->cap = cap;
-    }
-    dmfm_memcpy(sb->data + sb->len, text, len);
-    sb->len += len;
-    sb->data[sb->len] = '\0';
-    return true;
-}
-
-static void script_collect_text(GumboNode *node, struct script_buf *sb, int depth)
-{
-    if (node == NULL || depth > 64 || sb->failed) {
+    if (fr->control == NULL) {
         return;
     }
-    if (node->type == GUMBO_NODE_TEXT || node->type == GUMBO_NODE_WHITESPACE ||
-        node->type == GUMBO_NODE_CDATA) {
-        const char *t = node->v.text.text;
-        if (t != NULL) {
-            const char *start = t;
-            while (*t != '\0') {
-                if (*t == '\r') {
-                    if (t > start) {
-                        script_buf_append(sb, start, (size_t)(t - start));
-                    }
-                    t++;
-                    start = t;
-                } else {
-                    t++;
+    p->textarea_buf[p->textarea_len] = '\0';
+    form_control_set_value(fr->control, p->textarea_buf);
+    form_control_set_default_value(fr->control, p->textarea_buf);
+    add_control_run(&p->b, fr->control);
+}
+
+static void close_frame(struct parser *p, struct parse_frame *fr)
+{
+    struct builder *b = &p->b;
+    switch (fr->kind) {
+    case FRAME_BLOCK:
+    case FRAME_BLOCK_GROUP:
+    case FRAME_TABLE:
+    case FRAME_PRE:
+        finish_block(b);
+        if (fr->kind == FRAME_PRE) {
+            b->in_pre = fr->saved_in_pre;
+        }
+        break;
+    case FRAME_FORM:
+        finish_block(b);
+        b->form = fr->saved_form;
+        break;
+    case FRAME_TABLE_CELL:
+    case FRAME_TABLE_CAPTION:
+        finish_block(b);
+        b->target = fr->saved_target;
+        b->cur = fr->saved_cur;
+        b->pending_kind = fr->saved_pending;
+        b->in_pre = fr->saved_in_pre;
+        break;
+    case FRAME_OPTION:
+        finalize_option(p, fr);
+        break;
+    case FRAME_SELECT:
+        finalize_select(p, fr);
+        break;
+    case FRAME_BUTTON:
+        finalize_button(p, fr);
+        break;
+    case FRAME_TEXTAREA:
+        finalize_textarea(p, fr);
+        break;
+    case FRAME_TITLE:
+        if (fr->flag) {
+            size_t end = p->title_len;
+            while (end > 0 && p->title_buf[end - 1] == ' ') {
+                end--;
+            }
+            p->title_buf[end] = '\0';
+            size_t start = 0;
+            while (p->title_buf[start] == ' ') {
+                start++;
+            }
+            if (p->title_buf[start] != '\0') {
+                const char *t = doc_strdup_len(p->doc, p->title_buf + start,
+                                               end - start);
+                if (t != NULL) {
+                    p->doc->title = t;
                 }
             }
-            if (t > start) {
-                script_buf_append(sb, start, (size_t)(t - start));
-            }
         }
-        return;
-    }
-    if (node->type == GUMBO_NODE_ELEMENT) {
-        GumboElement *el = &node->v.element;
-        for (unsigned int i = 0; i < el->children.length; i++) {
-            script_collect_text((GumboNode *)el->children.data[i], sb, depth + 1);
+        break;
+    case FRAME_SUPPRESS:
+        if (p->suppress_depth > 0) {
+            p->suppress_depth--;
         }
-    }
-}
-
-static void parse_script_element(struct builder *b, GumboNode *node)
-{
-    GumboElement *el = &node->v.element;
-    GumboAttribute *type_attr = gumbo_get_attribute(&el->attributes, "type");
-    if (type_attr == NULL || type_attr->value == NULL ||
-        strcasecmp(type_attr->value, "text/crustscript") != 0) {
-        return;
-    }
-    GumboAttribute *src_attr = gumbo_get_attribute(&el->attributes, "src");
-    if (src_attr != NULL && src_attr->value != NULL && src_attr->value[0] != '\0') {
-        struct url u;
-        char err[128];
-        char abs_url[URL_MAX];
-        if (url_resolve(b->base_url, src_attr->value, &u, err, sizeof(err)) == 0 &&
-            (url_is_http(&u) || offline_url_is_pages(&u)) &&
-            url_to_string(&u, abs_url, sizeof(abs_url)) == 0) {
-            doc_add_external_script(b->doc, abs_url);
-        } else {
-            doc_add_external_script(b->doc, src_attr->value);
-        }
-        return;
-    }
-    struct script_buf sb;
-    dmfm_memset(&sb, 0, sizeof(sb));
-    for (unsigned int i = 0; i < el->children.length; i++) {
-        script_collect_text((GumboNode *)el->children.data[i], &sb, 1);
-    }
-    if (sb.data != NULL) {
-        doc_add_script(b->doc, sb.data);
-    }
-    DMFM_FREE(sb.data);
-}
-
-static void walk_element_inner(struct builder *b, GumboNode *node,
-                               const struct style_state *st, int depth)
-{
-    if (depth > MAX_DEPTH) {
-        return;
-    }
-    GumboElement *el = &node->v.element;
-    if (el->tag_namespace != GUMBO_NAMESPACE_HTML) {
-        return;
-    }
-    GumboTag tag = el->tag;
-    if (tag == GUMBO_TAG_SCRIPT) {
-        parse_script_element(b, node);
-        return;
-    }
-
-    switch (tag) {
-    case GUMBO_TAG_HEAD:
-    case GUMBO_TAG_TITLE:
-    case GUMBO_TAG_BASE:
-    case GUMBO_TAG_META:
-    case GUMBO_TAG_LINK:
-    case GUMBO_TAG_STYLE:
-    case GUMBO_TAG_NOSCRIPT:
-    case GUMBO_TAG_TEMPLATE:
-    case GUMBO_TAG_NOFRAMES:
-    case GUMBO_TAG_IFRAME:
-    case GUMBO_TAG_FRAME:
-    case GUMBO_TAG_FRAMESET:
-    case GUMBO_TAG_EMBED:
-    case GUMBO_TAG_OBJECT:
-    case GUMBO_TAG_PARAM:
-    case GUMBO_TAG_VIDEO:
-    case GUMBO_TAG_AUDIO:
-    case GUMBO_TAG_SOURCE:
-    case GUMBO_TAG_TRACK:
-    case GUMBO_TAG_CANVAS:
-    case GUMBO_TAG_SVG:
-    case GUMBO_TAG_MATH:
-    case GUMBO_TAG_MAP:
-    case GUMBO_TAG_AREA:
-    case GUMBO_TAG_APPLET:
-        return;
+        break;
+    case FRAME_HEAD:
+        p->head_active = false;
+        break;
+    case FRAME_STYLE:
     default:
         break;
     }
-
-    if (tag == GUMBO_TAG_TABLE) {
-        parse_table(b, node, st, depth);
-        return;
+    if (fr->dom != NULL) {
+        b->current_parent_element = fr->prev_parent;
+        b->pending_element = fr->prev_pending;
     }
-
-    if (tag == GUMBO_TAG_FORM) {
-        finish_block(b);
-        struct form *form = doc_add_form(b->doc);
-        if (form != NULL) {
-            GumboAttribute *action = gumbo_get_attribute(&el->attributes, "action");
-            if (action != NULL && action->value != NULL) {
-                form_set_action(form, action->value);
-            }
-            GumboAttribute *method = gumbo_get_attribute(&el->attributes, "method");
-            form_set_method(form, (method != NULL && method->value != NULL) ? method->value
-                                                                             : "get");
-            GumboAttribute *name = gumbo_get_attribute(&el->attributes, "name");
-            if (name != NULL && name->value != NULL) {
-                form_set_name(form, name->value);
-            }
-            attach_form_dom(b, node, form);
-        }
-        struct form *old_form = b->form;
-        if (form != NULL) {
-            b->form = form;
-        }
-        walk_children(b, node, st, depth);
-        finish_block(b);
-        b->form = old_form;
-        return;
-    }
-
-    if (is_block_tag(tag)) {
-        switch (tag) {
-        case GUMBO_TAG_H1:
-        case GUMBO_TAG_H2:
-        case GUMBO_TAG_H3:
-        case GUMBO_TAG_H4:
-        case GUMBO_TAG_H5:
-        case GUMBO_TAG_H6: {
-            finish_block(b);
-            if (tag == GUMBO_TAG_H1) {
-                b->pending_kind = BLOCK_H1;
-            } else if (tag == GUMBO_TAG_H2) {
-                b->pending_kind = BLOCK_H2;
-            } else {
-                b->pending_kind = BLOCK_H3;
-            }
-            ensure_block(b);
-            walk_children(b, node, st, depth);
-            finish_block(b);
-            return;
-        }
-        case GUMBO_TAG_CENTER:
-            finish_block(b);
-            b->pending_kind = BLOCK_CENTER;
-            ensure_block(b);
-            walk_children(b, node, st, depth);
-            finish_block(b);
-            return;
-        case GUMBO_TAG_PRE:
-        case GUMBO_TAG_LISTING:
-        case GUMBO_TAG_XMP:
-        case GUMBO_TAG_PLAINTEXT: {
-            finish_block(b);
-            b->pending_kind = BLOCK_PRE;
-            ensure_block(b);
-            bool old_pre = b->in_pre;
-            b->in_pre = true;
-            walk_children(b, node, st, depth);
-            b->in_pre = old_pre;
-            finish_block(b);
-            return;
-        }
-        case GUMBO_TAG_HR:
-            finish_block(b);
-            b->pending_kind = BLOCK_HR;
-            ensure_block(b);
-            finish_block(b);
-            return;
-        case GUMBO_TAG_UL:
-        case GUMBO_TAG_OL:
-        case GUMBO_TAG_MENU:
-        case GUMBO_TAG_DIR:
-            finish_block(b);
-            walk_children(b, node, st, depth);
-            finish_block(b);
-            return;
-        case GUMBO_TAG_LI:
-            finish_block(b);
-            b->pending_kind = BLOCK_LIST;
-            ensure_block(b);
-            walk_children(b, node, st, depth);
-            finish_block(b);
-            return;
-        case GUMBO_TAG_P:
-        case GUMBO_TAG_DIV:
-        case GUMBO_TAG_BLOCKQUOTE:
-        case GUMBO_TAG_ADDRESS:
-        case GUMBO_TAG_ARTICLE:
-        case GUMBO_TAG_SECTION:
-        case GUMBO_TAG_NAV:
-        case GUMBO_TAG_ASIDE:
-        case GUMBO_TAG_HEADER:
-        case GUMBO_TAG_FOOTER:
-        case GUMBO_TAG_MAIN:
-        case GUMBO_TAG_FIGURE:
-        case GUMBO_TAG_FIGCAPTION:
-        case GUMBO_TAG_DETAILS:
-        case GUMBO_TAG_SUMMARY:
-        case GUMBO_TAG_FORM:
-        case GUMBO_TAG_FIELDSET:
-        case GUMBO_TAG_LEGEND:
-        case GUMBO_TAG_DL:
-        case GUMBO_TAG_DT:
-        case GUMBO_TAG_DD:
-        case GUMBO_TAG_HGROUP:
-        default:
-            finish_block(b);
-            b->pending_kind = BLOCK_P;
-            ensure_block(b);
-            walk_children(b, node, st, depth);
-            finish_block(b);
-            return;
-        }
-    }
-
-    if (tag == GUMBO_TAG_BR) {
-        add_newline(b);
-        return;
-    }
-    if (tag == GUMBO_TAG_WBR) {
-        return;
-    }
-    if (tag == GUMBO_TAG_IMG) {
-        GumboAttribute *alt = gumbo_get_attribute(&el->attributes, "alt");
-        const char *alt_val = (alt != NULL && alt->value != NULL) ? alt->value : "";
-        GumboAttribute *src = gumbo_get_attribute(&el->attributes, "src");
-        if (src == NULL || src->value == NULL || src->value[0] == '\0') {
-            add_placeholder(b, "[", alt_val[0] != '\0' ? alt_val : "image", "]", st);
-            return;
-        }
-        struct url u;
-        char err[128];
-        char abs_url[URL_MAX];
-        if (url_resolve(b->base_url, src->value, &u, err, sizeof(err)) != 0 ||
-            (strcmp(u.scheme, "http") != 0 && strcmp(u.scheme, "https") != 0 &&
-             !offline_url_is_pages(&u)) ||
-            url_to_string(&u, abs_url, sizeof(abs_url)) != 0) {
-            add_placeholder(b, "[", alt_val[0] != '\0' ? alt_val : "image", "]", st);
-            return;
-        }
-        int aw = parse_dim_attr(gumbo_get_attribute(&el->attributes, "width"));
-        int ah = parse_dim_attr(gumbo_get_attribute(&el->attributes, "height"));
-        char align = parse_align_attr(gumbo_get_attribute(&el->attributes, "align"));
-        int hspace = parse_space_attr(gumbo_get_attribute(&el->attributes, "hspace"));
-        int vspace = parse_space_attr(gumbo_get_attribute(&el->attributes, "vspace"));
-        GumboAttribute *border_attr = gumbo_get_attribute(&el->attributes, "border");
-        bool border = border_attr != NULL &&
-                      (border_attr->value == NULL || border_attr->value[0] == '\0' ||
-                       atoi(border_attr->value) > 0);
-        struct image *img = find_or_create_image(b->doc, abs_url, alt_val, aw, ah, align,
-                                                 hspace, vspace, border);
-        if (img == NULL) {
-            add_placeholder(b, "[", alt_val[0] != '\0' ? alt_val : "image", "]", st);
-            return;
-        }
-        struct block *block = ensure_block(b);
-        if (block != NULL) {
-            block_add_image_run(block, img, st->href);
-        }
-        return;
-    }
-    if (tag == GUMBO_TAG_INPUT) {
-        parse_input_control(b, node);
-        return;
-    }
-    if (tag == GUMBO_TAG_TEXTAREA) {
-        parse_textarea_control(b, node);
-        return;
-    }
-    if (tag == GUMBO_TAG_SELECT) {
-        parse_select_control(b, node);
-        return;
-    }
-    if (tag == GUMBO_TAG_BUTTON) {
-        parse_button_control(b, node);
-        return;
-    }
-
-    struct style_state s2 = *st;
-    switch (tag) {
-    case GUMBO_TAG_A:
-        resolve_link(b, el, st, &s2);
-        break;
-    case GUMBO_TAG_B:
-    case GUMBO_TAG_STRONG:
-    case GUMBO_TAG_H1:
-    case GUMBO_TAG_H2:
-    case GUMBO_TAG_H3:
-    case GUMBO_TAG_H4:
-    case GUMBO_TAG_H5:
-    case GUMBO_TAG_H6:
-        s2.bold = true;
-        break;
-    case GUMBO_TAG_SMALL:
-    case GUMBO_TAG_SUB:
-    case GUMBO_TAG_SUP:
-        s2.small = true;
-        break;
-    case GUMBO_TAG_CODE:
-    case GUMBO_TAG_TT:
-    case GUMBO_TAG_KBD:
-    case GUMBO_TAG_SAMP:
-    case GUMBO_TAG_VAR:
-        s2.code = true;
-        break;
-    case GUMBO_TAG_U:
-    case GUMBO_TAG_INS:
-        s2.underline = true;
-        break;
-    case GUMBO_TAG_BIG:
-        if (s2.font_size < 5) {
-            s2.font_size = 5;
-        }
-        break;
-    case GUMBO_TAG_FONT: {
-        GumboAttribute *color = gumbo_get_attribute(&el->attributes, "color");
-        uint32_t rgb = 0;
-        if (color != NULL && color->value != NULL &&
-            html_parse_color(color->value, &rgb)) {
-            s2.color = DOC_COLOR_SET | rgb;
-        }
-        GumboAttribute *size = gumbo_get_attribute(&el->attributes, "size");
-        if (size != NULL && size->value != NULL) {
-            int fs = parse_font_size(size->value);
-            if (fs > 0) {
-                s2.font_size = fs;
-            }
-        }
-        break;
-    }
-    default:
-        break;
-    }
-    walk_children(b, node, &s2, depth);
+    p->style = fr->saved_style;
+    free_frame_state(p, fr);
 }
 
-static bool dom_block_tag(GumboTag tag)
+static void pop_frame(struct parser *p)
 {
-    switch (tag) {
-    case GUMBO_TAG_H1:
-    case GUMBO_TAG_H2:
-    case GUMBO_TAG_H3:
-    case GUMBO_TAG_H4:
-    case GUMBO_TAG_H5:
-    case GUMBO_TAG_H6:
-    case GUMBO_TAG_CENTER:
-    case GUMBO_TAG_PRE:
-    case GUMBO_TAG_LISTING:
-    case GUMBO_TAG_XMP:
-    case GUMBO_TAG_PLAINTEXT:
-    case GUMBO_TAG_HR:
-    case GUMBO_TAG_LI:
-    case GUMBO_TAG_P:
-    case GUMBO_TAG_DIV:
-    case GUMBO_TAG_BLOCKQUOTE:
-    case GUMBO_TAG_ADDRESS:
-    case GUMBO_TAG_ARTICLE:
-    case GUMBO_TAG_SECTION:
-    case GUMBO_TAG_NAV:
-    case GUMBO_TAG_ASIDE:
-    case GUMBO_TAG_HEADER:
-    case GUMBO_TAG_FOOTER:
-    case GUMBO_TAG_MAIN:
-    case GUMBO_TAG_FIGURE:
-    case GUMBO_TAG_FIGCAPTION:
-    case GUMBO_TAG_DETAILS:
-    case GUMBO_TAG_SUMMARY:
-    case GUMBO_TAG_DL:
-    case GUMBO_TAG_DT:
-    case GUMBO_TAG_DD:
-    case GUMBO_TAG_HGROUP:
-    case GUMBO_TAG_TABLE:
-        return true;
-    default:
-        return false;
+    if (p->nframes <= 0) {
+        return;
+    }
+    struct parse_frame *fr = &p->frames[p->nframes - 1];
+    p->nframes--;
+    close_frame(p, fr);
+}
+
+static void close_to_index(struct parser *p, int index)
+{
+    while (p->nframes > index) {
+        pop_frame(p);
     }
 }
 
-static struct dom_element *create_dom_element(struct builder *b, GumboElement *el)
+static void close_all_frames(struct parser *p)
 {
-    const char *tag_name = gumbo_normalized_tagname(el->tag);
-    if (tag_name == NULL) {
-        tag_name = "P";
+    while (p->nframes > 0) {
+        pop_frame(p);
     }
-    GumboAttribute *id_attr = gumbo_get_attribute(&el->attributes, "id");
-    const char *dom_id = (id_attr != NULL) ? id_attr->value : NULL;
-    struct dom_element *dom =
-        doc_add_element(b->doc, tag_name, dom_id, b->current_parent_element);
-    if (dom == NULL) {
-        return NULL;
-    }
-    for (unsigned int i = 0; i < el->attributes.length; i++) {
-        GumboAttribute *attr = (GumboAttribute *)el->attributes.data[i];
-        if (attr == NULL || attr->name == NULL) {
-            continue;
+}
+
+static void close_tag(struct parser *p, const char *tag)
+{
+    for (int i = p->nframes - 1; i >= 0; i--) {
+        if (strcmp(p->frames[i].tag, tag) == 0) {
+            close_to_index(p, i);
+            return;
         }
-        doc_element_set_attribute(dom, attr->name, attr->value != NULL ? attr->value : "");
-    }
-    return dom;
-}
-
-static void attach_control_dom(struct builder *b, GumboNode *node,
-                               struct form_control *control)
-{
-    if (control == NULL) {
-        return;
-    }
-    GumboElement *el = &node->v.element;
-    GumboAttribute *id = gumbo_get_attribute(&el->attributes, "id");
-    if (id == NULL || id->value == NULL || id->value[0] == '\0') {
-        return;
-    }
-    struct dom_element *dom = create_dom_element(b, el);
-    if (dom != NULL) {
-        doc_control_assign_element(control, dom);
     }
 }
 
-static void attach_form_dom(struct builder *b, GumboNode *node, struct form *form)
+static bool find_open_frame_tag(const struct parser *p, const char *tag,
+                                enum frame_kind stop_kind, int *out_index)
 {
-    if (form == NULL) {
+    for (int i = p->nframes - 1; i >= 0; i--) {
+        if (p->frames[i].kind == stop_kind) {
+            return false;
+        }
+        if (strcmp(p->frames[i].tag, tag) == 0) {
+            *out_index = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void auto_close_tag(struct parser *p, const char *tag)
+{
+    int index = -1;
+    if (!find_open_frame_tag(p, tag, FRAME_TABLE_CELL, &index)) {
         return;
     }
-    GumboElement *el = &node->v.element;
-    GumboAttribute *id = gumbo_get_attribute(&el->attributes, "id");
-    if (id == NULL || id->value == NULL || id->value[0] == '\0') {
-        return;
+    close_to_index(p, index);
+}
+
+static void auto_close_paragraph(struct parser *p)
+{
+    auto_close_tag(p, "p");
+}
+
+static void auto_close_li(struct parser *p)
+{
+    static const char *const li[] = {"li"};
+    int index = -1;
+    for (int i = p->nframes - 1; i >= 0; i--) {
+        enum frame_kind kind = p->frames[i].kind;
+        if (kind == FRAME_TABLE_CELL || kind == FRAME_TABLE_CAPTION) {
+            return;
+        }
+        if (strcmp(p->frames[i].tag, "ul") == 0 ||
+            strcmp(p->frames[i].tag, "ol") == 0 ||
+            strcmp(p->frames[i].tag, "menu") == 0 ||
+            strcmp(p->frames[i].tag, "dir") == 0) {
+            return;
+        }
+        if (strcmp(p->frames[i].tag, "li") == 0) {
+            index = i;
+            break;
+        }
     }
-    struct dom_element *dom = create_dom_element(b, el);
-    if (dom != NULL) {
-        doc_form_assign_element(form, dom);
+    if (index >= 0) {
+        close_to_index(p, index);
+    }
+    (void)li;
+}
+
+static void auto_close_dt_dd(struct parser *p)
+{
+    for (int i = p->nframes - 1; i >= 0; i--) {
+        enum frame_kind kind = p->frames[i].kind;
+        if (kind == FRAME_TABLE_CELL || kind == FRAME_TABLE_CAPTION) {
+            return;
+        }
+        const char *tag = p->frames[i].tag;
+        if (strcmp(tag, "dl") == 0) {
+            return;
+        }
+        if (strcmp(tag, "dt") == 0 || strcmp(tag, "dd") == 0) {
+            close_to_index(p, i);
+            return;
+        }
     }
 }
 
-static void walk_element(struct builder *b, GumboNode *node, const struct style_state *st,
-                         int depth)
+static void auto_close_heading(struct parser *p)
 {
-    if (depth > MAX_DEPTH) {
-        return;
+    for (int i = p->nframes - 1; i >= 0; i--) {
+        enum frame_kind kind = p->frames[i].kind;
+        if (kind == FRAME_TABLE_CELL || kind == FRAME_TABLE_CAPTION ||
+            kind == FRAME_BLOCK_GROUP || kind == FRAME_FORM) {
+            return;
+        }
+        const char *tag = p->frames[i].tag;
+        if ((tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6' && tag[2] == '\0')) {
+            close_to_index(p, i);
+            return;
+        }
     }
-    GumboElement *el = &node->v.element;
-    if (el->tag_namespace != GUMBO_NAMESPACE_HTML) {
-        return;
-    }
-    uint32_t prev_parent = b->current_parent_element;
-    struct dom_element *prev_pending = b->pending_element;
-    struct dom_element *dom = NULL;
-    if (dom_block_tag(el->tag)) {
-        dom = create_dom_element(b, el);
+}
+
+
+static void begin_block_dom(struct builder *b, struct parse_frame *fr,
+                            const struct html_token *tok)
+{
+    if (fr != NULL && is_dom_block_tag(tok->name)) {
+        struct dom_element *dom = create_dom_element(b, tok);
         if (dom != NULL) {
+            fr->dom = dom;
             b->current_parent_element = dom->element_id;
             b->pending_element = dom;
         }
     }
-    walk_element_inner(b, node, st, depth);
-    if (dom != NULL) {
-        if (b->pending_element == dom) {
-            b->pending_element = prev_pending;
-        }
-        b->current_parent_element = prev_parent;
-    }
 }
 
-static void walk_node(struct builder *b, GumboNode *node, const struct style_state *st,
-                      int depth)
+static void open_block_common(struct parser *p, const struct html_token *tok,
+                              enum block_kind pending_kind, bool pre,
+                              enum frame_kind kind)
 {
-    if (node == NULL || depth > MAX_DEPTH) {
+    struct builder *b = &p->b;
+    finish_block(b);
+    struct parse_frame *fr = push_frame(p, kind, tok->name);
+    if (fr == NULL) {
         return;
     }
-    switch (node->type) {
-    case GUMBO_NODE_TEXT:
-    case GUMBO_NODE_CDATA:
-    case GUMBO_NODE_WHITESPACE:
-        if (node->v.text.text != NULL) {
-            add_text(b, node->v.text.text, strlen(node->v.text.text), st);
-        }
-        break;
-    case GUMBO_NODE_ELEMENT:
-        walk_element(b, node, st, depth);
-        break;
-    case GUMBO_NODE_DOCUMENT: {
-        GumboDocument *d = &node->v.document;
-        for (unsigned int i = 0; i < d->children.length; i++) {
-            walk_node(b, (GumboNode *)d->children.data[i], st, depth + 1);
-        }
-        break;
+    begin_block_dom(b, fr, tok);
+    b->pending_kind = pending_kind;
+    if (pre) {
+        b->in_pre = true;
     }
-    default:
-        break;
+    ensure_block(b);
+}
+
+static void open_hr(struct parser *p, const struct html_token *tok)
+{
+    struct builder *b = &p->b;
+    finish_block(b);
+    struct parse_frame fr;
+    dmfm_memset(&fr, 0, sizeof(fr));
+    fr.saved_style = p->style;
+    fr.saved_in_pre = b->in_pre;
+    fr.prev_parent = b->current_parent_element;
+    fr.prev_pending = b->pending_element;
+    begin_block_dom(b, &fr, tok);
+    b->pending_kind = BLOCK_HR;
+    ensure_block(b);
+    finish_block(b);
+    if (fr.dom != NULL) {
+        b->current_parent_element = fr.prev_parent;
+        b->pending_element = fr.prev_pending;
     }
 }
 
-static GumboNode *find_element(GumboNode *node, GumboTag tag, int depth)
+static void open_pre(struct parser *p, const struct html_token *tok)
 {
-    if (node == NULL || depth > MAX_DEPTH) {
-        return NULL;
+    open_block_common(p, tok, BLOCK_PRE, true, FRAME_PRE);
+}
+
+static void handle_img(struct parser *p, const struct html_token *tok)
+{
+    struct builder *b = &p->b;
+    const char *alt_val = html_tok_attr(tok, "alt");
+    if (alt_val == NULL) {
+        alt_val = "";
     }
-    if (node->type == GUMBO_NODE_ELEMENT) {
-        if (node->v.element.tag == tag &&
-            node->v.element.tag_namespace == GUMBO_NAMESPACE_HTML) {
-            return node;
+    const char *src = html_tok_attr(tok, "src");
+    if (src == NULL || src[0] == '\0') {
+        add_placeholder(b, "[", alt_val[0] != '\0' ? alt_val : "image", "]", &p->style);
+        return;
+    }
+    struct url u;
+    char err[128];
+    char abs_url[URL_MAX];
+    if (url_resolve(b->base_url, src, &u, err, sizeof(err)) != 0 ||
+        (strcmp(u.scheme, "http") != 0 && strcmp(u.scheme, "https") != 0 &&
+         !offline_url_is_pages(&u)) ||
+        url_to_string(&u, abs_url, sizeof(abs_url)) != 0) {
+        add_placeholder(b, "[", alt_val[0] != '\0' ? alt_val : "image", "]", &p->style);
+        return;
+    }
+    int aw = parse_dim_attr(html_tok_attr(tok, "width"));
+    int ah = parse_dim_attr(html_tok_attr(tok, "height"));
+    char align = parse_align_attr(html_tok_attr(tok, "align"));
+    int hspace = parse_space_attr(html_tok_attr(tok, "hspace"));
+    int vspace = parse_space_attr(html_tok_attr(tok, "vspace"));
+    const char *border_attr = html_tok_attr(tok, "border");
+    bool border = html_tok_has_attr(tok, "border") &&
+                  (border_attr == NULL || border_attr[0] == '\0' ||
+                   atoi(border_attr) > 0);
+    struct image *img = find_or_create_image(b, tok, abs_url, alt_val, aw, ah, align,
+                                             hspace, vspace, border);
+    if (img == NULL) {
+        add_placeholder(b, "[", alt_val[0] != '\0' ? alt_val : "image", "]", &p->style);
+        return;
+    }
+    struct block *block = ensure_block(b);
+    if (block != NULL) {
+        block_add_image_run(block, img, p->style.href);
+    }
+}
+
+static void handle_textarea_start(struct parser *p, const struct html_token *tok)
+{
+    struct builder *b = &p->b;
+    struct form_control *control = new_control(b, FC_TEXTAREA);
+    if (control == NULL) {
+        push_frame(p, FRAME_SUPPRESS, tok->name);
+        p->suppress_depth++;
+        html_tok_set_raw(&p->tok, tok->name);
+        return;
+    }
+    const char *name = html_tok_attr(tok, "name");
+    if (name != NULL) {
+        form_control_set_name(control, name);
+    }
+    control->rows = parse_int_attr(html_tok_attr(tok, "rows"), 4, 1, 100);
+    control->cols = parse_int_attr(html_tok_attr(tok, "cols"), 40, 1, 200);
+    control->size = control->cols;
+    control->disabled = html_tok_has_attr(tok, "disabled");
+    attach_control_dom(b, tok, control);
+    struct parse_frame *fr = push_frame(p, FRAME_TEXTAREA, tok->name);
+    if (fr == NULL) {
+        add_control_run(b, control);
+        return;
+    }
+    fr->control = control;
+    p->textarea_len = 0;
+    p->textarea_buf[0] = '\0';
+    html_tok_set_raw(&p->tok, "textarea");
+}
+
+static void handle_select_start(struct parser *p, const struct html_token *tok)
+{
+    struct builder *b = &p->b;
+    struct form_control *control = new_control(b, FC_SELECT);
+    if (control == NULL) {
+        push_frame(p, FRAME_SELECT_MARK, tok->name);
+        return;
+    }
+    const char *name = html_tok_attr(tok, "name");
+    if (name != NULL) {
+        form_control_set_name(control, name);
+    }
+    control->disabled = html_tok_has_attr(tok, "disabled");
+    control->size = parse_int_attr(html_tok_attr(tok, "size"), 1, 1, 100);
+    attach_control_dom(b, tok, control);
+    struct parse_frame *fr = push_frame(p, FRAME_SELECT, tok->name);
+    if (fr == NULL) {
+        add_control_run(b, control);
+        return;
+    }
+    fr->control = control;
+}
+
+static void handle_option_start(struct parser *p, const struct html_token *tok)
+{
+    int option_index = -1;
+    for (int i = p->nframes - 1; i >= 0; i--) {
+        if (p->frames[i].kind == FRAME_SELECT) {
+            break;
         }
-        GumboElement *el = &node->v.element;
-        for (unsigned int i = 0; i < el->children.length; i++) {
-            GumboNode *found = find_element((GumboNode *)el->children.data[i], tag, depth + 1);
-            if (found != NULL) {
-                return found;
+        if (p->frames[i].kind == FRAME_OPTION) {
+            option_index = i;
+            break;
+        }
+    }
+    if (option_index >= 0) {
+        close_to_index(p, option_index);
+    }
+    struct parse_frame *sel = nearest_select(p);
+    if (sel == NULL) {
+        return;
+    }
+    struct parse_frame *fr = push_frame(p, FRAME_OPTION, tok->name);
+    if (fr == NULL) {
+        return;
+    }
+    fr->control = sel->control;
+    const char *val = html_tok_attr(tok, "value");
+    if (val != NULL && val[0] != '\0') {
+        fr->aux = dmfm_strdup(val);
+    }
+    fr->flag = html_tok_has_attr(tok, "selected");
+    p->option_len = 0;
+    p->option_pending = false;
+    p->option_buf[0] = '\0';
+}
+
+static void handle_select_mark(struct parser *p, const struct html_token *tok)
+{
+    if (strcmp(tok->name, "optgroup") == 0) {
+        int option_index = -1;
+        for (int i = p->nframes - 1; i >= 0; i--) {
+            if (p->frames[i].kind == FRAME_SELECT) {
+                break;
+            }
+            if (p->frames[i].kind == FRAME_OPTION) {
+                option_index = i;
+                break;
             }
         }
-    } else if (node->type == GUMBO_NODE_DOCUMENT) {
-        GumboDocument *d = &node->v.document;
-        for (unsigned int i = 0; i < d->children.length; i++) {
-            GumboNode *found = find_element((GumboNode *)d->children.data[i], tag, depth + 1);
-            if (found != NULL) {
-                return found;
+        if (option_index >= 0) {
+            close_to_index(p, option_index);
+        }
+    }
+    push_frame(p, FRAME_SELECT_MARK, tok->name);
+}
+
+static void handle_button_start(struct parser *p, const struct html_token *tok)
+{
+    struct builder *b = &p->b;
+    const char *type = html_tok_attr(tok, "type");
+    enum form_control_kind kind = FC_SUBMIT;
+    if (type != NULL) {
+        if (strcasecmp(type, "reset") == 0) {
+            kind = FC_RESET;
+        } else if (strcasecmp(type, "button") == 0) {
+            kind = FC_BUTTON;
+        }
+    }
+    struct form_control *control = new_control(b, kind);
+    if (control == NULL) {
+        push_frame(p, FRAME_BUTTON_MARK, tok->name);
+        p->button_len = 0;
+        return;
+    }
+    const char *name = html_tok_attr(tok, "name");
+    if (name != NULL) {
+        form_control_set_name(control, name);
+    }
+    control->disabled = html_tok_has_attr(tok, "disabled");
+    attach_control_dom(b, tok, control);
+    struct parse_frame *fr = push_frame(p, FRAME_BUTTON, tok->name);
+    if (fr == NULL) {
+        add_control_run(b, control);
+        return;
+    }
+    fr->control = control;
+    const char *val = html_tok_attr(tok, "value");
+    if (val != NULL && val[0] != '\0') {
+        fr->aux = dmfm_strdup(val);
+    }
+    p->button_len = 0;
+    p->button_pending = false;
+    p->button_buf[0] = '\0';
+}
+
+static void start_suppress(struct parser *p, const struct html_token *tok)
+{
+    if (is_void_tag(tok->name)) {
+        return;
+    }
+    struct parse_frame *fr = push_frame(p, FRAME_SUPPRESS, tok->name);
+    if (fr == NULL) {
+        return;
+    }
+    p->suppress_depth++;
+    if (strcmp(tok->name, "script") == 0 || strcmp(tok->name, "style") == 0 ||
+        strcmp(tok->name, "title") == 0 || strcmp(tok->name, "textarea") == 0) {
+        html_tok_set_raw(&p->tok, tok->name);
+    }
+}
+
+static void handle_script_start(struct parser *p, const struct html_token *tok)
+{
+    struct builder *b = &p->b;
+    const char *type = html_tok_attr(tok, "type");
+    bool crust = type != NULL && strcasecmp(type, "text/crustscript") == 0;
+    bool collect = false;
+    if (crust) {
+        const char *src = html_tok_attr(tok, "src");
+        if (src != NULL && src[0] != '\0') {
+            if (b->doc->nscripts < HTML_MAX_SCRIPTS) {
+                struct url u;
+                char err[128];
+                char abs_url[URL_MAX];
+                if (url_resolve(b->base_url, src, &u, err, sizeof(err)) == 0 &&
+                    (url_is_http(&u) || offline_url_is_pages(&u)) &&
+                    url_to_string(&u, abs_url, sizeof(abs_url)) == 0) {
+                    doc_add_external_script(b->doc, abs_url);
+                } else {
+                    doc_add_external_script(b->doc, src);
+                }
+            }
+        } else {
+            collect = true;
+        }
+    }
+    struct parse_frame *fr = push_frame(p, FRAME_SCRIPT, tok->name);
+    if (fr != NULL) {
+        fr->flag = collect;
+    }
+    html_tok_set_raw(&p->tok, "script");
+}
+
+static void handle_title_start(struct parser *p, const struct html_token *tok)
+{
+    struct parse_frame *fr = push_frame(p, FRAME_TITLE, tok->name);
+    if (fr != NULL) {
+        if (!p->title_seen) {
+            p->title_seen = true;
+            fr->flag = true;
+            p->title_len = 0;
+            p->title_buf[0] = '\0';
+        }
+    }
+    html_tok_set_raw(&p->tok, "title");
+}
+
+static void handle_style_start(struct parser *p, const struct html_token *tok)
+{
+    start_suppress(p, tok);
+}
+
+static void handle_head_start(struct parser *p, const struct html_token *tok)
+{
+    struct parse_frame *fr = push_frame(p, FRAME_HEAD, tok->name);
+    if (fr != NULL) {
+        p->head_active = true;
+    }
+}
+
+static void handle_body_start(struct parser *p, const struct html_token *tok)
+{
+    struct builder *b = &p->b;
+    if (!p->body_seen) {
+        p->body_seen = true;
+        const char *a = html_tok_attr(tok, "bgcolor");
+        uint32_t rgb = 0;
+        if (a != NULL && html_parse_color(a, &rgb)) {
+            b->doc->bg_color = DOC_COLOR_SET | rgb;
+        }
+        if ((a = html_tok_attr(tok, "text")) != NULL && html_parse_color(a, &rgb)) {
+            b->doc->text_color = DOC_COLOR_SET | rgb;
+        }
+        if ((a = html_tok_attr(tok, "link")) != NULL && html_parse_color(a, &rgb)) {
+            b->doc->link_color = DOC_COLOR_SET | rgb;
+        }
+        a = html_tok_attr(tok, "onload");
+        if (a != NULL && a[0] != '\0') {
+            const char *onload = doc_strdup_len(b->doc, a, strlen(a));
+            if (onload != NULL) {
+                b->doc->body_onload = onload;
             }
         }
+    }
+    push_frame(p, FRAME_TRANSPARENT, tok->name);
+}
+
+static void open_form(struct parser *p, const struct html_token *tok)
+{
+    struct builder *b = &p->b;
+    if (b->form != NULL) {
+        push_frame(p, FRAME_TRANSPARENT, tok->name);
+        return;
+    }
+    finish_block(b);
+    struct form *form = NULL;
+    if (b->doc->nforms < HTML_MAX_FORMS) {
+        form = doc_add_form(b->doc);
+    }
+    if (form != NULL) {
+        const char *action = html_tok_attr(tok, "action");
+        if (action != NULL) {
+            form_set_action(form, action);
+        }
+        const char *method = html_tok_attr(tok, "method");
+        form_set_method(form, method != NULL ? method : "get");
+        const char *name = html_tok_attr(tok, "name");
+        if (name != NULL) {
+            form_set_name(form, name);
+        }
+        attach_form_dom(b, tok, form);
+    }
+    struct parse_frame *fr = push_frame(p, FRAME_FORM, tok->name);
+    if (fr != NULL) {
+        fr->saved_form = b->form;
+    }
+    if (form != NULL) {
+        b->form = form;
+    }
+    finish_block(b);
+}
+
+static void open_table(struct parser *p, const struct html_token *tok)
+{
+    struct builder *b = &p->b;
+    finish_block(b);
+    struct parse_frame *fr = push_frame(p, FRAME_TABLE, tok->name);
+    if (fr == NULL) {
+        return;
+    }
+    begin_block_dom(b, fr, tok);
+    struct block *tb = parser_add_block(b, b->target, BLOCK_TABLE);
+    if (tb == NULL) {
+        return;
+    }
+    if (b->pending_element != NULL) {
+        doc_block_assign_element(tb, b->pending_element);
+        b->pending_element = NULL;
+    }
+    struct table *table = doc_table_create(b->doc);
+    if (table == NULL) {
+        return;
+    }
+    tb->table = table;
+    fr->table = table;
+    table->border = parse_border_attr(html_tok_has_attr(tok, "border"),
+                                      html_tok_attr(tok, "border"));
+    if (html_tok_has_attr(tok, "cellpadding")) {
+        table->cellpadding = parse_int_attr(html_tok_attr(tok, "cellpadding"), 1, 0, 64);
+    }
+    if (html_tok_has_attr(tok, "cellspacing")) {
+        table->cellspacing = parse_int_attr(html_tok_attr(tok, "cellspacing"), 2, 0, 64);
+    }
+    parse_width_attr(html_tok_attr(tok, "width"), &table->width, &table->width_pct);
+    table->align = parse_halign_attr(html_tok_attr(tok, "align"), HALIGN_LEFT);
+    const char *bg = html_tok_attr(tok, "bgcolor");
+    uint32_t rgb = 0;
+    if (bg != NULL && bg[0] != '\0' && html_parse_color(bg, &rgb)) {
+        table->bg_color = DOC_COLOR_SET | rgb;
+    }
+}
+
+static void open_table_section(struct parser *p, const struct html_token *tok)
+{
+    pop_until_table_level(p);
+    struct parse_frame *table_fr = current_table_frame(p);
+    if (table_fr == NULL) {
+        return;
+    }
+    struct parse_frame *fr = push_frame(p, FRAME_TABLE_SECTION, tok->name);
+    if (fr != NULL) {
+        fr->table = table_fr->table;
+    }
+}
+
+static void pop_until_section_or_table(struct parser *p)
+{
+    while (p->nframes > 0) {
+        enum frame_kind kind = p->frames[p->nframes - 1].kind;
+        if (kind == FRAME_TABLE || kind == FRAME_TABLE_SECTION) {
+            break;
+        }
+        pop_frame(p);
+    }
+}
+
+static void open_table_row(struct parser *p, const struct html_token *tok)
+{
+    pop_until_section_or_table(p);
+    struct parse_frame *table_fr = current_table_frame(p);
+    if (table_fr == NULL || table_fr->table == NULL) {
+        return;
+    }
+    struct table *table = table_fr->table;
+    if (table->nrows >= HTML_MAX_TABLE_ROWS) {
+        return;
+    }
+    struct table_row *row = table_add_row(table);
+    if (row == NULL) {
+        return;
+    }
+    struct parse_frame *fr = push_frame(p, FRAME_TABLE_ROW, tok->name);
+    if (fr != NULL) {
+        fr->table = table;
+        fr->row = row;
+    }
+}
+
+static struct parse_frame *ensure_table_row(struct parser *p)
+{
+    if (p->nframes > 0 && p->frames[p->nframes - 1].kind == FRAME_TABLE_ROW) {
+        return &p->frames[p->nframes - 1];
+    }
+    struct html_token fake;
+    dmfm_memset(&fake, 0, sizeof(fake));
+    snprintf(fake.name, sizeof(fake.name), "%s", "tr");
+    open_table_row(p, &fake);
+    if (p->nframes > 0 && p->frames[p->nframes - 1].kind == FRAME_TABLE_ROW) {
+        return &p->frames[p->nframes - 1];
     }
     return NULL;
 }
 
-static void collect_title(GumboNode *node, char *buf, size_t cap, size_t *used, int depth)
+static void open_table_cell(struct parser *p, const struct html_token *tok)
 {
-    if (node == NULL || depth > MAX_DEPTH) {
+    pop_until_row_level(p);
+    struct parse_frame *row_fr = NULL;
+    if (p->nframes > 0 && p->frames[p->nframes - 1].kind == FRAME_TABLE_ROW) {
+        row_fr = &p->frames[p->nframes - 1];
+    } else {
+        row_fr = ensure_table_row(p);
+    }
+    if (row_fr == NULL || row_fr->row == NULL) {
         return;
     }
-    if (node->type == GUMBO_NODE_TEXT || node->type == GUMBO_NODE_WHITESPACE ||
-        node->type == GUMBO_NODE_CDATA) {
-        const char *t = node->v.text.text;
-        if (t == NULL) {
+    struct table_cell *cell = parse_create_cell(p, tok, row_fr->row);
+    if (cell == NULL) {
+        return;
+    }
+    struct builder *b = &p->b;
+    struct parse_frame *fr = push_frame(p, FRAME_TABLE_CELL, tok->name);
+    if (fr == NULL) {
+        return;
+    }
+    fr->saved_target = b->target;
+    fr->saved_cur = b->cur;
+    fr->saved_pending = b->pending_kind;
+    fr->saved_in_pre = b->in_pre;
+    fr->restore_layout = true;
+    fr->cell = cell;
+    if (row_fr != NULL) {
+        fr->table = row_fr->table;
+    }
+    b->target = &cell->blocks;
+    b->cur = NULL;
+    b->pending_kind = BLOCK_P;
+    b->in_pre = false;
+    if (strcmp(tok->name, "th") == 0) {
+        p->style.bold = true;
+    }
+}
+
+static void open_table_caption(struct parser *p, const struct html_token *tok)
+{
+    pop_until_table_level(p);
+    struct parse_frame *table_fr = current_table_frame(p);
+    if (table_fr == NULL || table_fr->table == NULL) {
+        return;
+    }
+    struct builder *b = &p->b;
+    struct parse_frame *fr = push_frame(p, FRAME_TABLE_CAPTION, tok->name);
+    if (fr == NULL) {
+        return;
+    }
+    fr->saved_target = b->target;
+    fr->saved_cur = b->cur;
+    fr->saved_pending = b->pending_kind;
+    fr->saved_in_pre = b->in_pre;
+    fr->restore_layout = true;
+    fr->table = table_fr->table;
+    b->target = &table_fr->table->caption;
+    b->cur = NULL;
+    b->pending_kind = BLOCK_CENTER;
+    b->in_pre = false;
+}
+
+static void handle_start_in_select(struct parser *p, const struct html_token *tok)
+{
+    const char *tag = tok->name;
+    if (strcmp(tag, "option") == 0) {
+        handle_option_start(p, tok);
+        return;
+    }
+    if (strcmp(tag, "script") == 0 || strcmp(tag, "style") == 0 ||
+        strcmp(tag, "template") == 0 || strcmp(tag, "noscript") == 0) {
+        start_suppress(p, tok);
+        return;
+    }
+    if (is_void_tag(tag)) {
+        return;
+    }
+    handle_select_mark(p, tok);
+    if (strcmp(tag, "title") == 0 || strcmp(tag, "textarea") == 0) {
+        html_tok_set_raw(&p->tok, tag);
+    }
+}
+
+static void handle_start_in_button(struct parser *p, const struct html_token *tok)
+{
+    const char *tag = tok->name;
+    if (strcmp(tag, "script") == 0 || strcmp(tag, "style") == 0 ||
+        strcmp(tag, "template") == 0 || strcmp(tag, "noscript") == 0) {
+        start_suppress(p, tok);
+        return;
+    }
+    if (is_void_tag(tag)) {
+        return;
+    }
+    push_frame(p, FRAME_BUTTON_MARK, tag);
+    if (strcmp(tag, "title") == 0 || strcmp(tag, "textarea") == 0) {
+        html_tok_set_raw(&p->tok, tag);
+    }
+}
+
+static void handle_start_in_suppress(struct parser *p, const struct html_token *tok)
+{
+    if (is_void_tag(tok->name)) {
+        if (strcmp(tok->name, "param") == 0 || strcmp(tok->name, "source") == 0 ||
+            strcmp(tok->name, "track") == 0) {
             return;
         }
-        for (; *t != '\0' && *used + 1 < cap; t++) {
-            char c = *t;
-            if (c == '\n' || c == '\r' || c == '\t') {
-                c = ' ';
+        return;
+    }
+    struct parse_frame *fr = push_frame(p, FRAME_SUPPRESS, tok->name);
+    if (fr != NULL) {
+        p->suppress_depth++;
+    }
+    if (strcmp(tok->name, "script") == 0 || strcmp(tok->name, "style") == 0 ||
+        strcmp(tok->name, "title") == 0 || strcmp(tok->name, "textarea") == 0) {
+        html_tok_set_raw(&p->tok, tok->name);
+    }
+}
+
+static void close_head(struct parser *p)
+{
+    for (int i = p->nframes - 1; i >= 0; i--) {
+        if (p->frames[i].kind == FRAME_HEAD) {
+            close_to_index(p, i);
+            return;
+        }
+    }
+    p->head_active = false;
+}
+
+static bool head_allowed_tag(const char *tag)
+{
+    return strcmp(tag, "title") == 0 || strcmp(tag, "base") == 0 ||
+           strcmp(tag, "script") == 0 || strcmp(tag, "style") == 0 ||
+           strcmp(tag, "meta") == 0 || strcmp(tag, "link") == 0 ||
+           strcmp(tag, "noscript") == 0 || strcmp(tag, "template") == 0 ||
+           strcmp(tag, "head") == 0 || strcmp(tag, "html") == 0;
+}
+
+static void handle_style_element_open(struct parser *p, const struct html_token *tok)
+{
+    struct parse_frame *fr = push_frame(p, FRAME_STYLE, tok->name);
+    if (fr == NULL) {
+        return;
+    }
+    struct style_state s2 = p->style;
+    const char *tag = tok->name;
+    if (strcmp(tag, "a") == 0) {
+        resolve_link(&p->b, tok, &s2);
+    } else if (strcmp(tag, "b") == 0 || strcmp(tag, "strong") == 0) {
+        s2.bold = true;
+    } else if (strcmp(tag, "small") == 0 || strcmp(tag, "sub") == 0 ||
+               strcmp(tag, "sup") == 0) {
+        s2.small = true;
+    } else if (strcmp(tag, "code") == 0 || strcmp(tag, "tt") == 0 ||
+               strcmp(tag, "kbd") == 0 || strcmp(tag, "samp") == 0 ||
+               strcmp(tag, "var") == 0) {
+        s2.code = true;
+    } else if (strcmp(tag, "u") == 0 || strcmp(tag, "ins") == 0) {
+        s2.underline = true;
+    } else if (strcmp(tag, "big") == 0) {
+        if (s2.font_size < 5) {
+            s2.font_size = 5;
+        }
+    } else if (strcmp(tag, "font") == 0) {
+        const char *color = html_tok_attr(tok, "color");
+        uint32_t rgb = 0;
+        if (color != NULL && color[0] != '\0' && html_parse_color(color, &rgb)) {
+            s2.color = DOC_COLOR_SET | rgb;
+        }
+        const char *size = html_tok_attr(tok, "size");
+        if (size != NULL) {
+            int fs = parse_font_size(size);
+            if (fs > 0) {
+                s2.font_size = fs;
             }
-            buf[(*used)++] = c;
         }
-        buf[*used] = '\0';
+    }
+    p->style = s2;
+}
+
+static void start_style_or_transparent(struct parser *p, const struct html_token *tok)
+{
+    const char *tag = tok->name;
+    bool affects = strcmp(tag, "a") == 0 || strcmp(tag, "b") == 0 ||
+                   strcmp(tag, "strong") == 0 || strcmp(tag, "small") == 0 ||
+                   strcmp(tag, "sub") == 0 || strcmp(tag, "sup") == 0 ||
+                   strcmp(tag, "code") == 0 || strcmp(tag, "tt") == 0 ||
+                   strcmp(tag, "kbd") == 0 || strcmp(tag, "samp") == 0 ||
+                   strcmp(tag, "var") == 0 || strcmp(tag, "u") == 0 ||
+                   strcmp(tag, "ins") == 0 || strcmp(tag, "big") == 0 ||
+                   strcmp(tag, "font") == 0;
+    if (affects) {
+        handle_style_element_open(p, tok);
+    } else {
+        push_frame(p, FRAME_TRANSPARENT, tag);
+    }
+}
+
+static void handle_start(struct parser *p, const struct html_token *tok)
+{
+    struct builder *b = &p->b;
+    const char *tag = tok->name;
+
+    if (p->suppress_depth > 0) {
+        handle_start_in_suppress(p, tok);
         return;
     }
-    if (node->type == GUMBO_NODE_ELEMENT) {
-        GumboElement *el = &node->v.element;
-        if (el->tag == GUMBO_TAG_SCRIPT || el->tag == GUMBO_TAG_STYLE) {
+    if (p->head_active && !head_allowed_tag(tag)) {
+        close_head(p);
+    }
+    if (nearest_select(p) != NULL) {
+        handle_start_in_select(p, tok);
+        return;
+    }
+    if (nearest_button(p) != NULL) {
+        handle_start_in_button(p, tok);
+        return;
+    }
+    if (strcmp(tag, "head") == 0) {
+        handle_head_start(p, tok);
+        return;
+    }
+    if (strcmp(tag, "script") == 0) {
+        handle_script_start(p, tok);
+        return;
+    }
+    if (strcmp(tag, "style") == 0) {
+        handle_style_start(p, tok);
+        return;
+    }
+    if (strcmp(tag, "title") == 0) {
+        handle_title_start(p, tok);
+        return;
+    }
+    if (strcmp(tag, "textarea") == 0) {
+        handle_textarea_start(p, tok);
+        return;
+    }
+    if (strcmp(tag, "body") == 0) {
+        handle_body_start(p, tok);
+        return;
+    }
+    if (strcmp(tag, "html") == 0) {
+        push_frame(p, FRAME_TRANSPARENT, tag);
+        return;
+    }
+    if (strcmp(tag, "base") == 0 || strcmp(tag, "meta") == 0 ||
+        strcmp(tag, "link") == 0 || strcmp(tag, "wbr") == 0) {
+        return;
+    }
+    if (is_ignored_tag(tag)) {
+        start_suppress(p, tok);
+        return;
+    }
+    bool is_table_tag = strcmp(tag, "caption") == 0 || strcmp(tag, "thead") == 0 ||
+                        strcmp(tag, "tbody") == 0 || strcmp(tag, "tfoot") == 0 ||
+                        strcmp(tag, "tr") == 0 || strcmp(tag, "td") == 0 ||
+                        strcmp(tag, "th") == 0;
+    if (is_table_tag && current_table_frame(p) != NULL) {
+        if (strcmp(tag, "caption") == 0) {
+            open_table_caption(p, tok);
             return;
         }
-        for (unsigned int i = 0; i < el->children.length; i++) {
-            collect_title((GumboNode *)el->children.data[i], buf, cap, used, depth + 1);
+        if (strcmp(tag, "thead") == 0 || strcmp(tag, "tbody") == 0 ||
+            strcmp(tag, "tfoot") == 0) {
+            open_table_section(p, tok);
+            return;
+        }
+        if (strcmp(tag, "tr") == 0) {
+            open_table_row(p, tok);
+            return;
+        }
+        open_table_cell(p, tok);
+        return;
+    }
+    if (strcmp(tag, "table") == 0) {
+        if (is_table_structural(p)) {
+            start_suppress(p, tok);
+            return;
+        }
+        auto_close_paragraph(p);
+        open_table(p, tok);
+        return;
+    }
+    if (is_table_structural(p)) {
+        start_suppress(p, tok);
+        return;
+    }
+    if (is_table_tag) {
+        auto_close_paragraph(p);
+        open_block_common(p, tok, BLOCK_P, false, FRAME_BLOCK);
+        return;
+    }
+    if (strcmp(tag, "br") == 0) {
+        add_newline(b);
+        return;
+    }
+    if (strcmp(tag, "img") == 0) {
+        handle_img(p, tok);
+        return;
+    }
+    if (strcmp(tag, "input") == 0) {
+        parse_input_control(b, tok);
+        return;
+    }
+    if (strcmp(tag, "select") == 0) {
+        handle_select_start(p, tok);
+        return;
+    }
+    if (strcmp(tag, "button") == 0) {
+        handle_button_start(p, tok);
+        return;
+    }
+    if (strcmp(tag, "form") == 0) {
+        auto_close_paragraph(p);
+        open_form(p, tok);
+        return;
+    }
+    if (strcmp(tag, "h1") == 0 || strcmp(tag, "h2") == 0 ||
+        strcmp(tag, "h3") == 0 || strcmp(tag, "h4") == 0 ||
+        strcmp(tag, "h5") == 0 || strcmp(tag, "h6") == 0) {
+        auto_close_paragraph(p);
+        auto_close_heading(p);
+        enum block_kind kind = BLOCK_H3;
+        if (strcmp(tag, "h1") == 0) {
+            kind = BLOCK_H1;
+        } else if (strcmp(tag, "h2") == 0) {
+            kind = BLOCK_H2;
+        }
+        open_block_common(p, tok, kind, false, FRAME_BLOCK);
+        return;
+    }
+    if (strcmp(tag, "center") == 0) {
+        auto_close_paragraph(p);
+        open_block_common(p, tok, BLOCK_CENTER, false, FRAME_BLOCK);
+        return;
+    }
+    if (strcmp(tag, "pre") == 0 || strcmp(tag, "listing") == 0 ||
+        strcmp(tag, "xmp") == 0 || strcmp(tag, "plaintext") == 0) {
+        auto_close_paragraph(p);
+        open_pre(p, tok);
+        return;
+    }
+    if (strcmp(tag, "hr") == 0) {
+        auto_close_paragraph(p);
+        open_hr(p, tok);
+        return;
+    }
+    if (strcmp(tag, "ul") == 0 || strcmp(tag, "ol") == 0 ||
+        strcmp(tag, "menu") == 0 || strcmp(tag, "dir") == 0) {
+        auto_close_paragraph(p);
+        finish_block(b);
+        push_frame(p, FRAME_BLOCK_GROUP, tag);
+        return;
+    }
+    if (strcmp(tag, "li") == 0) {
+        auto_close_li(p);
+        auto_close_paragraph(p);
+        open_block_common(p, tok, BLOCK_LIST, false, FRAME_BLOCK);
+        return;
+    }
+    if (strcmp(tag, "dt") == 0 || strcmp(tag, "dd") == 0) {
+        auto_close_dt_dd(p);
+        auto_close_paragraph(p);
+        open_block_common(p, tok, BLOCK_P, false, FRAME_BLOCK);
+        return;
+    }
+    if (closes_paragraph(tag)) {
+        auto_close_paragraph(p);
+    }
+    if (is_block_tag_name(tag)) {
+        if (strcmp(tag, "fieldset") == 0 || strcmp(tag, "legend") == 0 ||
+            strcmp(tag, "hgroup") == 0 || strcmp(tag, "blockquote") == 0 ||
+            strcmp(tag, "address") == 0 || strcmp(tag, "article") == 0 ||
+            strcmp(tag, "section") == 0 || strcmp(tag, "nav") == 0 ||
+            strcmp(tag, "aside") == 0 || strcmp(tag, "header") == 0 ||
+            strcmp(tag, "footer") == 0 || strcmp(tag, "main") == 0 ||
+            strcmp(tag, "figure") == 0 || strcmp(tag, "figcaption") == 0 ||
+            strcmp(tag, "details") == 0 || strcmp(tag, "summary") == 0 ||
+            strcmp(tag, "dl") == 0 || strcmp(tag, "p") == 0 ||
+            strcmp(tag, "div") == 0) {
+        open_block_common(p, tok, BLOCK_P, false, FRAME_BLOCK);
+        return;
+    }
+    }
+    if (is_void_tag(tag)) {
+        return;
+    }
+    start_style_or_transparent(p, tok);
+}
+
+static void handle_end(struct parser *p, const struct html_token *tok)
+{
+    if (p->overflow_depth > 0) {
+        p->overflow_depth--;
+        return;
+    }
+    if (strcmp(tok->name, "head") == 0) {
+        close_head(p);
+        return;
+    }
+    if (p->suppress_depth > 0) {
+        close_tag(p, tok->name);
+        return;
+    }
+    if (nearest_select(p) != NULL) {
+        if (strcmp(tok->name, "option") == 0) {
+            for (int i = p->nframes - 1; i >= 0; i--) {
+                enum frame_kind kind = p->frames[i].kind;
+                if (kind == FRAME_SELECT) {
+                    break;
+                }
+                if (kind == FRAME_OPTION) {
+                    close_to_index(p, i);
+                    break;
+                }
+            }
+            return;
+        }
+        if (strcmp(tok->name, "select") == 0) {
+            for (int i = p->nframes - 1; i >= 0; i--) {
+                if (p->frames[i].kind == FRAME_SELECT) {
+                    close_to_index(p, i);
+                    break;
+                }
+            }
+            return;
+        }
+        if (strcmp(tok->name, "optgroup") == 0) {
+            close_tag(p, tok->name);
+            return;
+        }
+        close_tag(p, tok->name);
+        return;
+    }
+    if (nearest_button(p) != NULL) {
+        if (strcmp(tok->name, "button") == 0) {
+            for (int i = p->nframes - 1; i >= 0; i--) {
+                if (p->frames[i].kind == FRAME_BUTTON) {
+                    close_to_index(p, i);
+                    break;
+                }
+            }
+            return;
+        }
+        close_tag(p, tok->name);
+        return;
+    }
+    if (strcmp(tok->name, "p") == 0) {
+        int index = -1;
+        if (find_open_frame_tag(p, "p", FRAME_TABLE_CELL, &index)) {
+            close_to_index(p, index);
+        } else {
+            struct block *b = ensure_block(&p->b);
+            (void)b;
+        }
+        return;
+    }
+    if (strcmp(tok->name, "br") == 0) {
+        add_newline(&p->b);
+        return;
+    }
+    close_tag(p, tok->name);
+}
+
+static void append_flat_bytes(char *buf, size_t cap, size_t *len, bool *pending,
+                              const char *text, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)text[i];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') {
+            if (*len > 0) {
+                *pending = true;
+            }
+            continue;
+        }
+        if (*pending && *len + 1u < cap) {
+            buf[(*len)++] = ' ';
+        }
+        *pending = false;
+        if (*len + 1u < cap) {
+            buf[(*len)++] = (char)c;
         }
     }
+    if (*len < cap) {
+        buf[*len] = '\0';
+    }
+}
+
+static void handle_text(struct parser *p, const char *text, size_t len)
+{
+    if (p->overflow_depth > 0 || p->suppress_depth > 0) {
+        return;
+    }
+    if (is_table_structural(p)) {
+        return;
+    }
+    struct parse_frame *select = nearest_select(p);
+    if (select != NULL) {
+        struct parse_frame *opt = nearest_option(p);
+        if (opt != NULL) {
+            append_flat_bytes(p->option_buf, sizeof(p->option_buf), &p->option_len,
+                              &p->option_pending, text, len);
+        }
+        return;
+    }
+    struct parse_frame *button = nearest_button(p);
+    if (button != NULL) {
+        append_flat_bytes(p->button_buf, sizeof(p->button_buf), &p->button_len,
+                          &p->button_pending, text, len);
+        return;
+    }
+    if (p->head_active) {
+        return;
+    }
+    add_text(&p->b, text, len, &p->style);
+}
+
+static void handle_raw(struct parser *p, const struct html_token *tok)
+{
+    if (p->suppress_depth > 0 || p->overflow_depth > 0 || p->nframes <= 0) {
+        return;
+    }
+    struct parse_frame *fr = &p->frames[p->nframes - 1];
+    if (strcmp(fr->tag, "title") == 0 && fr->kind == FRAME_TITLE) {
+        if (fr->flag && tok->text_len > 0) {
+            char decoded[1024];
+            size_t n = html_decode_entities(tok->text, tok->text_len, decoded,
+                                            sizeof(decoded));
+            for (size_t i = 0; i < n; i++) {
+                unsigned char c = (unsigned char)decoded[i];
+                if (c == '\r' || c == '\n' || c == '\t') {
+                    c = ' ';
+                }
+                if (p->title_len + 1u < sizeof(p->title_buf)) {
+                    p->title_buf[p->title_len++] = (char)c;
+                }
+            }
+            p->title_buf[p->title_len] = '\0';
+        }
+        return;
+    }
+    if (strcmp(fr->tag, "textarea") == 0 && fr->kind == FRAME_TEXTAREA) {
+        if (tok->text_len > 0) {
+            char decoded[2048];
+            size_t n = html_decode_entities(tok->text, tok->text_len, decoded,
+                                            sizeof(decoded));
+            for (size_t i = 0; i < n; i++) {
+                if (decoded[i] == '\r') {
+                    continue;
+                }
+                if (p->textarea_len + 1u < sizeof(p->textarea_buf)) {
+                    p->textarea_buf[p->textarea_len++] = decoded[i];
+                }
+            }
+            p->textarea_buf[p->textarea_len] = '\0';
+        }
+        return;
+    }
+    if (strcmp(fr->tag, "script") == 0 && fr->kind == FRAME_SCRIPT) {
+        if (fr->flag) {
+            struct document *doc = p->doc;
+            if (doc->nscripts < HTML_MAX_SCRIPTS && tok->text_len > 0) {
+                char *buf = dmfm_malloc(tok->text_len + 1u);
+                if (buf != NULL) {
+                    size_t n = 0;
+                    for (size_t i = 0; i < tok->text_len; i++) {
+                        if (tok->text[i] != '\r') {
+                            buf[n++] = tok->text[i];
+                        }
+                    }
+                    buf[n] = '\0';
+                    if (n > 0) {
+                        doc_add_script(doc, buf);
+                    }
+                    DMFM_FREE(buf);
+                }
+            }
+        }
+        return;
+    }
+    if (fr->kind == FRAME_BUTTON_MARK &&
+        (strcmp(fr->tag, "title") == 0 || strcmp(fr->tag, "textarea") == 0)) {
+        char decoded[512];
+        size_t n = html_decode_entities(tok->text, tok->text_len, decoded,
+                                        sizeof(decoded));
+        struct parse_frame *button = nearest_button(p);
+        struct parse_frame *select = nearest_select(p);
+        if (select != NULL) {
+            if (nearest_option(p) != NULL) {
+                append_flat_bytes(p->option_buf, sizeof(p->option_buf), &p->option_len,
+                                  &p->option_pending, decoded, n);
+            }
+        } else if (button != NULL) {
+            append_flat_bytes(p->button_buf, sizeof(p->button_buf), &p->button_len,
+                              &p->button_pending, decoded, n);
+        }
+    }
+}
+
+static void scan_base_url(const char *html, size_t len, const char *doc_url,
+                          char *base_buf, size_t base_cap)
+{
+    snprintf(base_buf, base_cap, "%s", doc_url != NULL ? doc_url : "");
+    struct html_tokenizer tok;
+    html_tok_init(&tok, html, len);
+    struct html_token t;
+    while (html_tok_next(&tok, &t)) {
+        if (t.type == HTML_TOK_START) {
+            if (strcmp(t.name, "base") == 0) {
+                const char *href = html_tok_attr(&t, "href");
+                if (href != NULL && href[0] != '\0') {
+                    struct url base_url;
+                    char err[128];
+                    if (url_resolve(base_buf, href, &base_url, err, sizeof(err)) == 0 &&
+                        (url_is_http(&base_url) || offline_url_is_pages(&base_url))) {
+                        char abs[URL_MAX];
+                        if (url_to_string(&base_url, abs, sizeof(abs)) == 0) {
+                            snprintf(base_buf, base_cap, "%s", abs);
+                        }
+                    }
+                }
+                break;
+            }
+            if (strcmp(t.name, "script") == 0 || strcmp(t.name, "style") == 0 ||
+                strcmp(t.name, "title") == 0 || strcmp(t.name, "textarea") == 0) {
+                html_tok_set_raw(&tok, t.name);
+            }
+        }
+    }
+    html_tok_free(&tok);
 }
 
 struct document *html_parse_document(const char *html, size_t len, const char *url,
@@ -1621,95 +2326,71 @@ struct document *html_parse_document(const char *html, size_t len, const char *u
             doc->title = t;
         }
     }
+    if (html == NULL) {
+        html = "";
+        len = 0;
+    }
+    char base_buf[URL_MAX];
+    scan_base_url(html, len, doc->url, base_buf, sizeof(base_buf));
 
-    GumboOutput *output =
-        gumbo_parse_with_options(&kGumboDefaultOptions, html != NULL ? html : "", len);
-    if (output == NULL) {
-        log_error("Gumbo failed to parse document");
-        const char *empty = doc_strdup_len(doc, "(empty page)", 12);
-        if (empty != NULL) {
-            doc_add_text(doc, BLOCK_P, STYLE_MUTED, empty);
-        }
+    struct parser *p = dmfm_calloc(1, sizeof(*p));
+    if (p == NULL) {
         return doc;
     }
+    p->doc = doc;
+    p->b.doc = doc;
+    p->b.base_url = base_buf;
+    p->b.pending_kind = BLOCK_P;
+    p->b.target = &doc->body;
+    html_tok_init(&p->tok, html, len);
 
-    GumboNode *title_node = find_element(output->root, GUMBO_TAG_TITLE, 0);
-    if (title_node != NULL) {
-        char title_buf[256];
-        size_t title_len = 0;
-        title_buf[0] = '\0';
-        collect_title(title_node, title_buf, sizeof(title_buf), &title_len, 0);
-        while (title_len > 0 &&
-               (title_buf[title_len - 1] == ' ' || title_buf[title_len - 1] == '\t')) {
-            title_buf[--title_len] = '\0';
-        }
-        size_t start = 0;
-        while (title_buf[start] == ' ') {
-            start++;
-        }
-        if (title_buf[start] != '\0') {
-            const char *t = doc_strdup_len(doc, title_buf + start, title_len - start);
-            if (t != NULL) {
-                doc->title = t;
-            }
-        }
-    }
-
-    GumboNode *body_node = find_element(output->root, GUMBO_TAG_BODY, 0);
-    if (body_node != NULL) {
-        GumboElement *body = &body_node->v.element;
-        uint32_t rgb = 0;
-        GumboAttribute *a;
-        if ((a = gumbo_get_attribute(&body->attributes, "bgcolor")) != NULL &&
-            html_parse_color(a->value, &rgb)) {
-            doc->bg_color = DOC_COLOR_SET | rgb;
-        }
-        if ((a = gumbo_get_attribute(&body->attributes, "text")) != NULL &&
-            html_parse_color(a->value, &rgb)) {
-            doc->text_color = DOC_COLOR_SET | rgb;
-        }
-        if ((a = gumbo_get_attribute(&body->attributes, "link")) != NULL &&
-            html_parse_color(a->value, &rgb)) {
-            doc->link_color = DOC_COLOR_SET | rgb;
-        }
-        if ((a = gumbo_get_attribute(&body->attributes, "onload")) != NULL &&
-            a->value != NULL && a->value[0] != '\0') {
-            const char *onload = doc_strdup_len(doc, a->value, strlen(a->value));
-            if (onload != NULL) {
-                doc->body_onload = onload;
-            }
-        }
-    }
-
-    char base_buf[URL_MAX];
-    snprintf(base_buf, sizeof(base_buf), "%s", doc->url != NULL ? doc->url : "");
-    GumboNode *base_node = find_element(output->root, GUMBO_TAG_BASE, 0);
-    if (base_node != NULL) {
-        GumboAttribute *href = gumbo_get_attribute(&base_node->v.element.attributes, "href");
-        if (href != NULL && href->value != NULL && href->value[0] != '\0') {
-            struct url base_url;
-            char err[128];
-            if (url_resolve(base_buf, href->value, &base_url, err, sizeof(err)) == 0 &&
-                (url_is_http(&base_url) || offline_url_is_pages(&base_url))) {
-                char abs[URL_MAX];
-                if (url_to_string(&base_url, abs, sizeof(abs)) == 0) {
-                    snprintf(base_buf, sizeof(base_buf), "%s", abs);
+    struct html_token tok;
+    while (html_tok_next(&p->tok, &tok)) {
+        if (p->overflow_depth > 0) {
+            if (tok.type == HTML_TOK_START) {
+                if (strcmp(tok.name, "script") == 0 || strcmp(tok.name, "style") == 0 ||
+                    strcmp(tok.name, "title") == 0 || strcmp(tok.name, "textarea") == 0) {
+                    html_tok_set_raw(&p->tok, tok.name);
+                }
+                if (!is_void_tag(tok.name)) {
+                    p->overflow_depth++;
+                }
+            } else if (tok.type == HTML_TOK_END) {
+                if (p->overflow_depth > 0) {
+                    p->overflow_depth--;
                 }
             }
+            continue;
+        }
+        if (tok.type == HTML_TOK_TEXT) {
+            handle_text(p, tok.text, tok.text_len);
+            continue;
+        }
+        if (tok.type == HTML_TOK_RAW) {
+            handle_raw(p, &tok);
+            continue;
+        }
+        if (tok.type == HTML_TOK_START) {
+            if (p->nframes >= HTML_MAX_DEPTH) {
+                p->overflow_depth = 1;
+                if (strcmp(tok.name, "script") == 0 || strcmp(tok.name, "style") == 0 ||
+                    strcmp(tok.name, "title") == 0 || strcmp(tok.name, "textarea") == 0) {
+                    html_tok_set_raw(&p->tok, tok.name);
+                }
+                continue;
+            }
+            handle_start(p, &tok);
+            continue;
+        }
+        if (tok.type == HTML_TOK_END) {
+            handle_end(p, &tok);
+            continue;
         }
     }
-
-    struct builder builder;
-    dmfm_memset(&builder, 0, sizeof(builder));
-    builder.doc = doc;
-    builder.base_url = base_buf;
-    builder.pending_kind = BLOCK_P;
-    builder.target = &doc->body;
-
-    struct style_state initial;
-    dmfm_memset(&initial, 0, sizeof(initial));
-    walk_node(&builder, output->root, &initial, 0);
-    finish_block(&builder);
+    close_all_frames(p);
+    finish_block(&p->b);
+    html_tok_free(&p->tok);
+    DMFM_FREE(p);
 
     if (doc->body.nblocks == 0) {
         const char *empty = doc_strdup_len(doc, "(empty page)", 12);
@@ -1717,7 +2398,5 @@ struct document *html_parse_document(const char *html, size_t len, const char *u
             doc_add_text(doc, BLOCK_P, STYLE_MUTED, empty);
         }
     }
-
-    gumbo_destroy_output(&kGumboDefaultOptions, output);
     return doc;
 }

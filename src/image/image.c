@@ -1,6 +1,7 @@
 #include "platform/dmfm.h"
 #include "image/image.h"
 #include "image/image_internal.h"
+#include "doc/arena.h"
 
 #include <limits.h>
 #include <stdint.h>
@@ -13,16 +14,42 @@ struct image *image_create(void)
     return dmfm_calloc(1, sizeof(struct image));
 }
 
+struct image *image_create_in_arena(struct doc_arena *arena)
+{
+    struct image *img = doc_arena_calloc(arena, 1, sizeof(*img));
+    if (img != NULL) {
+        img->arena = arena;
+    }
+    return img;
+}
+
 void image_free(struct image *img)
 {
     if (img == NULL) {
         return;
     }
+    DMFM_FREE(img->pixels);
+    if (img->arena != NULL) {
+        return;
+    }
     DMFM_FREE(img->url);
     DMFM_FREE(img->alt);
     DMFM_FREE(img->fallback);
-    DMFM_FREE(img->pixels);
     DMFM_FREE(img);
+}
+
+static void image_set_string(struct image *img, char **field, const char *value)
+{
+    char *copy;
+    if (img->arena != NULL) {
+        copy = value != NULL ? doc_arena_strdup(img->arena, value) : NULL;
+    } else {
+        copy = value != NULL ? dmfm_strdup(value) : NULL;
+    }
+    if (img->arena == NULL) {
+        DMFM_FREE(*field);
+    }
+    *field = copy;
 }
 
 void image_set_url(struct image *img, const char *url)
@@ -30,9 +57,7 @@ void image_set_url(struct image *img, const char *url)
     if (img == NULL) {
         return;
     }
-    char *copy = url != NULL ? dmfm_strdup(url) : NULL;
-    DMFM_FREE(img->url);
-    img->url = copy;
+    image_set_string(img, &img->url, url);
 }
 
 void image_set_alt(struct image *img, const char *alt)
@@ -40,9 +65,7 @@ void image_set_alt(struct image *img, const char *alt)
     if (img == NULL) {
         return;
     }
-    char *copy = alt != NULL ? dmfm_strdup(alt) : NULL;
-    DMFM_FREE(img->alt);
-    img->alt = copy;
+    image_set_string(img, &img->alt, alt);
 }
 
 void image_set_fallback(struct image *img, const char *fallback)
@@ -50,9 +73,7 @@ void image_set_fallback(struct image *img, const char *fallback)
     if (img == NULL) {
         return;
     }
-    char *copy = fallback != NULL ? dmfm_strdup(fallback) : NULL;
-    DMFM_FREE(img->fallback);
-    img->fallback = copy;
+    image_set_string(img, &img->fallback, fallback);
 }
 
 static int is_png(const unsigned char *data, size_t len)

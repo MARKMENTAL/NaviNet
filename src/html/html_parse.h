@@ -5,8 +5,9 @@
 
 #include <stddef.h>
 
-/* Parse UTF-8 HTML with Gumbo and convert it to NaviNet's block/run model.
- * The returned document owns copies of its title, URL, link targets and text. */
+/* Parse UTF-8 HTML directly into NaviNet's block/run model using the
+ * document-owned arena. The returned document owns copies of its title, URL,
+ * link targets, text, DOM metadata and forms. */
 struct document *html_parse_document(const char *html, size_t len, const char *url,
                                      const char *fallback_title);
 
