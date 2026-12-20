@@ -315,20 +315,33 @@ statically linked; only libc/libm/libpthread should be dynamic.
   (C-only decoder), spng 0.7.4, zlib 1.4, `--gc-sections`. Project license: GPLv3 (`LICENSE` and
   `licenses/NaviNet-GPL-3.0.txt`); Nerd font licenses/notice also in
   `licenses/`.
-- SDI1 image decoding host verification: the 28-suite host run passes both in
+- SDI1 image decoding verification: the 28-suite host run passes both in
   normal mode and with `NAVINET_DMFM_GUARD=1` (the dedicated `test_dmfm` suite
   toggles guard mode itself). `test_stream_image` exercises baseline and
-  progressive JPEG (including a 2000x1500 natural progressive image decoded
-  under the 1.5 MP viewer cap), >1.5 MP PNG, Adam7/palette+tRNS/16-bit PNG,
-  interlaced/transparent/256-color GIFs, BMP 1/4/8/16/24/32-bit/core/bitfield/
-  top-down/alpha variants, truncated streams and guarded DMFM cleanup; it
-  asserts bounded live DMFM bytes while huge PNG and progressive JPEG decodes
-  are held (no full-resolution RGBA temporary). Inline loader paths are
-  verified to produce 640×480-bounded buffers from a 1600×1200 offline asset
-  while keeping natural dimensions for layout/viewer coordinates. ARM
-  cross-build succeeds (`build/arm/navinet` ~9.3 MB unstripped, `app/navinet`
-  ~4.2 MB stripped, release zip ~1.9 MB). Device deploy/autoshot rerun was not
-  completed for this pass because the configured Miyoo host had no network
-  route at verification time.
+  1200×900 4:4:4 progressive JPEG, an oversized 2000×1500 4:4:4 progressive
+  JPEG rejected before coefficient allocation under the 10 MiB bound, >1.5 MP
+  PNG, Adam7/palette+tRNS/16-bit PNG, interlaced/transparent/256-color GIFs,
+  BMP 1/4/8/16/24/32-bit/core/bitfield/top-down/alpha variants, truncated
+  streams and guarded DMFM cleanup; it asserts bounded live DMFM bytes while
+  huge PNG and progressive JPEG decodes are held (no full-resolution RGBA
+  temporary). Inline loader paths are verified to produce 640×480-bounded
+  buffers from a 1600×1200 offline asset while keeping natural dimensions for
+  layout/viewer coordinates.
+- SDI1 device verification: ARM cross-build succeeds (`build/arm/navinet`
+  ~9.3 MB unstripped, `app/navinet` ~4.2 MB stripped, release zip ~1.9 MB)
+  and deployed to the Miyoo; `make shot` autoshot exited 0. Local offline
+  fixtures under `navinet://pages/sdi1/` verified, all exiting 0 with DMFM
+  `live=0` at exit:
+  - start page: 0.19 s wall, `VmHWM` 3564 KB, DMFM peak 613 blocks / 1.30 MB.
+  - inline 1600×1200 PNG decoded to 640×480: 0.39 s wall, `VmHWM` ~5040 KB,
+    DMFM peak 2.63 MB.
+  - inline 1200×900 progressive JPEG decoded to 600×450: 0.41 s wall,
+    `VmHWM` 11092 KB, DMFM peak 8.98 MB (coefficient buffer dominates).
+  - direct 1600×1200 PNG viewer downsampled under the 1.5 MP cap: 0.61 s
+    wall, `VmHWM` 9460 KB, DMFM peak 7.40 MB.
+  - direct 1200×900 progressive JPEG viewer: 0.59 s wall, `VmHWM` 14140 KB,
+    DMFM peak 12.25 MB.
+  - direct 2000×1500 4:4:4 progressive JPEG rejection path: 0.17 s wall,
+    `VmHWM` ~3724 KB, DMFM peak 1.41 MB, clean error page and autoshot exit 0.
 
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).

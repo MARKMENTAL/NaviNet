@@ -740,11 +740,15 @@ dynamically; vendor everything else statically.
   documents/viewer still use `image_decode` with the 1.5 MP cap.
   Codecs: `image_jpeg.c` uses libjpeg-turbo C-only decoder sources (8/12/16
   wrappers needed by libjpeg-turbo 3.2.2) with DCT scaling `scale_num/8`
-  (baseline rounds up, progressive rounds down to bound coefficient memory),
+  (baseline rounds up, progressive rounds down to bound output memory),
   nearest-neighbour residual downsample, setjmp/longjmp error manager and
-  `JWRN_JPEG_EOF` truncation rejection; `src/image/jpeg_dmfm_mem.c` replaces
-  `jmemnobs.c` with DMFM allocators. `image_png.c` drives spng progressive
-  scanline decode (`SPNG_FMT_RGBA8|SPNG_DECODE_TRNS`), DMFM allocator callbacks,
+  `JWRN_JPEG_EOF` truncation rejection; progressive scans also estimate the
+  natural-resolution libjpeg coefficient array from the component block grid
+  before decoding and reject buffers over a hard 10 MiB bound (returning
+  "JPEG is too large") so oversized progressive images cannot exhaust device
+  RAM. `src/image/jpeg_dmfm_mem.c` replaces `jmemnobs.c` with DMFM allocators.
+  `image_png.c` drives spng progressive scanline decode
+  (`SPNG_FMT_RGBA8|SPNG_DECODE_TRNS`), DMFM allocator callbacks,
   bounded chunk/image limits and Adam7 per-pass inverse sampling;
   `image_gif.c` implements first-frame GIF87a/89a LZW/GCE transparency/
   interlace/background/palette decoding; `image_bmp.c` implements 12/40/52/56/
@@ -753,11 +757,15 @@ dynamically; vendor everything else statically.
   spng's single object) is vendored; `spng`/`zlib` allocations route through
   spng's DMFM allocator struct. Makefile adds host/ARM vendor objects and
   `test_stream_image` (28th suite). Fixtures under `tests/fixtures/stream/`
-  cover baseline/progressive large JPEG, >1.5 MP PNG/JPEG natural images,
-  Adam7/palette+tRNS/16-bit PNG, interlaced/transparent/256-color GIF and
-  large/paletted/top-down-alpha/16-bit BMP plus truncated streams and
-  DMFM live-byte/peak checks; all host suites pass normal and
+  cover baseline and 1200×900 4:4:4 progressive JPEG success, a 2000×1500
+  progressive JPEG rejected before coefficient allocation, >1.5 MP PNG
+  natural images, Adam7/palette+tRNS/16-bit PNG, interlaced/transparent/
+  256-color GIF and large/paletted/top-down-alpha/16-bit BMP plus truncated
+  streams and DMFM live-byte/peak checks; all host suites pass normal and
   `NAVINET_DMFM_GUARD=1` (test_dmfm itself is designed to toggle guard mode).
+  Device deploy and autoshots verified the start page, inline huge PNG/
+  progressive JPEG and direct huge PNG/large progressive viewer plus the
+  oversized progressive rejection path (see `docs/DEVICE.md`).
 - A `struct block` can also carry `table` pointer (`BLOCK_TABLE`); `doc_free`
   frees nested block lists and tables recursively.
 - Network fetch is synchronous with a 180 s default per-hop deadline (NNTT1;
