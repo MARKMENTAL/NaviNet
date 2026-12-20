@@ -67,8 +67,6 @@ enum desktop_action {
     ACT_TOGGLE_BOOKMARK,
     ACT_ABOUT,
     ACT_HELP,
-    ACT_EDIT_OK,
-    ACT_EDIT_CANCEL,
     ACT_QUIT,
 };
 
@@ -134,10 +132,6 @@ struct desktop_ui {
     Widget find_dialog;
     Widget find_text;
     Widget find_status;
-    Widget edit_dialog;
-    Widget edit_text;
-    Widget edit_label;
-    struct form_control *edit_control;
     Widget message_dialog;
 
     Widget history_menu;
@@ -150,10 +144,13 @@ struct desktop_ui {
     int drag_x;
     int drag_y;
     bool page_pressed;
+    bool press_on_field;
     int press_x;
     int press_y;
     bool drag_selecting;
     Widget paste_widget;
+    int paste_kind;
+    struct form_control *paste_inline_control;
     struct desktop_clipboard clipboard;
     Atom wm_delete;
     bool quit;
@@ -187,6 +184,7 @@ static void ui_render(struct desktop_ui *ui);
 static void ui_perform_action(struct desktop_ui *ui, int action);
 static void shell_key_cb(Widget w, XtPointer client, XEvent *ev, Boolean *cont);
 static void text_key_cb(Widget w, XtPointer client, XEvent *ev, Boolean *cont);
+static void ui_render(struct desktop_ui *ui);
 
 static void ui_focus_timeout_cb(XtPointer client, XtIntervalId *id)
 {
@@ -252,10 +250,19 @@ static void ui_clipboard_paste_cb(void *ctx, const char *text, size_t len)
     }
     dmfm_memcpy(copy, text, len);
     copy[len] = '\0';
-    if (ui->paste_widget != NULL) {
+    if (ui->paste_kind == 2) {
+        if (browser_desktop_edit_active(ui->browser) &&
+            browser_desktop_edit_control(ui->browser) == ui->paste_inline_control) {
+            browser_desktop_edit_replace_selection(ui->browser, copy, ui_now());
+            ui_render(ui);
+            ui_refresh_chrome(ui);
+        }
+    } else if (ui->paste_widget != NULL) {
         ui_widget_insert_text(ui->paste_widget, copy);
     }
     DMFM_FREE(copy);
+    ui->paste_kind = 0;
+    ui->paste_inline_control = NULL;
 }
 
 static void ui_widget_select_all(struct desktop_ui *ui, Widget w)
@@ -329,6 +336,20 @@ static void ui_widget_paste(struct desktop_ui *ui, Widget w)
         return;
     }
     ui->paste_widget = w;
+    ui->paste_kind = 1;
+    ui->paste_inline_control = NULL;
+    desktop_clipboard_request_paste(&ui->clipboard);
+}
+
+static void ui_inline_paste(struct desktop_ui *ui)
+{
+    struct form_control *control = browser_desktop_edit_control(ui->browser);
+    if (control == NULL) {
+        return;
+    }
+    ui->paste_widget = NULL;
+    ui->paste_kind = 2;
+    ui->paste_inline_control = control;
     desktop_clipboard_request_paste(&ui->clipboard);
 }
 
@@ -358,6 +379,18 @@ static void text_key_cb(Widget w, XtPointer client, XEvent *ev, Boolean *cont)
     }
 }
 
+static void text_focus_in_cb(Widget w, XtPointer client, XEvent *ev, Boolean *cont)
+{
+    (void)w;
+    (void)cont;
+    struct desktop_ui *ui = (struct desktop_ui *)client;
+    if (ev->type == FocusIn && browser_desktop_edit_active(ui->browser)) {
+        browser_desktop_edit_commit(ui->browser, ui_now());
+        ui_render(ui);
+        ui_refresh_chrome(ui);
+    }
+}
+
 static void clipboard_event_cb(Widget w, XtPointer client, XEvent *ev, Boolean *cont)
 {
     (void)w;
@@ -372,6 +405,23 @@ static void ui_do_copy_action(struct desktop_ui *ui, bool cut)
     Widget focus = XmGetFocusWidget(ui->shell);
     if (ui_is_text_widget(focus)) {
         if (!ui_widget_copy(ui, focus, cut) && cut) {
+            browser_show_status(ui->browser, ui_now(), "No selection");
+        }
+    } else if (browser_desktop_edit_active(ui->browser)) {
+        const char *selected = browser_desktop_edit_selection_text(ui->browser);
+        if (selected != NULL && selected[0] != '\0') {
+            desktop_clipboard_own(&ui->clipboard, selected, strlen(selected));
+            if (cut) {
+                browser_desktop_edit_replace_selection(ui->browser, "", ui_now());
+                ui_render(ui);
+            }
+            browser_show_status(ui->browser, ui_now(),
+                                cut ? "Cut selection" : "Copied selection");
+        } else if (!cut) {
+            const char *all = browser_desktop_edit_text(ui->browser);
+            desktop_clipboard_own(&ui->clipboard, all, strlen(all));
+            browser_show_status(ui->browser, ui_now(), "Copied field");
+        } else {
             browser_show_status(ui->browser, ui_now(), "No selection");
         }
     } else if (cut) {
@@ -398,6 +448,8 @@ static void ui_do_paste_action(struct desktop_ui *ui)
     Widget focus = XmGetFocusWidget(ui->shell);
     if (ui_is_text_widget(focus)) {
         ui_widget_paste(ui, focus);
+    } else if (browser_desktop_edit_active(ui->browser)) {
+        ui_inline_paste(ui);
     } else {
         browser_show_status(ui->browser, ui_now(),
                             "Focus a text field to paste");
@@ -410,11 +462,26 @@ static void ui_do_select_all_action(struct desktop_ui *ui)
     Widget focus = XmGetFocusWidget(ui->shell);
     if (ui_is_text_widget(focus)) {
         ui_widget_select_all(ui, focus);
+    } else if (browser_desktop_edit_active(ui->browser)) {
+        browser_desktop_edit_select_all(ui->browser);
+        ui_render(ui);
+        ui_refresh_chrome(ui);
     } else {
         browser_desktop_select_all(ui->browser);
         ui_render(ui);
         ui_refresh_chrome(ui);
     }
+}
+
+static bool ui_commit_inline(struct desktop_ui *ui)
+{
+    if (!browser_desktop_edit_active(ui->browser)) {
+        return false;
+    }
+    browser_desktop_edit_commit(ui->browser, ui_now());
+    ui_render(ui);
+    ui_refresh_chrome(ui);
+    return true;
 }
 
 static void ui_remove_job_watchers(struct desktop_ui *ui)
@@ -662,9 +729,6 @@ static void ui_apply_theme(struct desktop_ui *ui)
     if (ui->find_dialog != NULL) {
         theme_apply_widget(ui->find_dialog, ui);
     }
-    if (ui->edit_dialog != NULL) {
-        theme_apply_widget(ui->edit_dialog, ui);
-    }
     if (ui->message_dialog != NULL) {
         theme_apply_widget(ui->message_dialog, ui);
     }
@@ -888,62 +952,6 @@ static void show_message(struct desktop_ui *ui, const char *title, const char *m
     XtManageChild(dialog);
 }
 
-static void ui_show_edit_dialog(struct desktop_ui *ui, struct form_control *control)
-{
-    if (control == NULL) {
-        return;
-    }
-    ui->edit_control = control;
-    if (ui->edit_dialog == NULL) {
-        Widget dialog = XmCreateFormDialog(ui->shell, "editDialog", NULL, 0);
-        ui->edit_dialog = dialog;
-        XtVaSetValues(XtParent(dialog), XmNtitle, "Edit Field", NULL);
-        XtVaSetValues(dialog, XmNwidth, 440, XmNheight, 240, NULL);
-        ui->edit_label = XtVaCreateManagedWidget(
-            "editLabel", xmLabelWidgetClass, dialog, XmNtopAttachment,
-            XmATTACH_FORM, XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment,
-            XmATTACH_FORM, XmNtopOffset, 8, XmNleftOffset, 8, XmNrightOffset, 8,
-            XmNalignment, XmALIGNMENT_BEGINNING, NULL);
-        Widget buttons = XtVaCreateManagedWidget(
-            "editButtons", xmRowColumnWidgetClass, dialog, XmNorientation,
-            XmHORIZONTAL, XmNpacking, XmPACK_TIGHT, XmNbottomAttachment,
-            XmATTACH_FORM, XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment,
-            XmATTACH_FORM, XmNbottomOffset, 6, XmNleftOffset, 8, XmNrightOffset,
-            8, XmNspacing, 6, NULL);
-        make_push(buttons, "editOk", "OK", ACT_EDIT_OK, ui);
-        make_push(buttons, "editCancel", "Cancel", ACT_EDIT_CANCEL, ui);
-        ui->edit_text = XmCreateText(dialog, "editText", NULL, 0);
-        XtVaSetValues(ui->edit_text, XmNtopAttachment, XmATTACH_WIDGET,
-                      XmNtopWidget, ui->edit_label, XmNbottomAttachment,
-                      XmATTACH_WIDGET, XmNbottomWidget, buttons,
-                      XmNleftAttachment, XmATTACH_FORM, XmNrightAttachment,
-                      XmATTACH_FORM, XmNtopOffset, 6, XmNbottomOffset, 6,
-                      XmNleftOffset, 8, XmNrightOffset, 8, XmNeditMode,
-                      XmMULTI_LINE_EDIT, XmNwordWrap, True, XmNrows, 6,
-                      XmNcolumns, 40, NULL);
-        XtManageChild(ui->edit_text);
-        XtAddEventHandler(ui->edit_text, KeyPressMask, False, text_key_cb, ui);
-        theme_apply_widget(dialog, ui);
-    }
-    char label[200];
-    const char *name = (control->name != NULL && control->name[0] != '\0')
-                           ? control->name
-                           : form_control_label(control);
-    snprintf(label, sizeof(label), "%s:", name);
-    label_set(ui->edit_label, label);
-    if (ui->edit_text != NULL) {
-        bool multi = control->kind == FC_TEXTAREA;
-        XtVaSetValues(ui->edit_text, XmNeditMode,
-                      multi ? XmMULTI_LINE_EDIT : XmSINGLE_LINE_EDIT, NULL);
-        XmTextSetString(ui->edit_text, control->value != NULL ? control->value : "");
-    }
-    XtManageChild(ui->edit_dialog);
-    if (ui->edit_text != NULL) {
-        XtSetKeyboardFocus(ui->edit_dialog, ui->edit_text);
-        ui_focus_later(ui, ui->edit_text);
-    }
-}
-
 static void ui_show_find_dialog(struct desktop_ui *ui)
 {
     if (ui->find_dialog == NULL) {
@@ -958,6 +966,8 @@ static void ui_show_find_dialog(struct desktop_ui *ui)
             NULL);
         XtAddCallback(ui->find_text, XmNactivateCallback, action_cb, ui);
         XtAddEventHandler(ui->find_text, KeyPressMask, False, text_key_cb, ui);
+        XtAddEventHandler(ui->find_text, FocusChangeMask, False,
+                          text_focus_in_cb, ui);
         XtVaSetValues(ui->find_text, XmNuserData,
                       (XtPointer)(intptr_t)ACT_FIND_RUN, NULL);
         Widget buttons = XtVaCreateManagedWidget(
@@ -1089,6 +1099,10 @@ static void ui_show_select_menu(struct desktop_ui *ui, struct form_control *cont
 static void ui_perform_action(struct desktop_ui *ui, int action)
 {
     double now = ui_now();
+    if (action != ACT_CUT && action != ACT_COPY && action != ACT_PASTE &&
+        action != ACT_SELECT_ALL) {
+        ui_commit_inline(ui);
+    }
     switch (action) {
     case ACT_BACK:
         desktop_controller_back(ui->dc, now);
@@ -1207,29 +1221,6 @@ static void ui_perform_action(struct desktop_ui *ui, int action)
                      "Ctrl+Q           Quit\n\nMouse: click links/controls, wheel scrolls,\n"
                      "drag the image viewer to pan, wheel zooms.");
         return;
-    case ACT_EDIT_OK:
-        if (ui->edit_control != NULL && ui->edit_text != NULL) {
-            char *value = XmTextGetString(ui->edit_text);
-            browser_desktop_commit_text(ui->browser, ui->edit_control,
-                                        value != NULL ? value : "", now);
-            if (value != NULL) {
-                XtFree(value);
-            }
-        }
-        ui->edit_control = NULL;
-        if (ui->edit_dialog != NULL) {
-            XtUnmanageChild(ui->edit_dialog);
-        }
-        break;
-    case ACT_EDIT_CANCEL:
-        if (ui->edit_control != NULL) {
-            browser_desktop_cancel_edit(ui->browser, ui->edit_control, now);
-        }
-        ui->edit_control = NULL;
-        if (ui->edit_dialog != NULL) {
-            XtUnmanageChild(ui->edit_dialog);
-        }
-        break;
     case ACT_QUIT:
         ui->quit = true;
         return;
@@ -1239,10 +1230,86 @@ static void ui_perform_action(struct desktop_ui *ui, int action)
     ui_sync_and_render(ui);
 }
 
+
+static void handle_inline_key(struct desktop_ui *ui, XEvent *ev, double now)
+{
+    bool ctrl = (ev->xkey.state & ControlMask) != 0;
+    bool shift = (ev->xkey.state & ShiftMask) != 0;
+    bool alt = (ev->xkey.state & Mod1Mask) != 0;
+    KeySym key = XLookupKeysym(&ev->xkey, 0);
+    char buf[32];
+    dmfm_memset(buf, 0, sizeof(buf));
+    KeySym lookup = NoSymbol;
+    int n = XLookupString(&ev->xkey, buf, (int)sizeof(buf) - 1, &lookup, NULL);
+    if (ctrl) {
+        if (key == XK_c) {
+            ui_do_copy_action(ui, false);
+        } else if (key == XK_x) {
+            ui_do_copy_action(ui, true);
+        } else if (key == XK_v) {
+            ui_do_paste_action(ui);
+        } else if (key == XK_a) {
+            ui_do_select_all_action(ui);
+        } else if (key == XK_Home) {
+            browser_desktop_edit_select_all(ui->browser);
+            ui_sync_and_render(ui);
+        } else if (key == XK_End) {
+            browser_desktop_edit_select_all(ui->browser);
+            ui_sync_and_render(ui);
+        }
+        return;
+    }
+    if (key == XK_BackSpace) {
+        browser_desktop_edit_backspace(ui->browser, now);
+        ui_sync_and_render(ui);
+    } else if (key == XK_Delete) {
+        browser_desktop_edit_delete(ui->browser, now);
+        ui_sync_and_render(ui);
+    } else if (key == XK_Left) {
+        browser_desktop_edit_move_left(ui->browser, shift, now);
+        ui_sync_and_render(ui);
+    } else if (key == XK_Right) {
+        browser_desktop_edit_move_right(ui->browser, shift, now);
+        ui_sync_and_render(ui);
+    } else if (key == XK_Up) {
+        browser_desktop_edit_move_up(ui->browser, shift, now);
+        ui_sync_and_render(ui);
+    } else if (key == XK_Down) {
+        browser_desktop_edit_move_down(ui->browser, shift, now);
+        ui_sync_and_render(ui);
+    } else if (key == XK_Home) {
+        browser_desktop_edit_home(ui->browser, shift, now);
+        ui_sync_and_render(ui);
+    } else if (key == XK_End) {
+        browser_desktop_edit_end(ui->browser, shift, now);
+        ui_sync_and_render(ui);
+    } else if (key == XK_Tab || key == XK_ISO_Left_Tab) {
+        bool forward = !(shift || key == XK_ISO_Left_Tab);
+        browser_desktop_edit_next_field(ui->browser, forward, now);
+        ui_sync_and_render(ui);
+    } else if (key == XK_Return || key == XK_KP_Enter) {
+        struct form_control *control = browser_desktop_edit_control(ui->browser);
+        if (control != NULL && control->kind == FC_TEXTAREA) {
+            browser_desktop_edit_insert(ui->browser, "\n", now);
+        } else {
+            browser_desktop_edit_commit(ui->browser, now);
+        }
+        ui_sync_and_render(ui);
+    } else if (key == XK_Escape) {
+        browser_desktop_edit_cancel(ui->browser, now);
+        ui_sync_and_render(ui);
+    } else if (!alt && n > 0 && (unsigned char)buf[0] >= 0x20 &&
+               (unsigned char)buf[0] != 0x7f) {
+        buf[sizeof(buf) - 1] = '\0';
+        browser_desktop_edit_insert(ui->browser, buf, now);
+        ui_sync_and_render(ui);
+    }
+    (void)lookup;
+}
+
 static void drawing_event_cb(Widget w, XtPointer client, XEvent *ev, Boolean *cont)
 {
     (void)w;
-    (void)cont;
     struct desktop_ui *ui = (struct desktop_ui *)client;
     double now = ui_now();
     switch (ev->type) {
@@ -1264,7 +1331,8 @@ static void drawing_event_cb(Widget w, XtPointer client, XEvent *ev, Boolean *co
         } else if (ui->page_pressed) {
             int dx = ev->xmotion.x - ui->press_x;
             int dy = ev->xmotion.y - ui->press_y;
-            if (!ui->drag_selecting && (abs(dx) > 4 || abs(dy) > 4)) {
+            if (!ui->drag_selecting && !ui->press_on_field &&
+                (abs(dx) > 4 || abs(dy) > 4)) {
                 ui->drag_selecting = true;
                 browser_desktop_selection_begin(ui->browser, ui->press_x,
                                                 ui->press_y);
@@ -1317,11 +1385,21 @@ static void drawing_event_cb(Widget w, XtPointer client, XEvent *ev, Boolean *co
             }
             struct form_control *ctrl =
                 browser_control_at(ui->browser, ev->xbutton.x, ev->xbutton.y);
+            if (browser_desktop_edit_active(ui->browser) &&
+                ctrl != browser_desktop_edit_control(ui->browser)) {
+                ui_commit_inline(ui);
+                ctrl = browser_control_at(ui->browser, ev->xbutton.x,
+                                          ev->xbutton.y);
+            }
             if (ctrl != NULL && ctrl->kind == FC_SELECT && !ctrl->disabled) {
                 ui->pending_select = ctrl;
                 break;
             }
             ui->page_pressed = true;
+            ui->press_on_field =
+                ctrl != NULL && !ctrl->disabled &&
+                (ctrl->kind == FC_TEXT || ctrl->kind == FC_PASSWORD ||
+                 ctrl->kind == FC_TEXTAREA);
             ui->drag_selecting = false;
             ui->press_x = ev->xbutton.x;
             ui->press_y = ev->xbutton.y;
@@ -1337,6 +1415,8 @@ static void drawing_event_cb(Widget w, XtPointer client, XEvent *ev, Boolean *co
             }
             if (ui->page_pressed) {
                 ui->page_pressed = false;
+                bool was_field = ui->press_on_field;
+                ui->press_on_field = false;
                 if (ui->drag_selecting) {
                     ui->drag_selecting = false;
                     browser_desktop_selection_update(ui->browser, ev->xbutton.x,
@@ -1345,17 +1425,19 @@ static void drawing_event_cb(Widget w, XtPointer client, XEvent *ev, Boolean *co
                     ui_refresh_chrome(ui);
                     break;
                 }
+                (void)was_field;
                 browser_desktop_click(ui->browser, ui->press_x, ui->press_y, now);
-                struct form_control *edit = browser_take_edit_request(ui->browser);
-                if (edit != NULL) {
-                    ui_show_edit_dialog(ui, edit);
-                }
                 ui_sync_and_render(ui);
             }
             ui->viewer_dragging = false;
         }
         break;
     case KeyPress: {
+        if (browser_desktop_edit_active(ui->browser)) {
+            handle_inline_key(ui, ev, now);
+            *cont = False;
+            break;
+        }
         KeySym key = XLookupKeysym(&ev->xkey, 0);
         if (browser_viewer_active(ui->browser)) {
             if (key == XK_plus || key == XK_equal) {
@@ -1415,8 +1497,7 @@ static void shell_key_cb(Widget w, XtPointer client, XEvent *ev, Boolean *cont)
         return;
     }
     Widget focus = XmGetFocusWidget(ui->shell);
-    if (focus == ui->location_text || focus == ui->find_text ||
-        (ui->edit_dialog != NULL && focus == ui->edit_text)) {
+    if (focus == ui->location_text || focus == ui->find_text) {
         if (XLookupKeysym(&ev->xkey, 0) == XK_Escape) {
             if (focus == ui->find_text) {
                 ui_find_close(ui);
@@ -1424,6 +1505,9 @@ static void shell_key_cb(Widget w, XtPointer client, XEvent *ev, Boolean *cont)
                 XtSetKeyboardFocus(ui->shell, ui->drawing);
             }
         }
+        return;
+    }
+    if (browser_desktop_edit_active(ui->browser)) {
         return;
     }
     KeySym key = XLookupKeysym(&ev->xkey, 0);
@@ -1594,6 +1678,7 @@ static void build_location_row(struct desktop_ui *ui)
         2, XmNleftOffset, 4, XmNrightOffset, 4, XmNcolumns, 60, NULL);
     XtAddCallback(ui->location_text, XmNactivateCallback, on_location_activate, ui);
     XtAddEventHandler(ui->location_text, KeyPressMask, False, text_key_cb, ui);
+    XtAddEventHandler(ui->location_text, FocusChangeMask, False, text_focus_in_cb, ui);
 }
 
 static void build_personal_bar(struct desktop_ui *ui)

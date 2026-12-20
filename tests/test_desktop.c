@@ -95,14 +95,18 @@ static void test_desktop_browser_api(void)
     assert(strcmp(req.url, "http://example.test/next") == 0);
     assert(req.method == BROWSER_METHOD_GET);
 
-    /* Text form editing uses a native edit request. */
+    /* Text form editing happens inline with no dialog request. */
     const struct draw_op *text = find_op(&b, OP_CONTROL, false, FC_TEXT);
     assert(text != NULL);
+    struct form_control *text_ctrl = (struct form_control *)text->control;
     browser_desktop_click(&b, text->x + 4, text->y + text->h / 2, 2.0);
-    struct form_control *edit = browser_take_edit_request(&b);
-    assert(edit != NULL && edit->kind == FC_TEXT);
-    assert(browser_desktop_commit_text(&b, edit, "new value", 2.1));
-    assert(edit->value != NULL && strcmp(edit->value, "new value") == 0);
+    assert(browser_desktop_edit_active(&b));
+    assert(browser_desktop_edit_control(&b) == text_ctrl);
+    browser_desktop_edit_select_all(&b);
+    browser_desktop_edit_replace_selection(&b, "new value", 2.1);
+    browser_desktop_edit_commit(&b, 2.1);
+    assert(!browser_desktop_edit_active(&b));
+    assert(text_ctrl->value != NULL && strcmp(text_ctrl->value, "new value") == 0);
 
     /* Select option API. */
     const struct draw_op *sel = find_op(&b, OP_CONTROL, false, FC_SELECT);

@@ -126,7 +126,6 @@ struct browser {
     char activity_label[96];
     bool stop_requested;
     bool desktop_mode;
-    struct form_control *desktop_edit_control;
     bool desktop_inline_active;
     struct form_control *desktop_inline_control;
     char *desktop_inline_text;
@@ -269,16 +268,12 @@ void browser_desktop_edit_home(struct browser *b, bool extend, double now);
 void browser_desktop_edit_end(struct browser *b, bool extend, double now);
 void browser_desktop_edit_select_all(struct browser *b);
 const char *browser_desktop_edit_selection_text(struct browser *b);
+const char *browser_desktop_edit_text(const struct browser *b);
 void browser_desktop_edit_replace_selection(struct browser *b, const char *text,
                                             double now);
 void browser_desktop_edit_commit(struct browser *b, double now);
 void browser_desktop_edit_cancel(struct browser *b, double now);
 bool browser_desktop_edit_next_field(struct browser *b, bool forward, double now);
-struct form_control *browser_take_edit_request(struct browser *b);
-bool browser_desktop_commit_text(struct browser *b, struct form_control *control,
-                                 const char *text, double now);
-void browser_desktop_cancel_edit(struct browser *b, struct form_control *control,
-                                 double now);
 void browser_desktop_select_option(struct browser *b, struct form_control *control,
                                    int index, double now);
 

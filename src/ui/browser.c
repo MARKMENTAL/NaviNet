@@ -2118,7 +2118,6 @@ void browser_load_document(struct browser *b, struct document *doc)
     desktop_inline_reset_state(b);
     b->editing = false;
     b->edit_control = NULL;
-    b->desktop_edit_control = NULL;
     b->edit_url[0] = '\0';
     b->edit_cursor = 0;
     b->hover_control_op = -1;
@@ -2541,9 +2540,7 @@ static void activate_form_control(struct browser *b, struct form_control *contro
     case FC_PASSWORD:
     case FC_TEXTAREA:
         if (b->desktop_mode) {
-            b->desktop_edit_control = control;
-            browser_dispatch_control_event(b, "focus", control);
-            set_status(b, now, "Editing %s", form_control_label(control));
+            browser_desktop_edit_begin(b, control, now);
             break;
         }
         open_control_edit(b, control);
@@ -5137,6 +5134,24 @@ void browser_desktop_click(struct browser *b, int x, int y, double now)
         damage_viewport(b);
     }
     browser_desktop_mouse_move(b, x, y, now);
+    struct form_control *clicked_ctrl = browser_control_at(b, x, y);
+    if (b->desktop_mode && b->desktop_inline_active) {
+        if (clicked_ctrl != NULL &&
+            clicked_ctrl == b->desktop_inline_control) {
+            browser_desktop_edit_begin_at(b, clicked_ctrl, x, y, now);
+            return;
+        }
+        browser_desktop_edit_commit(b, now);
+        browser_desktop_mouse_move(b, x, y, now);
+        clicked_ctrl = browser_control_at(b, x, y);
+    }
+    if (b->desktop_mode && clicked_ctrl != NULL &&
+        !clicked_ctrl->disabled &&
+        (clicked_ctrl->kind == FC_TEXT || clicked_ctrl->kind == FC_PASSWORD ||
+         clicked_ctrl->kind == FC_TEXTAREA)) {
+        browser_desktop_edit_begin_at(b, clicked_ctrl, x, y, now);
+        return;
+    }
     uint32_t click_element = hovered_element_id(b);
     if (click_element != 0 && b->script_runtime != NULL &&
         crs_runtime_has_event(b->script_runtime, "click", click_element)) {
@@ -5270,42 +5285,6 @@ const char *browser_desktop_selection_text(struct browser *b)
     }
     desktop_selection_rebuild_text(b);
     return b->desktop_sel_text != NULL ? b->desktop_sel_text : "";
-}
-
-struct form_control *browser_take_edit_request(struct browser *b)
-{
-    if (b == NULL) {
-        return NULL;
-    }
-    struct form_control *control = b->desktop_edit_control;
-    b->desktop_edit_control = NULL;
-    return control;
-}
-
-bool browser_desktop_commit_text(struct browser *b, struct form_control *control,
-                                 const char *text, double now)
-{
-    if (b == NULL || control == NULL) {
-        return false;
-    }
-    form_control_set_value(control, text != NULL ? text : "");
-    damage_control_op(b, control);
-    set_status(b, now, "Field updated");
-    browser_dispatch_control_event(b, "change", control);
-    browser_dispatch_control_event(b, "blur", control);
-    return true;
-}
-
-void browser_desktop_cancel_edit(struct browser *b, struct form_control *control,
-                                 double now)
-{
-    if (b == NULL) {
-        return;
-    }
-    if (control != NULL) {
-        browser_dispatch_control_event(b, "blur", control);
-    }
-    set_status(b, now, "Field edit cancelled");
 }
 
 void browser_desktop_select_option(struct browser *b, struct form_control *control,
@@ -5831,6 +5810,14 @@ const char *browser_desktop_edit_selection_text(struct browser *b)
     text[len] = '\0';
     b->desktop_inline_sel_text = text;
     return text;
+}
+
+const char *browser_desktop_edit_text(const struct browser *b)
+{
+    if (b == NULL || !b->desktop_inline_active || b->desktop_inline_text == NULL) {
+        return "";
+    }
+    return b->desktop_inline_text;
 }
 
 void browser_desktop_edit_replace_selection(struct browser *b, const char *text,
