@@ -72,10 +72,14 @@ arm: build/arm/navinet
 
 host: build/host/navinet
 
-desktop: build/desktop/navinet
+desktop: build/desktop/navinet build/desktop/res/cacert.pem
 
-desktop-smoke: build/desktop/navinet
+desktop-smoke: desktop
 	@build/desktop/navinet --version
+
+build/desktop/res/cacert.pem: app/res/cacert.pem Makefile
+	@mkdir -p $(dir $@)
+	@cp app/res/cacert.pem $@
 
 build/arm/obj/%.o: src/%.c Makefile
 	@mkdir -p $(dir $@)

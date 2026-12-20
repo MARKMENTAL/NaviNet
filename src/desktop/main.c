@@ -97,22 +97,20 @@ static void copy_path(char *out, size_t cap, const char *path)
     }
 }
 
+static bool try_ca_candidate(char *out, size_t cap, const char *candidate)
+{
+    if (candidate == NULL || candidate[0] == '\0' || access(candidate, R_OK) != 0) {
+        return false;
+    }
+    copy_path(out, cap, candidate);
+    return true;
+}
+
 static bool find_desktop_ca_bundle(char *out, size_t cap)
 {
     const char *env = getenv("NAVINET_CA_BUNDLE");
-    if (env != NULL && env[0] != '\0' && access(env, R_OK) == 0) {
-        snprintf(out, cap, "%s", env);
+    if (try_ca_candidate(out, cap, env)) {
         return true;
-    }
-    static const char *const relative[] = {
-        "app/res/cacert.pem",
-        "res/cacert.pem",
-    };
-    for (size_t i = 0; i < sizeof(relative) / sizeof(relative[0]); i++) {
-        if (access(relative[i], R_OK) == 0) {
-            snprintf(out, cap, "%s", relative[i]);
-            return true;
-        }
     }
     char exe[PATH_MAX];
     ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
@@ -121,23 +119,56 @@ static bool find_desktop_ca_bundle(char *out, size_t cap)
         char *slash = strrchr(exe, '/');
         if (slash != NULL) {
             *slash = '\0';
+            char dir[PATH_MAX];
+            snprintf(dir, sizeof(dir), "%s", exe);
             char candidate[PATH_MAX + 64];
-            snprintf(candidate, sizeof(candidate), "%s/res/cacert.pem", exe);
-            if (access(candidate, R_OK) == 0) {
-                copy_path(out, cap, candidate);
+            snprintf(candidate, sizeof(candidate), "%s/res/cacert.pem", dir);
+            if (try_ca_candidate(out, cap, candidate)) {
                 return true;
             }
-            snprintf(candidate, sizeof(candidate), "%s/../share/navinet/cacert.pem", exe);
-            if (access(candidate, R_OK) == 0) {
-                copy_path(out, cap, candidate);
+            snprintf(candidate, sizeof(candidate), "%s/../share/navinet/cacert.pem",
+                     dir);
+            if (try_ca_candidate(out, cap, candidate)) {
                 return true;
             }
+            for (int up = 1; up <= 4; up++) {
+                char prefix[PATH_MAX];
+                snprintf(prefix, sizeof(prefix), "%s", dir);
+                bool ok = true;
+                for (int i = 0; i < up; i++) {
+                    char *s = strrchr(prefix, '/');
+                    if (s == NULL || s == prefix) {
+                        ok = false;
+                        break;
+                    }
+                    *s = '\0';
+                }
+                if (!ok) {
+                    break;
+                }
+                snprintf(candidate, sizeof(candidate), "%s/app/res/cacert.pem", prefix);
+                if (try_ca_candidate(out, cap, candidate)) {
+                    return true;
+                }
+                snprintf(candidate, sizeof(candidate), "%s/res/cacert.pem", prefix);
+                if (try_ca_candidate(out, cap, candidate)) {
+                    return true;
+                }
+            }
+        }
+    }
+    static const char *const relative[] = {
+        "app/res/cacert.pem",
+        "res/cacert.pem",
+    };
+    for (size_t i = 0; i < sizeof(relative) / sizeof(relative[0]); i++) {
+        if (try_ca_candidate(out, cap, relative[i])) {
+            return true;
         }
     }
     char data_ca[PATH_MAX + 32];
     snprintf(data_ca, sizeof(data_ca), "%s/cacert.pem", ui_data_dir());
-    if (access(data_ca, R_OK) == 0) {
-        copy_path(out, cap, data_ca);
+    if (try_ca_candidate(out, cap, data_ca)) {
         return true;
     }
     return false;
@@ -199,7 +230,11 @@ int main(int argc, char **argv)
     desktop_setup_paths();
     char ca_bundle[PATH_MAX];
     ca_bundle[0] = '\0';
-    (void)find_desktop_ca_bundle(ca_bundle, sizeof(ca_bundle));
+    if (find_desktop_ca_bundle(ca_bundle, sizeof(ca_bundle))) {
+        log_info("desktop CA bundle: %s", ca_bundle);
+    } else {
+        log_error("desktop: no CA bundle found; HTTPS will be unavailable");
+    }
 
     struct browser_session session;
     browser_session_init(&session, timeout_ms, insecure, ca_bundle);
