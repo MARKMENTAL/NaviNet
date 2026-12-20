@@ -4,7 +4,13 @@ NaviNet has a Linux desktop frontend built with **libmotif (Motif 2.3)**. It reu
 the same HTML parser, document arena, layout engine, image codecs, networking,
 forms, CRustScript VM, themes and fonts as the Miyoo Mini Plus build.
 
-![NaviNet desktop Motif window](desktop.png)
+| Desktop window | Inline form editing |
+|:---:|:---:|
+| ![NaviNet desktop Motif window](desktop.png) | ![Desktop inline form editing with selected textarea text](desktop-inline-edit.png) |
+| **Theme & Nerd fonts** | **Image viewer** |
+| ![Desktop with Dracula theme and Nerd font glyphs](desktop-theme.png) | ![Desktop image viewer showing the NaviNet logo](desktop-viewer.png) |
+
+![Hacker News rendered in NaviNet desktop](desktop-hacker-news.png)
 
 The chrome uses native Motif widgets arranged in a Netscape Communicator 4.x
 inspired layout: menu bar, beveled icon toolbar, editable location bar with

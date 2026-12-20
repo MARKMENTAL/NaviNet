@@ -171,7 +171,13 @@ chrome (menus, toolbar, fields, scrollbar, icons and logo background) along with
 the page. Page content is rendered by the same shared canvas engine as the
 handheld build.
 
-![NaviNet desktop Motif window](docs/desktop.png)
+| Desktop window | Inline form editing |
+|:---:|:---:|
+| ![NaviNet desktop Motif window](docs/desktop.png) | ![Desktop inline form editing with selected textarea text](docs/desktop-inline-edit.png) |
+| **Theme & Nerd fonts** | **Image viewer** |
+| ![Desktop with Dracula theme and Nerd font glyphs](docs/desktop-theme.png) | ![Desktop image viewer showing the NaviNet logo](docs/desktop-viewer.png) |
+
+![Hacker News rendered in NaviNet desktop](docs/desktop-hacker-news.png)
 
 Desktop dependencies (Debian/Ubuntu names): `libmotif-dev`, `libx11-dev`,
 `libxt-dev`, `libxext-dev`. Build and run with `make desktop` then
