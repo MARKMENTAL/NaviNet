@@ -163,8 +163,11 @@ Implementation details, exact caps and diagnostic notes are in [`AGENTS.md`](AGE
 NaviNet also builds as a native Linux desktop app using **libmotif**, with a
 Netscape Communicator 4.x inspired layout: Motif menu bar, icon toolbar,
 location bar with history, personal toolbar, page viewport with Motif scrollbar,
-status bar and native form/find dialogs. Page content is rendered by the same
-shared canvas engine as the handheld build.
+status bar and native form/find dialogs. It uses the same Sunset Brass NaviNet
+logo as the handheld top bar, and changing the browser theme recolors the Motif
+chrome (menus, toolbar, fields, scrollbar, icons and logo background) along with
+the page. Page content is rendered by the same shared canvas engine as the
+handheld build.
 
 ![NaviNet desktop Motif window](docs/desktop.png)
 

@@ -870,6 +870,15 @@ dynamically; vendor everything else statically.
   Cut/Copy/Paste/Select All, and browser desktop selection APIs
   (`browser_desktop_selection_begin/update/clear/select_all/active/text`) add
   click-drag page text selection with canvas highlighting and text extraction.
+  Motif chrome follows the active NaviNet theme: `browser_theme_index()` lets
+  `motif_ui` detect theme changes, `ui_apply_theme` maps `chrome_bg`/`bg2`/
+  `text`/`dim`/`accent`/`field_*`/`scroll_*` colors to Motif widget resources
+  recursively (menus, toolbar, personal bar, fields, scrollbar, status and
+  dialogs), and regenerates toolbar icons/logo against the new background. The
+  top-right logo is now the 26×26 Sunset Brass `chrome_logo_pixels` from
+  `src/ui/chrome_logo_data.h` alpha-composited by `desktop_logo_create` in
+  `icons.c` (the drawn N icon was removed). Verified default, Dracula and
+  Gruvbox Light themes plus runtime theme-link switching without restart.
   `test_desktop` covers page selection/all/clear and desktop APIs. Verified
   HTTPS inline BMP/JPEG/PNG/GIF images and direct PNG viewer using a local TLS
   fixture, TLS 1.3 to `example.com` launched from `/tmp` with no env, and

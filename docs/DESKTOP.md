@@ -52,7 +52,9 @@ all overridable with the existing environment variables:
   downloads (shared with LDR1), including Stop/cancel.
 - Motif menus: File, Edit, View, Go, NaviNet, Help.
 - Toolbar: Back, Forward, Reload, Home, Search, Start, Bookmarks, Download,
-  Stop, Security, Settings, with original NaviNet pixel icons.
+  Stop, Security, Settings, with original NaviNet pixel icons and the same
+  Sunset Brass NaviNet logo used by the handheld top bar (alpha-composited over
+  the current chrome color).
 - Editable location bar with Enter/Go navigation and history dropdown.
 - Personal toolbar shortcuts for Bookmarks, Start Page, Playground, Settings and
   Offline Pages.
@@ -64,7 +66,10 @@ all overridable with the existing environment variables:
   click-drag page text selection with canvas highlighting; Ctrl+C copies the
   selected page text (or the hovered/page URL when nothing is selected).
 - CRustScript scripts, DOM events, timers, settings, themes and fonts work as on
-  the handheld.
+  the handheld. Changing the browser theme (start-page theme links/settings)
+  recolors the Motif chrome: menu/toolbar/status backgrounds, text, accent and
+  focus colors, text-field backgrounds/borders, scrollbar trough/thumb, and
+  regenerates toolbar icons/logo against the new background.
 - Direct and inline image viewer with drag pan, wheel/`+`/`-` zoom, `0` Fit/100%,
   and Esc/Back close.
 - File > Download Page / toolbar Download saves through the cooperative download
@@ -104,8 +109,9 @@ all overridable with the existing environment variables:
   drawing area (direct 32-bit TrueColor fast path, conversion fallback).
 - `src/desktop/clipboard.{c,h}` — X11 CLIPBOARD owner/request handling for
   copy/paste with Motif widgets and external X clients.
-- `src/desktop/icons.{c,h}` — original 24×24 Xlib-drawn toolbar icons and
-  NaviNet emblem (no Netscape assets).
+- `src/desktop/icons.{c,h}` — original 24×24 Xlib-drawn theme-aware toolbar
+  icons plus the 26×26 Sunset Brass NaviNet logo built from
+  `src/ui/chrome_logo_data.h` (no Netscape assets).
 - `src/desktop/main.c` — desktop CLI, XDG paths and CA lookup.
 
 All Motif/X11 code lives under `src/desktop/` and is excluded from the ARM and
@@ -125,6 +131,10 @@ bundled in the release zip.
   history Back, and window resize were exercised with XTest input and `import`
   screenshots. Launching from `/tmp` with no environment overrides found
   `build/desktop/res/cacert.pem` and negotiated TLS 1.3 with `example.com`.
+- Theme/logo verification: default dark theme, Dracula and Gruvbox Light
+  screenshots confirmed the Sunset Brass logo replaces the old drawn N, and
+  changing theme from a start-page/settings link recolored chrome, fields,
+  scrollbar, icons and logo background at runtime without restart.
 - Clipboard verification: click-drag page selection + Ctrl+C was read by an
   external X11 CLIPBOARD client, an external client's text pasted via Ctrl+V
   into the location field, and Ctrl+C from the location field was retrieved
