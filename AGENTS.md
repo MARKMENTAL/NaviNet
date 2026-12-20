@@ -909,6 +909,22 @@ dynamically; vendor everything else statically.
   Download to XDG dir, and 640×480 resize relayout. Desktop limitations: no printing, clipboard copy cap ~200 KB, same
   bounded HTML 3.2/CSS-free engine limits, offline/internal loads synchronous;
   details in `docs/DESKTOP.md` and screenshot `docs/desktop.png`.
+- TERM1 terminal windows: `html_parse.c` detects `<div class="terminal">`
+  (whitespace-separated class tokens), creates `BLOCK_TERMINAL` blocks with an
+  arena-owned `terminal_title` and child blocks from `.window-body`, captures
+  `.term-title` text while ignoring `.win-controls`/`.win-btn`, and treats
+  `.window-body` as a transparent body container. Layout adds `OP_WINDOW`
+  geometry constants and `layout_terminal()`, measuring children first, then
+  emitting window chrome behind padded child content; measure-only and minmax
+  paths account for terminal padding/title width. `browser.c` draws
+  theme-derived Motif chrome (beveled frame, title bar, body panel and three
+  decorative minimize/maximize/close buttons) and leaves child text/images/links
+  on normal ops so find/selection/hover/image animation keep working.
+  `test_html_arena` covers parsing/title/ignored controls/DOM/fallback divs,
+  `test_layout` covers OP_WINDOW geometry and child placement, and
+  `test_render` covers default/Dracula theme pixels. Live desktop verification
+  on mentalnet.xyz/badge-gallery.html showed the badge wall in a Motif window
+  with all 29 image entries loaded.
 - DIB1 dynamic image budgeting: removed the `IMAGE_MAX_FETCHES` 20-image
   fetch cap from both synchronous and cooperative page image loaders so
   image-heavy pages (e.g. mentalnet.xyz/badge-gallery.html with 29 images) load

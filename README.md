@@ -53,7 +53,7 @@ NaviNet keeps settings, bookmarks, screenshots and logs under `NaviNet/data/`. D
 
 ## Features
 
-- **Retro HTML rendering** — direct-to-arena HTML 3.2 tokenizer/parser (no vendored parser), headings, paragraphs, lists, preformatted text, rules, centered blocks, colors, links, `<base>`, inline styles and images.
+- **Retro HTML rendering** — direct-to-arena HTML 3.2 tokenizer/parser (no vendored parser), headings, paragraphs, lists, preformatted text, rules, centered blocks, colors, links, `<base>`, inline styles and images. Terminal-style `<div class="terminal">` panels render as theme-aware Motif windows with a title bar and decorative minimize/maximize/close controls.
 - **Tables** — colspan/rowspan, captions, borders, cell spacing and padding, alignment, backgrounds, width attributes and nested tables.
 - **Images** — streaming bounded PNG, JPEG, GIF (including animated GIFs with disposal/transparency/loops) and BMP decoding with inline screen-sized and viewer 1.5 MP pixel caps that preserve natural dimensions for layout and zoom; scaling, borders, floats, alt fallback and an images on/off setting; direct image URLs open a zoomable, pannable viewer.
 - **Forms** — text, password, textarea, checkbox, radio, select, submit, reset, button and image controls, edited with the on-screen keyboard; GET and POST submission.

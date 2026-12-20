@@ -102,6 +102,7 @@ HTTP/2, authentication, media, tabs, SVG, progressive page reveal.
 | 15 | done | MSCI4 OSK viewport and X-delete selection — reserve viewport above OSK, scroll active field/caret into view, X deletes highlighted selection in selection mode |
 | 16 | done | AGIF1 animated GIF support — bounded multi-frame GIF decode (disposal, transparency, loops), loader budget accounting, page/desktop/viewer animation ticks |
 | 17 | done | DIB1 dynamic image budgeting — remove image fetch-count cap; page-wide 16 MB raw image download budget + 8 MB decoded budget |
+| 18 | done | TERM1 terminal div windows — parse div.terminal/term-bar/term-title/window-body, render theme-aware Motif window chrome around child content |
 
 ## Planned controls
 

@@ -497,4 +497,11 @@ statically linked; only libc/libm/libpthread should be dynamic.
   25 images. The badge-gallery page's 29 image entries total about 1.8 MB
   decoded, so the previous missing bottom images were caused by the 20-fetch
   cap rather than memory exhaustion.
+- TERM1 verification: clean host/ARM/desktop/package builds with no warnings;
+  all 31 host suites pass normal and with `NAVINET_DMFM_GUARD=1`;
+  `make desktop-smoke` and `make host-smoke` pass. Live desktop check of
+  `https://mentalnet.xyz/badge-gallery.html` rendered the `div.terminal` badge
+  wall as a Motif-style window with title `void@abyss:~/badge-vault — ls -la`
+  and all 29 image entries loaded (including the animated badge GIFs).
+  `make deploy` pushed the updated build to the Red Onion device.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).
