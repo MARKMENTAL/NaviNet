@@ -422,6 +422,14 @@ statically linked; only libc/libm/libpthread should be dynamic.
   async page (HTML + BMP image + external `.crs`, 150 ms delays) autoshot
   exited 0 in 0.75 s wall with `VmHWM` 4164 KB, DMFM peak 36 blocks / 1.75 MB
   and `live=0`.
+- Release 0.2.1 verification: `Makefile` version bumped to 0.2.1; host, ARM
+  and desktop builds report `NaviNet 0.2.1`, all 31 host suites pass normal and
+  with `NAVINET_DMFM_GUARD=1`, and `make host-smoke`/`make desktop-smoke` pass.
+  `make dist` produced `dist/NaviNet-0.2.1.zip` (1,816,161 bytes), stripped
+  `app/navinet` (4,077,416 bytes), `dist/NaviNet-v0.2.1.md` and
+  `dist/NaviNet-v0.2.1-SHA256SUMS.txt`; zip integrity and `sha256sum -c`
+  verified. `make deploy` deployed the updated app to the Red Onion device and
+  `/mnt/SDCARD/App/NaviNet/navinet --version` printed `NaviNet 0.2.1`.
 - DESKTOP1 device regression: after extracting the shared session/navigation
   code and adding desktop browser APIs, the ARM package was rebuilt/deployed on
   Red Onion v4.6.0; the local HTTP test page (HTML + image + external `.crs`)
