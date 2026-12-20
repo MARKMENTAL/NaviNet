@@ -452,4 +452,11 @@ statically linked; only libc/libm/libpthread should be dynamic.
   covers block-cursor START newline insertion, line-cache splitting, D-pad
   movement across new lines, rendered textarea rows, `%0A` form encoding,
   selection-mode START no-op and single-line START no-op behavior.
+- KF2 verification: clean host/ARM/desktop/package builds with no warnings;
+  all 31 host suites pass normal and with `NAVINET_DMFM_GUARD=1`;
+  `make desktop-smoke` and `make host-smoke` pass. `test_browser`, `test_form`,
+  `test_find` and `test_render` cover the 11-key top row with DEL, row-aware
+  navigation/damage, B done/go/find, START textarea newline while typing, and
+  the hidden form-field top-bar edit view (render test compares top-bar pixels
+  against the normal URL view).
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).

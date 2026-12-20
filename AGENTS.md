@@ -148,8 +148,9 @@ dynamically; vendor everything else statically.
   (or cycles find matches),
   MENU loads `navinet://start`, SELECT+MENU quits.
   While editing: D-pad selects keys on the QWERTY/symbol layers, A types,
-  B backspace, Y space, START go (address bar), done (form field) or search
-  (find), SELECT shift, L1/R1 caret, L2/R2 layer, X/MENU cancel.
+  DEL (row 0, right of 0) backspace, Y space, B go (address bar), done (form
+  field) or search (find), START newline in textarea fields, SELECT shift,
+  L1/R1 caret, L2/R2 layer, X/MENU cancel.
   While find results are shown: START cycles matches, B closes find, X
   reopens the query editor; find clears on load/relayout/address edit.
   Form controls are activated with A under the pointer: text/password/textarea
@@ -211,8 +212,10 @@ dynamically; vendor everything else statically.
   `form_reset`, and `form_build_query` (x-www-form-urlencoded: safe bytes,
   `+` spaces, `%HH`). Browser: hovering a control highlights it and shows a
   status hint; A activates it. Text/password/textarea edit through the shared
-  OSK buffer (`edit_control`) and commit on START; password fields are masked
-  in the field and top edit bar. Checkbox toggles, radio unchecks same-name
+  inline editor and OSK buffer (`edit_control`), commit on B and cancel on
+  X/MENU; password fields are masked in the page field, and the top bar no
+  longer duplicates form-field text while the OSK is open. Checkbox toggles,
+  radio unchecks same-name
   radios in the form, select cycles, reset calls `form_reset` + relayout,
   submit/image builds a form-urlencoded query and resolves action (missing
   action = current page URL) via `url_resolve`. GET replaces any existing
@@ -331,8 +334,9 @@ dynamically; vendor everything else statically.
   `find_query[128]` buffer, `find_current`, `find_truncated`, and allocated
   `find_matches` (`struct find_match` = per-op `find_span` byte ranges plus page
   rects). X opens the bottom-right find box using the shared OSK edit buffer;
-  START executes a search (empty query stays editing with `Enter find text`)
-  and cycles matches, B closes results, X reopens the query, and Y/address
+  B executes a search while editing (empty query stays editing with
+  `Enter find text`), START cycles matches when results are shown, B closes
+  results, X reopens the query, and Y/address
   edits, loads and relayouts clear find state. Search flattens `OP_TEXT` ops in
   layout order, lowercases ASCII, inserts synthetic spaces between non-contiguous
   visual groups/lines, scans non-overlapping matches (stored cap 1024 flagged by
@@ -903,6 +907,18 @@ dynamically; vendor everything else statically.
   Download to XDG dir, and 640×480 resize relayout. Desktop limitations: no printing, clipboard copy cap ~200 KB, same
   bounded HTML 3.2/CSS-free engine limits, offline/internal loads synchronous;
   details in `docs/DESKTOP.md` and screenshot `docs/desktop.png`.
+- KF2 OSK layout/bindings: row 0 now has 11 keys (`1..0` + `DEL` to the right
+  of `0`) with slightly narrower keys, while rows 1-4 keep 10 keys;
+  `osk_row_cols()` and row-aware bounds/navigation/damage handle the layout,
+  and `struct osk_key.backspace` drives the DEL key for both inline fields and
+  address/find buffers. While the OSK is open, B confirms/goes/searches (done),
+  START inserts a newline in textarea fields (no-op for single-line fields and
+  address/find), and X/MENU cancels. Form-field OSK editing no longer shows the
+  duplicate single-line top-bar edit box; text/caret/selection and newlines
+  render in the page inline field, while address editing keeps the top-bar
+  field and find keeps its box. Status hints and `test_browser`/`test_form`/
+  `test_find`/`test_render` were updated; render tests verify the top bar stays
+  on the page URL during form OSK editing.
 - MSCI1 Miyoo inline field selection/clipboard: generalized the desktop inline
   editor (`inline_edit_*` state/helpers and `browser_inline_edit_*` APIs) into
   the shared form-field editor for text/password/textarea controls. On Miyoo,
