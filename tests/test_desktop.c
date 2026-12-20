@@ -8,6 +8,8 @@
 #include "ui/browser.h"
 #include "ui/session.h"
 #include "ui/start_page.h"
+#include "ui/theme.h"
+#include "text/font.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -272,6 +274,112 @@ static void test_desktop_inline_edit_engine(void)
     rmdir(dir);
 }
 
+static void test_desktop_inline_scrolled_textarea(void)
+{
+    char tmpl[] = "/tmp/opencode/navinet_scroll_XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    assert(dir != NULL);
+    assert(setenv("NAVINET_DATA_DIR", dir, 1) == 0);
+    char html[4096];
+    size_t used = (size_t)snprintf(html, sizeof(html),
+                                   "<html><body><form action=\"/x\">");
+    for (int i = 0; i < 14; i++) {
+        used += (size_t)snprintf(html + used, sizeof(html) - used,
+                                 "<p>Filler paragraph %d to push the textarea down.</p>",
+                                 i);
+    }
+    snprintf(html + used, sizeof(html) - used,
+             "<p><textarea name=\"notes\" rows=\"4\" cols=\"24\">one\ntwo</textarea></p>"
+             "</form></body></html>");
+    struct document *doc =
+        html_parse_document(html, strlen(html), "http://example.test/scroll.html",
+                            "Scroll");
+    assert(doc != NULL);
+    struct browser b;
+    browser_init_desktop(&b, doc, 320, 210);
+    const struct draw_op *area = NULL;
+    for (int i = 0; i < b.layout.nops; i++) {
+        const struct draw_op *op = &b.layout.ops[i];
+        if (op->type == OP_CONTROL && op->control != NULL &&
+            op->control->kind == FC_TEXTAREA) {
+            area = op;
+            break;
+        }
+    }
+    assert(area != NULL);
+    int target_scroll = area->y - 20;
+    if (target_scroll < 0) {
+        target_scroll = 0;
+    }
+    if (target_scroll > b.max_scroll) {
+        target_scroll = b.max_scroll;
+    }
+    assert(target_scroll > 20);
+    browser_set_scroll(&b, target_scroll);
+    struct form_control *ctrl = (struct form_control *)area->control;
+    assert(browser_desktop_edit_begin(&b, ctrl, 1.0));
+    browser_desktop_edit_select_all(&b);
+    browser_desktop_edit_replace_selection(&b, "first\nsecond", 1.0);
+    uint32_t *pixels = dmfm_calloc((size_t)320 * 210, sizeof(uint32_t));
+    assert(pixels != NULL);
+    struct canvas c;
+    canvas_init(&c, pixels, 320, 210);
+    browser_invalidate_all(&b);
+    browser_render(&b, &c);
+    int screen_y = area->y - b.scroll_y;
+    assert(screen_y >= 0 && screen_y < 210);
+    const struct ui_theme *theme = ui_theme_at(0);
+    const struct font *f = layout_fonts_for_family(b.text_size, b.font_family)->small;
+    int fg_count = 0;
+    for (int y = area->y - b.scroll_y + 3;
+         y < area->y - b.scroll_y + 3 + f->line_height && y < 210; y++) {
+        for (int x = area->x + 3; x < area->x + area->w - 3 && x < 320; x++) {
+            if (pixels[y * 320 + x] == theme->control_fg) {
+                fg_count++;
+            }
+        }
+    }
+    assert(fg_count > 0);
+    DMFM_FREE(pixels);
+
+    /* Clicking inside the scrolled textarea maps to the second line. */
+    browser_desktop_edit_commit(&b, 1.1);
+    int click_y = screen_y + 2 + f->line_height + 4;
+    browser_desktop_click(&b, area->x + 5, click_y, 1.2);
+    assert(browser_desktop_edit_active(&b));
+    assert(browser_desktop_edit_control(&b) == ctrl);
+    browser_desktop_edit_insert(&b, "Z", 1.2);
+    browser_desktop_edit_commit(&b, 1.3);
+    assert(strstr(ctrl->value, "\nZsecond") != NULL);
+
+    /* Page scrolling while active keeps the field content anchored. */
+    assert(browser_desktop_edit_begin(&b, ctrl, 2.0));
+    int old_scroll = b.scroll_y;
+    browser_desktop_scroll(&b, -10, 2.0);
+    assert(b.scroll_y != old_scroll);
+    uint32_t *pixels2 = dmfm_calloc((size_t)320 * 210, sizeof(uint32_t));
+    assert(pixels2 != NULL);
+    canvas_init(&c, pixels2, 320, 210);
+    browser_invalidate_all(&b);
+    browser_render(&b, &c);
+    int screen_y2 = area->y - b.scroll_y;
+    int fg_count2 = 0;
+    for (int y = screen_y2 + 3; y < screen_y2 + 3 + f->line_height && y < 210; y++) {
+        for (int x = area->x + 3; x < area->x + area->w - 3 && x < 320; x++) {
+            if (pixels2[y * 320 + x] == theme->control_fg) {
+                fg_count2++;
+            }
+        }
+    }
+    assert(fg_count2 > 0);
+    DMFM_FREE(pixels2);
+    browser_desktop_edit_cancel(&b, 2.1);
+
+    browser_free(&b);
+    unsetenv("NAVINET_DATA_DIR");
+    rmdir(dir);
+}
+
 static void test_desktop_controller(void)
 {
     char tmpl[] = "/tmp/opencode/navinet_ctl_XXXXXX";
@@ -312,6 +420,7 @@ int main(void)
 {
     test_desktop_browser_api();
     test_desktop_inline_edit_engine();
+    test_desktop_inline_scrolled_textarea();
     test_desktop_controller();
     printf("test_desktop: ok\n");
     return 0;

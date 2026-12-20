@@ -3969,13 +3969,13 @@ static bool desktop_inline_begin_internal(struct browser *b, struct form_control
 }
 
 static void desktop_inline_draw_field(struct browser *b, struct canvas *c,
-                                      const struct draw_op *op)
+                                      const struct draw_op *op, int screen_y)
 {
     const struct form_control *ctrl = b->desktop_inline_control;
     const struct ui_theme *theme = ui_theme_at(b->theme_index);
     const struct font *f = desktop_inline_font(b);
     int x = op->x;
-    int y = op->y;
+    int y = screen_y;
     int w = op->w;
     int h = op->h;
     int inner_x = x + 4;
@@ -4234,7 +4234,7 @@ static void draw_form_control(struct browser *b, struct canvas *c,
     canvas_intersect_clip(c, x + 2, y + 1, field_clip_w, field_clip_h);
     if (b->desktop_mode && b->desktop_inline_active &&
         b->desktop_inline_control == ctrl && desktop_inline_field_kind(ctrl->kind)) {
-        desktop_inline_draw_field(b, c, op);
+        desktop_inline_draw_field(b, c, op, y);
         canvas_restore_clip(c, &saved);
         return;
     }
