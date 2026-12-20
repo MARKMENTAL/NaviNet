@@ -38,6 +38,7 @@ enum block_kind {
     BLOCK_CENTER,
     BLOCK_CONTAINER,
     BLOCK_TABLE,
+    BLOCK_TERMINAL,
 };
 
 enum h_align {
@@ -85,6 +86,7 @@ struct block {
     int list_number; /* 0 = bullet */
     struct block_list children;
     struct table *table; /* non-NULL for BLOCK_TABLE */
+    const char *terminal_title; /* non-NULL for BLOCK_TERMINAL title bar */
     uint32_t element_id;
     bool hidden;
     struct doc_arena *arena;

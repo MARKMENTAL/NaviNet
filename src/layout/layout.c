@@ -281,6 +281,25 @@ static void layout_control(struct layout *out, const struct form_control *contro
     op->control = control;
 }
 
+static void layout_window(struct layout *out, int x, int y, int w, int h,
+                          const struct font *font, const char *title, int len,
+                          uint32_t element_id)
+{
+    struct draw_op *op = layout_op(out);
+    if (op == NULL) {
+        return;
+    }
+    op->type = OP_WINDOW;
+    op->x = x;
+    op->y = y;
+    op->w = w;
+    op->h = h;
+    op->element_id = element_id;
+    op->font = font;
+    op->text = title;
+    op->len = len;
+}
+
 static void line_reset(struct line *ln, const struct font *base)
 {
     ln->nsegs = 0;
@@ -476,6 +495,11 @@ static void block_style_for(enum block_kind kind, const struct layout_fonts *fon
         bs->leading = TEXT_LEADING;
         bs->margin_top = 6;
         bs->margin_bottom = 6;
+        break;
+    case BLOCK_TERMINAL:
+        bs->leading = TEXT_LEADING;
+        bs->margin_top = 8;
+        bs->margin_bottom = 10;
         break;
     case BLOCK_P:
     default:
@@ -1158,6 +1182,23 @@ static void measure_block_list_minmax(const struct block_list *list, int *min_w,
             measure_block_list_minmax(&block->children, &bmin, &bmax, fonts, depth + 1);
             bmin += bs.indent;
             bmax += bs.indent;
+        } else if (block->kind == BLOCK_TERMINAL) {
+            measure_block_list_minmax(&block->children, &bmin, &bmax, fonts, depth + 1);
+            int chrome = 2 * LAYOUT_WINDOW_BORDER + 2 * LAYOUT_WINDOW_BODY_PAD;
+            bmin += chrome;
+            bmax += chrome;
+            if (block->terminal_title != NULL && block->terminal_title[0] != '\0') {
+                int title_w = font_text_width(fonts->small_bold, block->terminal_title, -1) +
+                              2 * LAYOUT_WINDOW_TITLE_PAD_X +
+                              3 * (LAYOUT_WINDOW_BUTTON_W + LAYOUT_WINDOW_BUTTON_GAP) +
+                              LAYOUT_WINDOW_BUTTON_MARGIN + 2 * LAYOUT_WINDOW_BORDER;
+                if (title_w > bmin) {
+                    bmin = title_w;
+                }
+                if (title_w > bmax) {
+                    bmax = title_w;
+                }
+            }
         } else {
             bool pre = block->kind == BLOCK_PRE;
             for (int r = 0; r < block->nruns; r++) {
@@ -1737,6 +1778,32 @@ static void layout_table(struct layout_ctx *ctx, const struct table *table, int 
     ctx->table_depth = depth;
 }
 
+static void layout_terminal(struct layout_ctx *ctx, const struct block *block,
+                            int x, int y, int width, int *line_top)
+{
+    const struct font *title_font = ctx->fonts->small_bold;
+    int title_h = title_font->line_height + 2 * LAYOUT_WINDOW_TITLE_PAD_Y;
+    int inner_w = width - 2 * LAYOUT_WINDOW_BORDER - 2 * LAYOUT_WINDOW_BODY_PAD;
+    if (inner_w < 1) {
+        inner_w = 1;
+    }
+    int content_x = x + LAYOUT_WINDOW_BORDER + LAYOUT_WINDOW_BODY_PAD;
+    int content_y = y + LAYOUT_WINDOW_BORDER + title_h + LAYOUT_WINDOW_BODY_PAD;
+    int content_h = measure_block_list_height(ctx, &block->children, inner_w);
+    if (content_h < 0) {
+        content_h = 0;
+    }
+    int total_h = 2 * LAYOUT_WINDOW_BORDER + title_h + 2 * LAYOUT_WINDOW_BODY_PAD +
+                  content_h;
+    if (ctx->out != NULL) {
+        const char *title = block->terminal_title != NULL ? block->terminal_title : "";
+        layout_window(ctx->out, x, y, width, total_h, title_font, title,
+                      (int)strlen(title), block->element_id);
+        layout_block_list(ctx, &block->children, content_x, content_y, inner_w);
+    }
+    *line_top = y + total_h;
+}
+
 /* ---- block lists -------------------------------------------------------- */
 
 static int layout_block_list(struct layout_ctx *ctx, const struct block_list *list,
@@ -1774,6 +1841,8 @@ static int layout_block_list(struct layout_ctx *ctx, const struct block_list *li
                 cw = 1;
             }
             line_top = layout_block_list(ctx, &block->children, cx, line_top, cw);
+        } else if (block->kind == BLOCK_TERMINAL) {
+            layout_terminal(ctx, block, x, line_top, width, &line_top);
         } else if (block->kind == BLOCK_PRE) {
             layout_pre(ctx, block, &bs, x, width, &line_top);
         } else {

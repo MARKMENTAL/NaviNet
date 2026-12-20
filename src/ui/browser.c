@@ -4985,6 +4985,98 @@ static void desktop_selection_rebuild_text(struct browser *b)
     b->desktop_sel_text = buf;
 }
 
+static void draw_terminal_window(struct browser *b, struct canvas *c,
+                                 const struct draw_op *op, int y)
+{
+    const struct ui_theme *theme = ui_theme_at(b->theme_index);
+    const struct font *f = op->font != NULL ? op->font
+                                            : layout_fonts_for_family(
+                                                  b->text_size, b->font_family)
+                                                  ->small_bold;
+    int x = op->x;
+    int w = op->w;
+    int h = op->h;
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    struct canvas_clip saved;
+    canvas_get_clip(c, &saved);
+    int border = LAYOUT_WINDOW_BORDER;
+    int title_h = f->line_height + 2 * LAYOUT_WINDOW_TITLE_PAD_Y;
+    if (title_h > h - 2 * border) {
+        title_h = h - 2 * border;
+    }
+    if (title_h < f->line_height) {
+        title_h = f->line_height;
+    }
+    int ix = x + border;
+    int iy = y + border;
+    int iw = w - 2 * border;
+    int ih = h - 2 * border;
+    if (iw <= 0 || ih <= 0) {
+        canvas_restore_clip(c, &saved);
+        return;
+    }
+
+    canvas_fill_rect(c, x, y, w, h, theme->chrome_bg2);
+    canvas_fill_rect(c, x, y, w, 1, theme->field_border);
+    canvas_fill_rect(c, x, y, 1, h, theme->field_border);
+    canvas_fill_rect(c, x, y + h - 1, w, 1, theme->chrome_bg);
+    canvas_fill_rect(c, x + w - 1, y, 1, h, theme->chrome_bg);
+    canvas_fill_rect(c, ix, iy, iw, ih, theme->pre_bg);
+    canvas_fill_rect(c, ix, iy, iw, title_h, theme->chrome_bg);
+    canvas_fill_rect(c, ix, iy, iw, 1, theme->chrome_dim);
+    canvas_fill_rect(c, ix, iy + title_h - 1, iw, 1, theme->field_border);
+    if (ih > title_h) {
+        canvas_fill_rect(c, ix, iy + title_h, 1, ih - title_h, theme->pre_border);
+        canvas_fill_rect(c, ix + iw - 1, iy + title_h, 1, ih - title_h,
+                         theme->pre_border);
+        canvas_fill_rect(c, ix, iy + ih - 1, iw, 1, theme->pre_border);
+    }
+
+    int btn_w = LAYOUT_WINDOW_BUTTON_W;
+    int btn_h = LAYOUT_WINDOW_BUTTON_H;
+    if (btn_h > title_h - 4) {
+        btn_h = title_h - 4;
+    }
+    if (btn_h < 6) {
+        btn_h = 6;
+    }
+    int btn_y = iy + (title_h - btn_h) / 2;
+    int btn_right = ix + iw - LAYOUT_WINDOW_BUTTON_MARGIN;
+    int total_btn_w = 3 * btn_w + 2 * LAYOUT_WINDOW_BUTTON_GAP;
+    int btn_start = btn_right - total_btn_w;
+    int title_x = ix + LAYOUT_WINDOW_TITLE_PAD_X;
+    int title_right = btn_start - 4;
+    int title_w = title_right - title_x;
+    if (title_w > 0 && op->text != NULL && op->len > 0) {
+        struct canvas_clip title_saved;
+        canvas_get_clip(c, &title_saved);
+        canvas_intersect_clip(c, title_x, iy, title_w, title_h);
+        int baseline = iy + (title_h - f->line_height) / 2 + f->ascent;
+        font_draw_text(c, f, title_x, baseline, op->text, op->len,
+                       theme->chrome_text);
+        canvas_restore_clip(c, &title_saved);
+    }
+
+    static const char *const glyphs[3] = { "-", "[]", "x" };
+    for (int k = 0; k < 3; k++) {
+        int bx = btn_start + k * (btn_w + LAYOUT_WINDOW_BUTTON_GAP);
+        canvas_fill_rect(c, bx, btn_y, btn_w, btn_h, theme->button_bg);
+        canvas_fill_rect(c, bx, btn_y, btn_w, 1, theme->chrome_dim);
+        canvas_fill_rect(c, bx, btn_y, 1, btn_h, theme->chrome_dim);
+        canvas_fill_rect(c, bx, btn_y + btn_h - 1, btn_w, 1, theme->chrome_bg);
+        canvas_fill_rect(c, bx + btn_w - 1, btn_y, 1, btn_h, theme->chrome_bg);
+        canvas_rect(c, bx, btn_y, btn_w, btn_h, theme->button_border);
+        const char *glyph = glyphs[k];
+        int tw = font_text_width(f, glyph, -1);
+        int tx = bx + (btn_w - tw) / 2;
+        int baseline = btn_y + (btn_h - f->line_height) / 2 + f->ascent;
+        font_draw_text(c, f, tx, baseline, glyph, -1, theme->button_fg);
+    }
+    canvas_restore_clip(c, &saved);
+}
+
 static void draw_content(struct browser *b, struct canvas *c)
 {
     const struct ui_theme *theme = ui_theme_at(b->theme_index);
@@ -5073,6 +5165,11 @@ static void draw_content(struct browser *b, struct canvas *c)
                 continue;
             }
             draw_form_control(b, c, op, y);
+        } else if (op->type == OP_WINDOW) {
+            if (op->x + op->w <= cx0 || op->x >= cx1 || y + op->h <= cy0 || y >= cy1) {
+                continue;
+            }
+            draw_terminal_window(b, c, op, y);
         }
     }
 

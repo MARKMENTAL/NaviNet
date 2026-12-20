@@ -4,8 +4,10 @@
 #include "form/form.h"
 #include "image/image.h"
 #include "layout/layout.h"
+#include "html/html_parse.h"
 #include "platform/fb.h"
 #include "ui/browser.h"
+#include "ui/theme.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -497,9 +499,76 @@ static void test_fb_partial_present(void)
     DMFM_FREE(mem);
 }
 
+static void test_terminal_window_render(void)
+{
+    const char *html =
+        "<div class=\"terminal\"><div class=\"term-bar\">"
+        "<span class=\"term-title\">TERM1 Window</span>"
+        "<span class=\"win-controls\"><span class=\"win-btn min\">-</span>"
+        "<span class=\"win-btn max\">[]</span><span class=\"win-btn close\">x</span>"
+        "</span></div><div class=\"window-body\"><p>Window body text</p></div></div>";
+    struct document *doc = html_parse_document(html, strlen(html),
+                                               "https://example.test/term", "term");
+    assert(doc != NULL);
+    struct browser b;
+    browser_init(&b, doc, SCREEN_W, SCREEN_H);
+    int win_idx = -1;
+    for (int i = 0; i < b.layout.nops; i++) {
+        if (b.layout.ops[i].type == OP_WINDOW) {
+            win_idx = i;
+            break;
+        }
+    }
+    assert(win_idx >= 0);
+    const struct draw_op *win = &b.layout.ops[win_idx];
+    assert(strcmp(win->text, "TERM1 Window") == 0);
+    uint32_t *pixels = dmfm_calloc((size_t)SCREEN_W * SCREEN_H, sizeof(uint32_t));
+    assert(pixels != NULL);
+    struct canvas c;
+    canvas_init(&c, pixels, SCREEN_W, SCREEN_H);
+    browser_invalidate_all(&b);
+    browser_render(&b, &c);
+    int sy = b.viewport_y + win->y - b.scroll_y;
+    int title_h = win->font->line_height + 2 * LAYOUT_WINDOW_TITLE_PAD_Y;
+    int ix = win->x + LAYOUT_WINDOW_BORDER;
+    int iy = sy + LAYOUT_WINDOW_BORDER;
+    int iw = win->w - 2 * LAYOUT_WINDOW_BORDER;
+    const struct ui_theme *theme = ui_theme_default();
+    assert(pixels[(size_t)sy * SCREEN_W + (size_t)(win->x + win->w / 2)] ==
+           theme->field_border);
+    assert(pixels[(size_t)(iy + 2) * SCREEN_W + (size_t)(ix + 2)] ==
+           theme->chrome_bg);
+    int body_y = iy + title_h + LAYOUT_WINDOW_BODY_PAD + 2;
+    assert(pixels[(size_t)body_y * SCREEN_W + (size_t)(ix + 2)] == theme->pre_bg);
+    int btn_h = LAYOUT_WINDOW_BUTTON_H;
+    if (btn_h > title_h - 4) {
+        btn_h = title_h - 4;
+    }
+    int btn_start = ix + iw - LAYOUT_WINDOW_BUTTON_MARGIN -
+                    (3 * LAYOUT_WINDOW_BUTTON_W + 2 * LAYOUT_WINDOW_BUTTON_GAP);
+    int btn_y = iy + (title_h - btn_h) / 2;
+    assert(pixels[(size_t)btn_y * SCREEN_W + (size_t)btn_start] ==
+           theme->button_border);
+
+    int dracula = ui_theme_find("Dracula");
+    assert(dracula > 0);
+    b.theme_index = dracula;
+    browser_invalidate_all(&b);
+    browser_render(&b, &c);
+    theme = ui_theme_at(dracula);
+    assert(pixels[(size_t)(iy + 2) * SCREEN_W + (size_t)(ix + 2)] ==
+           theme->chrome_bg);
+    assert(pixels[(size_t)body_y * SCREEN_W + (size_t)(ix + 2)] == theme->pre_bg);
+    assert(pixels[(size_t)btn_y * SCREEN_W + (size_t)btn_start] ==
+           theme->button_border);
+    DMFM_FREE(pixels);
+    browser_free(&b);
+}
+
 int main(void)
 {
     test_render_equivalence();
+    test_terminal_window_render();
     test_fb_partial_present();
     printf("test_render: ok\n");
     return 0;

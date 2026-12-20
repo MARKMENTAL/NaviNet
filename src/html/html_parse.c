@@ -75,6 +75,11 @@ enum frame_kind {
     FRAME_TITLE,
     FRAME_SUPPRESS,
     FRAME_HEAD,
+    FRAME_TERMINAL,
+    FRAME_TERMINAL_BAR,
+    FRAME_TERMINAL_TITLE,
+    FRAME_TERMINAL_IGNORE,
+    FRAME_TERMINAL_BODY,
 };
 
 struct parse_frame {
@@ -94,6 +99,7 @@ struct parse_frame {
     struct table_row *row;
     struct table_cell *cell;
     struct form_control *control;
+    struct block *terminal;
     char *aux;
     bool flag;
 };
@@ -120,6 +126,9 @@ struct parser {
     bool button_pending;
     char textarea_buf[2048];
     size_t textarea_len;
+    char terminal_title[512];
+    size_t terminal_title_len;
+    bool terminal_title_pending;
 };
 
 static void pop_frame(struct parser *p);
@@ -461,6 +470,69 @@ static int parse_border_attr(bool present, const char *value)
         v = 20;
     }
     return v;
+}
+
+static bool class_has_token(const char *class_attr, const char *token)
+{
+    if (class_attr == NULL || token == NULL || token[0] == '\0') {
+        return false;
+    }
+    size_t tlen = strlen(token);
+    const char *p = class_attr;
+    while (*p != '\0') {
+        while (*p != '\0' && isspace((unsigned char)*p)) {
+            p++;
+        }
+        const char *start = p;
+        while (*p != '\0' && !isspace((unsigned char)*p)) {
+            p++;
+        }
+        if ((size_t)(p - start) == tlen && strncasecmp(start, token, tlen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool tok_has_class(const struct html_token *tok, const char *token)
+{
+    return tok != NULL && class_has_token(html_tok_attr(tok, "class"), token);
+}
+
+static struct parse_frame *nearest_terminal(struct parser *p)
+{
+    for (int i = p->nframes - 1; i >= 0; i--) {
+        if (p->frames[i].kind == FRAME_TERMINAL) {
+            return &p->frames[i];
+        }
+    }
+    return NULL;
+}
+
+static bool in_terminal_bar(struct parser *p)
+{
+    for (int i = p->nframes - 1; i >= 0; i--) {
+        if (p->frames[i].kind == FRAME_TERMINAL) {
+            return false;
+        }
+        if (p->frames[i].kind == FRAME_TERMINAL_BAR) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool in_terminal_title(struct parser *p)
+{
+    for (int i = p->nframes - 1; i >= 0; i--) {
+        if (p->frames[i].kind == FRAME_TERMINAL) {
+            return false;
+        }
+        if (p->frames[i].kind == FRAME_TERMINAL_TITLE) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static void resolve_link(struct builder *b, const struct html_token *tok,
@@ -1053,6 +1125,26 @@ static void close_frame(struct parser *p, struct parse_frame *fr)
     case FRAME_HEAD:
         p->head_active = false;
         break;
+    case FRAME_TERMINAL:
+        finish_block(b);
+        if (fr->terminal != NULL && p->terminal_title_len > 0) {
+            fr->terminal->terminal_title =
+                doc_strdup_len(p->doc, p->terminal_title, p->terminal_title_len);
+        }
+        b->target = fr->saved_target;
+        b->cur = fr->saved_cur;
+        b->pending_kind = fr->saved_pending;
+        b->in_pre = fr->saved_in_pre;
+        p->terminal_title_len = 0;
+        p->terminal_title_pending = false;
+        p->terminal_title[0] = '\0';
+        break;
+    case FRAME_TERMINAL_BODY:
+        finish_block(b);
+        break;
+    case FRAME_TERMINAL_BAR:
+    case FRAME_TERMINAL_TITLE:
+    case FRAME_TERMINAL_IGNORE:
     case FRAME_STYLE:
     default:
         break;
@@ -1200,6 +1292,53 @@ static void begin_block_dom(struct builder *b, struct parse_frame *fr,
             b->pending_element = dom;
         }
     }
+}
+
+static void open_terminal(struct parser *p, const struct html_token *tok)
+{
+    struct builder *b = &p->b;
+    auto_close_paragraph(p);
+    finish_block(b);
+    struct parse_frame *fr = push_frame(p, FRAME_TERMINAL, tok->name);
+    if (fr == NULL) {
+        return;
+    }
+    begin_block_dom(b, fr, tok);
+    struct block *win = parser_add_block(b, b->target, BLOCK_TERMINAL);
+    if (win == NULL) {
+        return;
+    }
+    if (b->pending_element != NULL) {
+        doc_block_assign_element(win, b->pending_element);
+        b->pending_element = NULL;
+    }
+    fr->terminal = win;
+    fr->saved_target = b->target;
+    fr->saved_cur = b->cur;
+    fr->saved_pending = b->pending_kind;
+    fr->saved_in_pre = b->in_pre;
+    fr->restore_layout = true;
+    b->target = &win->children;
+    b->cur = NULL;
+    b->pending_kind = BLOCK_P;
+    b->in_pre = false;
+    p->terminal_title_len = 0;
+    p->terminal_title_pending = false;
+    p->terminal_title[0] = '\0';
+}
+
+static void open_terminal_bar(struct parser *p, const struct html_token *tok)
+{
+    auto_close_paragraph(p);
+    finish_block(&p->b);
+    push_frame(p, FRAME_TERMINAL_BAR, tok->name);
+}
+
+static void open_terminal_body(struct parser *p, const struct html_token *tok)
+{
+    auto_close_paragraph(p);
+    finish_block(&p->b);
+    push_frame(p, FRAME_TERMINAL_BODY, tok->name);
 }
 
 static void open_block_common(struct parser *p, const struct html_token *tok,
@@ -1892,6 +2031,24 @@ static void handle_start(struct parser *p, const struct html_token *tok)
         handle_start_in_button(p, tok);
         return;
     }
+    if (in_terminal_bar(p)) {
+        if (strcmp(tag, "span") == 0 || strcmp(tag, "div") == 0) {
+            if (tok_has_class(tok, "term-title") && !in_terminal_title(p)) {
+                push_frame(p, FRAME_TERMINAL_TITLE, tag);
+                return;
+            }
+        }
+        if (strcmp(tag, "script") == 0 || strcmp(tag, "style") == 0 ||
+            strcmp(tag, "title") == 0 || strcmp(tag, "textarea") == 0) {
+            start_suppress(p, tok);
+            return;
+        }
+        if (is_void_tag(tag)) {
+            return;
+        }
+        push_frame(p, FRAME_TERMINAL_IGNORE, tag);
+        return;
+    }
     if (strcmp(tag, "head") == 0) {
         handle_head_start(p, tok);
         return;
@@ -2041,6 +2198,22 @@ static void handle_start(struct parser *p, const struct html_token *tok)
         open_block_common(p, tok, BLOCK_P, false, FRAME_BLOCK);
         return;
     }
+    if (strcmp(tag, "div") == 0) {
+        if (tok_has_class(tok, "terminal")) {
+            open_terminal(p, tok);
+            return;
+        }
+        if (nearest_terminal(p) != NULL) {
+            if (tok_has_class(tok, "term-bar")) {
+                open_terminal_bar(p, tok);
+                return;
+            }
+            if (tok_has_class(tok, "window-body")) {
+                open_terminal_body(p, tok);
+                return;
+            }
+        }
+    }
     if (closes_paragraph(tag)) {
         auto_close_paragraph(p);
     }
@@ -2166,6 +2339,14 @@ static void append_flat_bytes(char *buf, size_t cap, size_t *len, bool *pending,
 static void handle_text(struct parser *p, const char *text, size_t len)
 {
     if (p->overflow_depth > 0 || p->suppress_depth > 0) {
+        return;
+    }
+    if (in_terminal_bar(p)) {
+        if (in_terminal_title(p)) {
+            append_flat_bytes(p->terminal_title, sizeof(p->terminal_title),
+                              &p->terminal_title_len, &p->terminal_title_pending,
+                              text, len);
+        }
         return;
     }
     if (is_table_structural(p)) {

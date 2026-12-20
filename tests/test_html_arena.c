@@ -519,6 +519,65 @@ static void test_malformed_fuzz_documents(void)
     assert(after.live_bytes == before.live_bytes);
 }
 
+static void test_terminal_divs(void)
+{
+    const char *html =
+        "<html><body>"
+        "<div class=\"terminal\" id=\"win\">"
+        "<div class=\"term-bar\"><span class=\"term-title\">void@abyss:~/badge-vault "
+        "&mdash; ls -la</span><span class=\"win-controls\" aria-hidden=\"true\">"
+        "<span class=\"win-btn min\">-</span><span class=\"win-btn max\">[]</span>"
+        "<span class=\"win-btn close\">x</span></span></div>"
+        "<div class=\"window-body badge-wall\">"
+        "<img src=\"a.gif\" width=\"88\" height=\"31\">"
+        "<img src=\"b.gif\" width=\"88\" height=\"31\">"
+        "</div></div>"
+        "<div class=\"plain\">ordinary div</div>"
+        "</body></html>";
+    struct document *doc = html_parse_document(html, strlen(html),
+                                               "https://example.test/badges.html",
+                                               "badges");
+    assert(doc != NULL);
+    assert(doc->body.nblocks == 2);
+    struct block *win = &doc->body.blocks[0];
+    assert(win->kind == BLOCK_TERMINAL);
+    assert(win->terminal_title != NULL);
+    assert(strcmp(win->terminal_title,
+                  "void@abyss:~/badge-vault \xE2\x80\x94 ls -la") == 0);
+    assert(win->children.nblocks >= 1);
+    int images = 0;
+    for (int i = 0; i < win->children.nblocks; i++) {
+        struct block *b = &win->children.blocks[i];
+        for (int r = 0; r < b->nruns; r++) {
+            if (b->runs[r].image != NULL) {
+                images++;
+            }
+        }
+    }
+    assert(images == 2);
+    char *text = document_text(doc);
+    assert(strstr(text, "ordinary div") != NULL);
+    assert(strstr(text, "win-btn") == NULL);
+    assert(strstr(text, "void@abyss") == NULL);
+    DMFM_FREE(text);
+    struct dom_element *el = doc_get_element_by_dom_id(doc, "win");
+    assert(el != NULL && doc_element_block(doc, el) == win);
+    assert(doc->body.blocks[1].kind == BLOCK_P);
+    doc_free(doc);
+
+    /* Multi-class terminal and missing chrome fall back to an empty title with
+       content still collected in the window body. */
+    const char *simple =
+        "<div class=\"box terminal wide\"><p>inside</p></div>";
+    doc = html_parse_document(simple, strlen(simple), "https://example.test/x", "x");
+    assert(doc != NULL && doc->body.nblocks == 1);
+    win = &doc->body.blocks[0];
+    assert(win->kind == BLOCK_TERMINAL);
+    assert(win->terminal_title == NULL);
+    assert(win->children.nblocks >= 1);
+    doc_free(doc);
+}
+
 int main(void)
 {
     struct dmfm_stats base;
@@ -528,6 +587,7 @@ int main(void)
     test_implicit_close_table_form_controls();
     test_scripts_and_malformed_limits();
     test_malformed_fuzz_documents();
+    test_terminal_divs();
     struct dmfm_stats end;
     dmfm_get_stats(&end);
     assert(end.live_blocks == base.live_blocks);

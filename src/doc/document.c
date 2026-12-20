@@ -85,6 +85,7 @@ static void block_clear(struct block *block)
     block->children.nblocks = 0;
     block->children.capacity = 0;
     block->table = NULL;
+    block->terminal_title = NULL;
     if (arena == NULL) {
         dmfm_memset(block, 0, sizeof(*block));
     } else {
@@ -901,8 +902,9 @@ bool doc_element_set_text(struct document *doc, struct dom_element *element,
     block_list_free(&block->children);
     table_free(block->table);
     block->table = NULL;
-    if (block->kind == BLOCK_CONTAINER) {
+    if (block->kind == BLOCK_CONTAINER || block->kind == BLOCK_TERMINAL) {
         block->kind = BLOCK_P;
+        block->terminal_title = NULL;
     }
     const char *src = text != NULL ? text : "";
     const char *copy = doc_strdup_len(doc, src, strlen(src));

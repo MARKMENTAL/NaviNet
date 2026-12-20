@@ -31,12 +31,22 @@ struct layout_options {
     const struct ui_theme *theme;
 };
 
+#define LAYOUT_WINDOW_BORDER 2
+#define LAYOUT_WINDOW_TITLE_PAD_X 8
+#define LAYOUT_WINDOW_TITLE_PAD_Y 4
+#define LAYOUT_WINDOW_BODY_PAD 8
+#define LAYOUT_WINDOW_BUTTON_W 16
+#define LAYOUT_WINDOW_BUTTON_H 14
+#define LAYOUT_WINDOW_BUTTON_GAP 3
+#define LAYOUT_WINDOW_BUTTON_MARGIN 5
+
 enum op_type {
     OP_TEXT = 0,
     OP_RECT,
     OP_HLINE,
     OP_IMAGE,
     OP_CONTROL,
+    OP_WINDOW,
 };
 
 struct draw_op {

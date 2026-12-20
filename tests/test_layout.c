@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static int count_text_ops(const struct layout *l)
 {
@@ -115,6 +116,39 @@ int main(void)
             }
         }
     }
+    layout_free(&l);
+    doc_free(doc);
+
+    /* Terminal blocks render an OP_WINDOW around padded child content. */
+    doc = doc_create("terminal", "navinet://test");
+    struct block *win = doc_add_block(doc, BLOCK_TERMINAL);
+    win->terminal_title = "void@abyss:~/badge-vault";
+    struct block *inside = block_list_add(&win->children, BLOCK_P);
+    block_add_run(inside, "inside the window", STYLE_BODY);
+    layout_init(&l);
+    layout_document(doc, 10, 0, 300, &l);
+    int saw_window = 0;
+    for (int i = 0; i < l.nops; i++) {
+        if (l.ops[i].type == OP_WINDOW) {
+            saw_window++;
+            assert(strcmp(l.ops[i].text, "void@abyss:~/badge-vault") == 0);
+            assert(l.ops[i].x == 10 && l.ops[i].w == 300);
+            assert(l.ops[i].y >= 0);
+            assert(l.ops[i].h > 2 * LAYOUT_WINDOW_BORDER +
+                                      2 * LAYOUT_WINDOW_BODY_PAD);
+            int child_found = 0;
+            for (int j = 0; j < l.nops; j++) {
+                if (l.ops[j].type == OP_TEXT && l.ops[j].len > 0) {
+                    assert(l.ops[j].x >= l.ops[i].x + LAYOUT_WINDOW_BORDER +
+                                              LAYOUT_WINDOW_BODY_PAD);
+                    assert(l.ops[j].y > l.ops[i].y + LAYOUT_WINDOW_BORDER);
+                    child_found++;
+                }
+            }
+            assert(child_found > 0);
+        }
+    }
+    assert(saw_window == 1);
     layout_free(&l);
     doc_free(doc);
 
