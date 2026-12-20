@@ -7,7 +7,9 @@
 #include "platform/stackless.h"
 #include "form/form.h"
 #include "ui/browser.h"
+#include "ui/theme.h"
 
+#include <X11/StringDefs.h>
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -17,6 +19,8 @@
 #include <Xm/Form.h>
 #include <Xm/Label.h>
 #include <Xm/MessageB.h>
+#include <Xm/Manager.h>
+#include <Xm/Primitive.h>
 #include <Xm/PushB.h>
 #include <Xm/RowColumn.h>
 #include <Xm/ScrollBar.h>
@@ -97,7 +101,22 @@ struct desktop_ui {
     bool surface_ready;
     unsigned long bg;
     Pixmap icons[15];
+    Pixmap logo_pixmap;
     Widget tool_buttons[16];
+    int tool_icons[16];
+    int shown_theme;
+    uint32_t theme_bg_rgb;
+    uint32_t theme_fg_rgb;
+    unsigned long bg_pix;
+    unsigned long fg_pix;
+    unsigned long dim_pix;
+    unsigned long accent_pix;
+    unsigned long field_bg_pix;
+    unsigned long field_border_pix;
+    unsigned long scroll_track_pix;
+    unsigned long scroll_thumb_pix;
+    unsigned long top_pix;
+    unsigned long bottom_pix;
 
     char shown_url[BROWSER_URL_MAX];
     char shown_status[256];
@@ -161,6 +180,9 @@ static void ui_schedule_job(struct desktop_ui *ui);
 static void ui_focus_later(struct desktop_ui *ui, Widget w);
 static void ui_sync_and_render(struct desktop_ui *ui);
 static void ui_refresh_chrome(struct desktop_ui *ui);
+static void ui_apply_theme(struct desktop_ui *ui);
+static void ui_create_icons(struct desktop_ui *ui, uint32_t bg_rgb, uint32_t fg_rgb);
+static void theme_apply_widget(Widget w, struct desktop_ui *ui);
 static void ui_render(struct desktop_ui *ui);
 static void ui_perform_action(struct desktop_ui *ui, int action);
 static void shell_key_cb(Widget w, XtPointer client, XEvent *ev, Boolean *cont);
@@ -532,8 +554,130 @@ static void ui_update_scrollbar(struct desktop_ui *ui)
     ui->shown_max = max;
 }
 
+
+static void ui_create_icons(struct desktop_ui *ui, uint32_t bg_rgb, uint32_t fg_rgb)
+{
+    for (int i = 0; i <= DESKTOP_ICON_OFFLINE; i++) {
+        if (ui->icons[i] != 0) {
+            XFreePixmap(ui->dpy, ui->icons[i]);
+            ui->icons[i] = 0;
+        }
+    }
+    for (int i = 0; i <= DESKTOP_ICON_OFFLINE; i++) {
+        ui->icons[i] = desktop_icon_create(ui->dpy, ui->screen, (enum desktop_icon)i,
+                                           bg_rgb, fg_rgb);
+    }
+    if (ui->logo_pixmap != 0) {
+        XFreePixmap(ui->dpy, ui->logo_pixmap);
+        ui->logo_pixmap = 0;
+    }
+    ui->logo_pixmap = desktop_logo_create(ui->dpy, ui->screen, bg_rgb);
+    if (ui->logo_label != NULL && ui->logo_pixmap != 0) {
+        XtVaSetValues(ui->logo_label, XmNlabelPixmap, ui->logo_pixmap, NULL);
+    }
+    for (int action = 0; action < 16; action++) {
+        Widget button = ui->tool_buttons[action];
+        int icon = ui->tool_icons[action];
+        if (button != NULL && icon >= 0 && icon <= DESKTOP_ICON_OFFLINE &&
+            ui->icons[icon] != 0) {
+            XtVaSetValues(button, XmNlabelPixmap, ui->icons[icon], NULL);
+        }
+    }
+    XFlush(ui->dpy);
+}
+
+static void theme_apply_widget(Widget w, struct desktop_ui *ui)
+{
+    if (w == NULL || w == ui->drawing) {
+        return;
+    }
+    bool is_field = XtIsSubclass(w, xmTextFieldWidgetClass) ||
+                    XtIsSubclass(w, xmTextWidgetClass);
+    bool is_scroll = XtIsSubclass(w, xmScrollBarWidgetClass);
+    bool is_button = XtIsSubclass(w, xmPushButtonWidgetClass) ||
+                     XtIsSubclass(w, xmCascadeButtonWidgetClass);
+    bool is_label = XtIsSubclass(w, xmLabelWidgetClass);
+    bool is_sep = XtIsSubclass(w, xmSeparatorWidgetClass);
+    if (is_field) {
+        XtVaSetValues(w, XmNbackground, ui->field_bg_pix, XmNforeground, ui->fg_pix,
+                      XmNhighlightColor, ui->accent_pix, XmNtopShadowColor,
+                      ui->field_border_pix, XmNbottomShadowColor, ui->bottom_pix,
+                      NULL);
+    } else if (is_scroll) {
+        XtVaSetValues(w, XmNbackground, ui->scroll_thumb_pix, XmNforeground,
+                      ui->fg_pix, XmNtroughColor, ui->scroll_track_pix,
+                      XmNtopShadowColor, ui->top_pix, XmNbottomShadowColor,
+                      ui->bottom_pix, XmNhighlightColor, ui->accent_pix, NULL);
+    } else if (is_button) {
+        XtVaSetValues(w, XmNbackground, ui->bg_pix, XmNforeground, ui->fg_pix,
+                      XmNtopShadowColor, ui->top_pix, XmNbottomShadowColor,
+                      ui->bottom_pix, XmNselectColor, ui->accent_pix,
+                      XmNarmColor, ui->accent_pix, XmNhighlightColor,
+                      ui->accent_pix, NULL);
+    } else if (is_label) {
+        unsigned long fg = (w == ui->security_label) ? ui->accent_pix : ui->fg_pix;
+        XtVaSetValues(w, XmNbackground, ui->bg_pix, XmNforeground, fg,
+                      XmNtopShadowColor, ui->top_pix, XmNbottomShadowColor,
+                      ui->bottom_pix, NULL);
+    } else if (is_sep) {
+        XtVaSetValues(w, XmNbackground, ui->bg_pix, XmNforeground, ui->dim_pix,
+                      XmNtopShadowColor, ui->top_pix, XmNbottomShadowColor,
+                      ui->bottom_pix, NULL);
+    } else if (XmIsManager(w)) {
+        XtVaSetValues(w, XmNbackground, ui->bg_pix, XmNforeground, ui->fg_pix,
+                      NULL);
+    } else if (XmIsPrimitive(w)) {
+        XtVaSetValues(w, XmNbackground, ui->bg_pix, XmNforeground, ui->fg_pix,
+                      XmNtopShadowColor, ui->top_pix, XmNbottomShadowColor,
+                      ui->bottom_pix, NULL);
+    }
+    if (XtIsComposite(w)) {
+        Cardinal n = 0;
+        Widget *kids = NULL;
+        XtVaGetValues(w, XtNchildren, &kids, XtNnumChildren, &n, NULL);
+        for (Cardinal i = 0; i < n; i++) {
+            theme_apply_widget(kids[i], ui);
+        }
+    }
+}
+
+static void ui_apply_theme(struct desktop_ui *ui)
+{
+    int index = browser_theme_index(ui->browser);
+    const struct ui_theme *theme = ui_theme_at(index);
+    ui->theme_bg_rgb = theme->chrome_bg;
+    ui->theme_fg_rgb = theme->chrome_text;
+    ui->bg_pix = desktop_color_alloc(ui->dpy, ui->screen, theme->chrome_bg);
+    ui->fg_pix = desktop_color_alloc(ui->dpy, ui->screen, theme->chrome_text);
+    ui->dim_pix = desktop_color_alloc(ui->dpy, ui->screen, theme->chrome_dim);
+    ui->accent_pix = desktop_color_alloc(ui->dpy, ui->screen, theme->chrome_accent);
+    ui->field_bg_pix = desktop_color_alloc(ui->dpy, ui->screen, theme->field_bg);
+    ui->field_border_pix = desktop_color_alloc(ui->dpy, ui->screen, theme->field_border);
+    ui->scroll_track_pix = desktop_color_alloc(ui->dpy, ui->screen, theme->scroll_track);
+    ui->scroll_thumb_pix = desktop_color_alloc(ui->dpy, ui->screen, theme->scroll_thumb);
+    ui->top_pix = desktop_color_alloc(ui->dpy, ui->screen, theme->chrome_bg2);
+    ui->bottom_pix = ui->dim_pix;
+    ui->bg = ui->bg_pix;
+    theme_apply_widget(ui->root, ui);
+    if (ui->find_dialog != NULL) {
+        theme_apply_widget(ui->find_dialog, ui);
+    }
+    if (ui->edit_dialog != NULL) {
+        theme_apply_widget(ui->edit_dialog, ui);
+    }
+    if (ui->message_dialog != NULL) {
+        theme_apply_widget(ui->message_dialog, ui);
+    }
+    ui_create_icons(ui, ui->theme_bg_rgb, ui->theme_fg_rgb);
+    ui->shown_theme = index;
+}
+
 static void ui_refresh_chrome(struct desktop_ui *ui)
 {
+    int theme_index = browser_theme_index(ui->browser);
+    if (theme_index != ui->shown_theme) {
+        ui_apply_theme(ui);
+    }
     const char *url = browser_document_url(ui->browser);
     const char *title = browser_document_title(ui->browser);
     const char *status = browser_status_text(ui->browser);
@@ -681,6 +825,7 @@ static Widget add_tool_button(Widget toolbar, const char *name, const char *labe
         NULL);
     if (action >= 0 && action < 16) {
         ui->tool_buttons[action] = button;
+        ui->tool_icons[action] = (int)icon;
     }
     return button;
 }
@@ -739,6 +884,7 @@ static void show_message(struct desktop_ui *ui, const char *title, const char *m
                   XmNmessageString,
                   XmStringCreateLocalized((String)message), NULL);
     XtAddCallback(dialog, XmNokCallback, close_message_cb, ui);
+    theme_apply_widget(dialog, ui);
     XtManageChild(dialog);
 }
 
@@ -777,6 +923,7 @@ static void ui_show_edit_dialog(struct desktop_ui *ui, struct form_control *cont
                       XmNcolumns, 40, NULL);
         XtManageChild(ui->edit_text);
         XtAddEventHandler(ui->edit_text, KeyPressMask, False, text_key_cb, ui);
+        theme_apply_widget(dialog, ui);
     }
     char label[200];
     const char *name = (control->name != NULL && control->name[0] != '\0')
@@ -826,6 +973,7 @@ static void ui_show_find_dialog(struct desktop_ui *ui)
             XmATTACH_WIDGET, XmNtopWidget, buttons, XmNleftAttachment,
             XmATTACH_FORM, XmNrightAttachment, XmATTACH_FORM, XmNtopOffset, 6,
             XmNleftOffset, 8, XmNrightOffset, 8, NULL);
+        theme_apply_widget(dialog, ui);
     }
     XtManageChild(ui->find_dialog);
     XtSetKeyboardFocus(ui->find_dialog, ui->find_text);
@@ -1424,7 +1572,7 @@ static void build_location_row(struct desktop_ui *ui)
         XmATTACH_FORM, XmNleftOffset, 6, NULL);
     ui->logo_label = XtVaCreateManagedWidget(
         "logo", xmLabelWidgetClass, ui->location_form, XmNlabelType, XmPIXMAP,
-        XmNlabelPixmap, ui->icons[DESKTOP_ICON_LOGO], XmNrightAttachment,
+        XmNlabelPixmap, ui->logo_pixmap, XmNrightAttachment,
         XmATTACH_FORM, XmNtopAttachment, XmATTACH_FORM, XmNbottomAttachment,
         XmATTACH_FORM, XmNrightOffset, 6, NULL);
     ui->go_button = make_push(ui->location_form, "go", "Go", ACT_GO, ui);
@@ -1533,32 +1681,24 @@ int desktop_motif_run(struct desktop_controller *dc, struct browser *browser,
     ui.dpy = XtDisplay(ui.shell);
     ui.screen = XScreenNumberOfScreen(XtScreen(ui.shell));
     ui.root = XtVaCreateManagedWidget("root", xmFormWidgetClass, ui.shell, NULL);
-    XtVaGetValues(ui.root, XmNbackground, &ui.bg, NULL);
+    for (int i = 0; i < 16; i++) {
+        ui.tool_icons[i] = -1;
+    }
     if (desktop_surface_init(&ui.surface, ui.dpy, ui.screen) != 0) {
         XtDestroyWidget(ui.shell);
         XtDestroyApplicationContext(ui.app);
         return 1;
     }
-    ui.icons[DESKTOP_ICON_BACK] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_BACK, ui.bg);
-    ui.icons[DESKTOP_ICON_FORWARD] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_FORWARD, ui.bg);
-    ui.icons[DESKTOP_ICON_RELOAD] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_RELOAD, ui.bg);
-    ui.icons[DESKTOP_ICON_HOME] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_HOME, ui.bg);
-    ui.icons[DESKTOP_ICON_SEARCH] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_SEARCH, ui.bg);
-    ui.icons[DESKTOP_ICON_START] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_START, ui.bg);
-    ui.icons[DESKTOP_ICON_BOOKMARKS] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_BOOKMARKS, ui.bg);
-    ui.icons[DESKTOP_ICON_DOWNLOAD] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_DOWNLOAD, ui.bg);
-    ui.icons[DESKTOP_ICON_STOP] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_STOP, ui.bg);
-    ui.icons[DESKTOP_ICON_SECURITY] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_SECURITY, ui.bg);
-    ui.icons[DESKTOP_ICON_SETTINGS] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_SETTINGS, ui.bg);
-    ui.icons[DESKTOP_ICON_PLAYGROUND] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_PLAYGROUND, ui.bg);
-    ui.icons[DESKTOP_ICON_OFFLINE] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_OFFLINE, ui.bg);
-    ui.icons[DESKTOP_ICON_LOGO] = desktop_icon_create(ui.dpy, ui.screen, DESKTOP_ICON_LOGO, ui.bg);
+    const struct ui_theme *initial_theme =
+        ui_theme_at(browser_theme_index(browser));
+    ui_create_icons(&ui, initial_theme->chrome_bg, initial_theme->chrome_text);
 
     build_menus(&ui);
     build_toolbar(&ui);
     build_location_row(&ui);
     build_personal_bar(&ui);
     build_page_area(&ui);
+    ui_apply_theme(&ui);
     XtAddEventHandler(ui.shell, KeyPressMask, False, shell_key_cb, &ui);
     XtAddEventHandler(ui.shell, NoEventMask, True, wm_delete_cb, &ui);
     XtRealizeWidget(ui.shell);
@@ -1587,6 +1727,14 @@ int desktop_motif_run(struct desktop_controller *dc, struct browser *browser,
         ui.frame_timer = 0;
     }
     desktop_clipboard_free(&ui.clipboard);
+    for (int i = 0; i <= DESKTOP_ICON_OFFLINE; i++) {
+        if (ui.icons[i] != 0) {
+            XFreePixmap(ui.dpy, ui.icons[i]);
+        }
+    }
+    if (ui.logo_pixmap != 0) {
+        XFreePixmap(ui.dpy, ui.logo_pixmap);
+    }
     desktop_surface_free(&ui.surface);
     XtDestroyWidget(ui.shell);
     XtDestroyApplicationContext(ui.app);

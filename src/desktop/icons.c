@@ -1,7 +1,25 @@
 #include "desktop/icons.h"
 
+#include "ui/chrome_logo_data.h"
+
+#include "platform/dmfm.h"
+
 #include <X11/Xutil.h>
 #include <string.h>
+
+unsigned long desktop_color_alloc(Display *dpy, int screen, uint32_t rgb)
+{
+    XColor color;
+    dmfm_memset(&color, 0, sizeof(color));
+    color.red = (unsigned short)(((rgb >> 16) & 0xffu) * 257u);
+    color.green = (unsigned short)(((rgb >> 8) & 0xffu) * 257u);
+    color.blue = (unsigned short)((rgb & 0xffu) * 257u);
+    color.flags = DoRed | DoGreen | DoBlue;
+    if (XAllocColor(dpy, DefaultColormap(dpy, screen), &color)) {
+        return color.pixel;
+    }
+    return rgb < 0x00808080u ? BlackPixel(dpy, screen) : WhitePixel(dpy, screen);
+}
 
 static unsigned long icon_color(Display *dpy, int screen, const char *name,
                                 unsigned long fallback)
@@ -20,7 +38,7 @@ static void fill_poly(Display *dpy, Drawable d, GC gc, XPoint *pts, int n)
 }
 
 Pixmap desktop_icon_create(Display *dpy, int screen, enum desktop_icon icon,
-                           unsigned long background)
+                           uint32_t background_rgb, uint32_t foreground_rgb)
 {
     if (dpy == NULL) {
         return 0;
@@ -29,10 +47,11 @@ Pixmap desktop_icon_create(Display *dpy, int screen, enum desktop_icon icon,
     int depth = DefaultDepth(dpy, screen);
     Pixmap pm = XCreatePixmap(dpy, root, 24, 24, (unsigned int)depth);
     GC gc = XCreateGC(dpy, pm, 0, NULL);
+    unsigned long background = desktop_color_alloc(dpy, screen, background_rgb);
     XSetForeground(dpy, gc, background);
     XFillRectangle(dpy, pm, gc, 0, 0, 24, 24);
 
-    unsigned long black = icon_color(dpy, screen, "#000000", BlackPixel(dpy, screen));
+    unsigned long black = desktop_color_alloc(dpy, screen, foreground_rgb);
     unsigned long white = icon_color(dpy, screen, "#ffffff", WhitePixel(dpy, screen));
     unsigned long green = icon_color(dpy, screen, "#168a3a", background);
     unsigned long dgreen = icon_color(dpy, screen, "#0b5a24", green);
@@ -177,22 +196,47 @@ Pixmap desktop_icon_create(Display *dpy, int screen, enum desktop_icon icon,
         XDrawRectangle(dpy, pm, gc, 3, 5, 8, 4);
         XDrawRectangle(dpy, pm, gc, 3, 7, 18, 13);
         break;
-    case DESKTOP_ICON_LOGO:
-        XSetForeground(dpy, gc, blue);
-        XFillRectangle(dpy, pm, gc, 1, 1, 22, 22);
-        XSetForeground(dpy, gc, teal);
-        XFillRectangle(dpy, pm, gc, 3, 3, 18, 18);
-        XSetForeground(dpy, gc, white);
-        XDrawLine(dpy, pm, gc, 7, 19, 7, 5);
-        XDrawLine(dpy, pm, gc, 7, 5, 17, 19);
-        XDrawLine(dpy, pm, gc, 17, 19, 17, 5);
-        XDrawLine(dpy, pm, gc, 8, 19, 8, 7);
-        XDrawLine(dpy, pm, gc, 16, 17, 16, 5);
-        XSetForeground(dpy, gc, yellow);
-        XDrawLine(dpy, pm, gc, 4, 4, 19, 4);
-        break;
     default:
         break;
+    }
+    XFreeGC(dpy, gc);
+    return pm;
+}
+
+Pixmap desktop_logo_create(Display *dpy, int screen, uint32_t background_rgb)
+{
+    if (dpy == NULL) {
+        return 0;
+    }
+    Window root = RootWindow(dpy, screen);
+    int depth = DefaultDepth(dpy, screen);
+    int size = CHROME_LOGO_SIZE;
+    Pixmap pm = XCreatePixmap(dpy, root, (unsigned int)size, (unsigned int)size,
+                              (unsigned int)depth);
+    GC gc = XCreateGC(dpy, pm, 0, NULL);
+    unsigned long bg = desktop_color_alloc(dpy, screen, background_rgb);
+    XSetForeground(dpy, gc, bg);
+    XFillRectangle(dpy, pm, gc, 0, 0, (unsigned int)size, (unsigned int)size);
+    uint32_t br = (background_rgb >> 16) & 0xffu;
+    uint32_t bgc = (background_rgb >> 8) & 0xffu;
+    uint32_t bb = background_rgb & 0xffu;
+    for (int y = 0; y < size; y++) {
+        for (int x = 0; x < size; x++) {
+            uint32_t src = chrome_logo_pixels[y * size + x];
+            uint32_t alpha = (src >> 24) & 0xffu;
+            if (alpha == 0) {
+                continue;
+            }
+            uint32_t sr = (src >> 16) & 0xffu;
+            uint32_t sg = (src >> 8) & 0xffu;
+            uint32_t sb = src & 0xffu;
+            uint32_t r = (sr * alpha + br * (255u - alpha)) / 255u;
+            uint32_t g = (sg * alpha + bgc * (255u - alpha)) / 255u;
+            uint32_t b = (sb * alpha + bb * (255u - alpha)) / 255u;
+            XSetForeground(dpy, gc, desktop_color_alloc(dpy, screen,
+                                                       (r << 16) | (g << 8) | b));
+            XDrawPoint(dpy, pm, gc, x, y);
+        }
     }
     XFreeGC(dpy, gc);
     return pm;

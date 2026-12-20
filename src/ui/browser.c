@@ -4825,6 +4825,11 @@ enum text_size_mode browser_text_size(const struct browser *b)
     return b != NULL ? b->text_size : TEXT_SIZE_NORMAL;
 }
 
+int browser_theme_index(const struct browser *b)
+{
+    return b != NULL ? b->theme_index : 0;
+}
+
 void browser_render(struct browser *b, struct canvas *c)
 {
     (void)browser_render_damage(b, c, NULL, 0);

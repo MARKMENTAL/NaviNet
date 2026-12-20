@@ -65,6 +65,7 @@ static void test_desktop_browser_api(void)
     struct browser b;
     browser_init_desktop(&b, doc, 320, 240);
     assert(browser_is_desktop(&b));
+    assert(browser_theme_index(&b) == 0);
     assert(b.viewport_x == 0 && b.viewport_y == 0);
     assert(b.viewport_w == 320 && b.viewport_h == 240);
 

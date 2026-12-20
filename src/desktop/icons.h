@@ -2,6 +2,7 @@
 #define NAVINET_DESKTOP_ICONS_H
 
 #include <X11/Xlib.h>
+#include <stdint.h>
 
 enum desktop_icon {
     DESKTOP_ICON_BACK = 0,
@@ -17,10 +18,11 @@ enum desktop_icon {
     DESKTOP_ICON_SETTINGS,
     DESKTOP_ICON_PLAYGROUND,
     DESKTOP_ICON_OFFLINE,
-    DESKTOP_ICON_LOGO,
 };
 
+unsigned long desktop_color_alloc(Display *dpy, int screen, uint32_t rgb);
 Pixmap desktop_icon_create(Display *dpy, int screen, enum desktop_icon icon,
-                           unsigned long background);
+                           uint32_t background_rgb, uint32_t foreground_rgb);
+Pixmap desktop_logo_create(Display *dpy, int screen, uint32_t background_rgb);
 
 #endif

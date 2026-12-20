@@ -271,5 +271,6 @@ int browser_history_count(const struct browser *b);
 int browser_history_index(const struct browser *b);
 const char *browser_history_url(const struct browser *b, int index);
 enum text_size_mode browser_text_size(const struct browser *b);
+int browser_theme_index(const struct browser *b);
 
 #endif
