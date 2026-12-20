@@ -907,6 +907,20 @@ dynamically; vendor everything else statically.
   Download to XDG dir, and 640×480 resize relayout. Desktop limitations: no printing, clipboard copy cap ~200 KB, same
   bounded HTML 3.2/CSS-free engine limits, offline/internal loads synchronous;
   details in `docs/DESKTOP.md` and screenshot `docs/desktop.png`.
+- AGIF1 animated GIF support: `struct image` now owns optional `image_frame`
+  arrays (`pixels` + `delay_ms`), animation playback fields (`current_frame`,
+  `loop_count` where 0 is infinite, `loops_done`, `next_frame_at`, `animated`,
+  `animation_done`) and `image_decoded_bytes()`/`image_animation_tick()`/
+  `image_unload()`. `image_gif.c` decodes bounded multi-frame GIFs with per-frame
+  delays, transparency, local palettes, frame offsets/interlacing, disposal
+  1/2/3 compositing, and `NETSCAPE2.0` loop metadata, capped at 64 frames / 8 MB
+  decoded frames (extra frames stop cleanly; single-frame GIFs keep the old
+  path). Loaders count animated bytes against the 8 MB page image budget;
+  `browser_tick()` advances visible document images in page, desktop and viewer
+  paths and damages image ops/viewer viewport. `test_stream_image` covers
+  animation decode, disposal/transparency/interlace, loop timing/stop, frame and
+  byte caps, truncated cleanup, offline loader frames, inline/desktop/viewer
+  animation ticks and incremental render equivalence.
 - MSCI4 OSK viewport and X-delete selection: while the OSK is open,
   `browser_sync_viewport_for_osk()` reserves `OSK_PANEL_H` so `viewport_h`
   becomes the visible page area above the keyboard and restores the full height

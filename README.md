@@ -55,7 +55,7 @@ NaviNet keeps settings, bookmarks, screenshots and logs under `NaviNet/data/`. D
 
 - **Retro HTML rendering** — direct-to-arena HTML 3.2 tokenizer/parser (no vendored parser), headings, paragraphs, lists, preformatted text, rules, centered blocks, colors, links, `<base>`, inline styles and images.
 - **Tables** — colspan/rowspan, captions, borders, cell spacing and padding, alignment, backgrounds, width attributes and nested tables.
-- **Images** — streaming bounded PNG, JPEG, GIF and BMP decoding with inline screen-sized and viewer 1.5 MP pixel caps that preserve natural dimensions for layout and zoom; scaling, borders, floats, alt fallback and an images on/off setting; direct image URLs open a zoomable, pannable viewer.
+- **Images** — streaming bounded PNG, JPEG, GIF (including animated GIFs with disposal/transparency/loops) and BMP decoding with inline screen-sized and viewer 1.5 MP pixel caps that preserve natural dimensions for layout and zoom; scaling, borders, floats, alt fallback and an images on/off setting; direct image URLs open a zoomable, pannable viewer.
 - **Forms** — text, password, textarea, checkbox, radio, select, submit, reset, button and image controls, edited with the on-screen keyboard; GET and POST submission.
 - **HTTPS and networking** — HTTP/1.1 with redirects, chunked transfers, TLS 1.2/1.3, a bundled CA store, and a small in-memory session cookie jar.
 - **Responsive loading** — network page/script/image fetches and downloads run cooperatively on stackless tasks, so input, timers, scrolling and rendering stay responsive; `SELECT + START` stops loading or cancels a download.

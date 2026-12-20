@@ -481,4 +481,11 @@ statically linked; only libc/libm/libpthread should be dynamic.
   selections, no-selection X cancel and MENU cancel; `test_render` covers
   viewport transitions and incremental redraw equivalence for address/find/form
   OSK editing.
+- AGIF1 verification: clean host/ARM/desktop/package builds with no warnings;
+  all 31 host suites pass normal and with `NAVINET_DMFM_GUARD=1`;
+  `make desktop-smoke` and `make host-smoke` pass. `test_stream_image` covers
+  animated GIF frame/delay/loop decoding, disposal 1/2/3, transparency, local
+  palettes, interlacing, frame/byte caps, truncated cleanup, offline loader
+  frames, inline/desktop/viewer animation ticks and incremental render
+  equivalence.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).
