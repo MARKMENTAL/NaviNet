@@ -105,6 +105,7 @@ HTTP/2, authentication, media, tabs, SVG, progressive page reveal.
 | 18 | done | TERM1 terminal div windows — parse div.terminal/term-bar/term-title/window-body, render theme-aware Motif window chrome around child content |
 | 19 | done | TERM2 terminal window button glyphs — square clipped controls, ink-metric centering, Nerd U+F51D maximize glyph with vector fallback |
 | 20 | done | TERM3 mwm-style terminal chrome — beveled resize matte, left Options button, centered truncated title rail, right Minimize/Maximize controls |
+| 21 | done | TERM4 pure-geometry mwm controls — nested beveled inner squares for Minimize (tiny dot) and Maximize (larger boss), no glyphs/bitmaps |
 
 ## Planned controls
 

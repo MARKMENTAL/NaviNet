@@ -909,7 +909,25 @@ dynamically; vendor everything else statically.
   Download to XDG dir, and 640×480 resize relayout. Desktop limitations: no printing, clipboard copy cap ~200 KB, same
   bounded HTML 3.2/CSS-free engine limits, offline/internal loads synchronous;
   details in `docs/DESKTOP.md` and screenshot `docs/desktop.png`.
-- TERM3 mwm-style terminal chrome: terminal windows now render a chiseled Motif
+- TERM4 pure-geometry mwm controls: terminal window Minimize and Maximize
+  controls are now drawn strictly as nested beveled rectangles with no font
+  glyph or bitmap dependency. `layout_window_button_well()`,
+  `layout_window_maximize_inner_size()` and
+  `layout_window_minimize_inner_size()` scale centered inner squares from the
+  button box: Minimize renders a tiny centered raised square/dot (4x4 on normal
+  18x18 controls), Maximize a larger centered raised square (8x8), each with a
+  clean matte collar between the outer button housing and the inner square.
+  `draw_terminal_beveled_square()` draws theme-derived light top/left and dark
+  bottom/right bevel lines around a `button_bg` face and includes a pressed
+  polarity/1px shift parameter reserved for future interactivity; decorative
+  controls render the raised state only. Options keeps its three stacked
+  vector bars. `test_render` checks exact inner-square geometry, collar/bevel
+  polarity, strict well containment, Nerd-font independence, title/truncation
+  and theme colors; `test_layout` checks the inner-size helpers. Live
+  badge-gallery verification confirmed the nested-bevel controls and all 29
+  images loaded.
+- TERM3 mwm-style terminal chrome (controls later refined by TERM4): terminal
+  windows now render a chiseled Motif
   `mwm` frame with a 1px dark outer perimeter, 2px beveled resize matte, diagonal
   corner resize-grip seams, title-bar highlight/fill/shadow/crease stack, and
   theme-derived highlight/shadow colors mixed from existing `ui_theme` fields.
