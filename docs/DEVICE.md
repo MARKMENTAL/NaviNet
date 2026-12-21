@@ -555,4 +555,11 @@ statically linked; only libc/libm/libpthread should be dynamic.
   confirmed the playground reloaded with the Custom HTML Windows source intact
   and console output present (no URL-length error). `make deploy` pushed the
   updated build to the Miyoo Mini Plus.
+- RNT2 verification: created lightweight tags `v0.1.0` (`6079d1c`) and
+  `v0.2.2` (`d02896b`); `make release-notes` regenerated
+  `dist/NaviNet-v0.2.2.md` with a `## Changes since v0.1.0` feature/fix list
+  (release/doc-only commits filtered) while preserving the 0.2.2 zip hash and
+  `sha256sum -c` verification. `--since v0.1.0`, empty-baseline (`--since HEAD`)
+  and invalid-ref error paths verified; future baseline selection against
+  `v0.2.2` checked with a temporary versioned zip copy.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).

@@ -210,6 +210,8 @@ make release-notes     # regenerate notes/checksums for the existing zip
 sha256sum -c NaviNet-v0.2.2-SHA256SUMS.txt
 ```
 
+Release notes include a changelog since the previous `v*` release tag (override with `scripts/release-notes.sh --since REF`).
+
 Host preview without a device: `make host-smoke`. Optional generated data targets: `make fonts` (Terminus), `make nerd-fonts` (Pillow/FreeType) and `make themes` (`themes.toml`).
 
 Device helpers (`make deploy`, `make run`, `make shot`) load SSH credentials from gitignored `env/miyoo-creds.md` (see `env/miyoo-creds.example.md`) or `MIYOO_HOST`/`MIYOO_PASS`. Full runtime flags, DMFM diagnostics and device notes are in [`AGENTS.md`](AGENTS.md), [`docs/PLAN.md`](docs/PLAN.md) and [`docs/DEVICE.md`](docs/DEVICE.md).

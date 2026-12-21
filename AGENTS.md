@@ -756,6 +756,20 @@ dynamically; vendor everything else statically.
   `release-notes` target for regeneration. Verified via `make dist`,
   `bash -n`, `sha256sum -c dist/NaviNet-v0.1.0-SHA256SUMS.txt` (`OK`), markdown
   section/12-highlight checks, and script help/missing-zip failure paths.
+- RNT2 release changelog: `scripts/release-notes.sh` now emits a
+  `## Changes since <baseline>` section after Highlights. Baseline resolution:
+  explicit `--since REF` override, otherwise the latest prior `v*` tag merged
+  into HEAD excluding the current `v<VERSION>` tag (if no prior tag exists the
+  section is omitted); tags `v0.1.0` (at 0.1.0 release commit) and `v0.2.2`
+  (at 0.2.2 release commit) anchor current/future notes. The changelog lists
+  non-merge commit subjects, filtering out `Release ...`, `Docs:...`,
+  `*: document ...`, `*: record ...`, and commits whose changed paths are
+  documentation-only (`README.md`, `AGENTS.md`, `LICENSE`, `docs/*`,
+  `app/licenses/*`, `*.md`). `git` and `mktemp` are required; temp changelog
+  file cleaned via trap. Verified `make release-notes` generated
+  `dist/NaviNet-v0.2.2.md` with Changes since v0.1.0, checksum/zip verification
+  still passes, `--since` override/empty-baseline/invalid-ref paths work, and
+  the 0.2.2 zip hash is unchanged.
 - Sunset Brass icon + chrome logo: `scripts/make-icon.py` defaults to the
   chosen `sunset` variant (`Beacon — Sunset Brass`: 37x37 pixel grid scaled 2x
   nearest to 74x74, transparent chamfered corners, magenta/violet sunset

@@ -6,6 +6,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 DIST_DIR="$ROOT/dist"
 VERSION=""
 ZIP_PATH=""
+SINCE=""
 
 usage() {
     cat <<'USAGE'
@@ -17,6 +18,7 @@ dist/NaviNet-v<VERSION>-SHA256SUMS.txt for a release zip.
 Options:
   --version VERSION   Release version (default: VERSION from Makefile)
   --zip PATH          Release zip path (default: dist/NaviNet-<VERSION>.zip)
+  --since REF         Changelog baseline ref (default: latest prior v* tag)
   -h, --help          Show this help
 
 Outputs are written alongside the release zip.
@@ -48,6 +50,15 @@ while [ "$#" -gt 0 ]; do
             ZIP_PATH=${1#*=}
             shift
             ;;
+        --since)
+            [ "$#" -ge 2 ] || die "--since requires a value"
+            SINCE=$2
+            shift 2
+            ;;
+        --since=*)
+            SINCE=${1#*=}
+            shift
+            ;;
         -h|--help)
             usage
             exit 0
@@ -59,7 +70,7 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-for cmd in awk unzip sha256sum stat date; do
+for cmd in awk git mktemp unzip sha256sum stat date; do
     command -v "$cmd" >/dev/null 2>&1 || die "required command not found: $cmd"
 done
 
@@ -96,6 +107,60 @@ NOTES_NAME="NaviNet-v${VERSION}.md"
 SUMS_NAME="NaviNet-v${VERSION}-SHA256SUMS.txt"
 NOTES_PATH="$DIST_DIR/$NOTES_NAME"
 SUMS_PATH="$DIST_DIR/$SUMS_NAME"
+
+BASELINE_REF=""
+if [ -n "$SINCE" ]; then
+    if ! git -C "$ROOT" rev-parse --verify --quiet "${SINCE}^{commit}" >/dev/null; then
+        die "changelog baseline ref not found: $SINCE"
+    fi
+    BASELINE_REF=$SINCE
+else
+    while IFS= read -r tag; do
+        [ -n "$tag" ] || continue
+        [ "$tag" = "$TAG" ] && continue
+        if git -C "$ROOT" merge-base --is-ancestor "$tag" HEAD 2>/dev/null; then
+            BASELINE_REF=$tag
+            break
+        fi
+    done < <(git -C "$ROOT" tag --list 'v*' --sort=-version:refname)
+fi
+
+CHANGELOG_FILE=""
+cleanup() {
+    if [ -n "$CHANGELOG_FILE" ]; then
+        rm -f "$CHANGELOG_FILE"
+    fi
+}
+trap cleanup EXIT
+if [ -n "$BASELINE_REF" ]; then
+    CHANGELOG_FILE=$(mktemp)
+    while IFS=$'\t' read -r hash subject; do
+        [ -n "$hash" ] || continue
+        case "$subject" in
+            "Release "*|"Docs:"*|*": document "*|*": record "*)
+                continue
+                ;;
+        esac
+        doc_only=1
+        changed=0
+        while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            changed=1
+            case "$path" in
+                README.md|AGENTS.md|LICENSE|docs/*|app/licenses/*|*.md)
+                    ;;
+                *)
+                    doc_only=0
+                    break
+                    ;;
+            esac
+        done < <(git -C "$ROOT" diff-tree --no-commit-id --name-only -r "$hash")
+        if [ "$changed" -eq 1 ] && [ "$doc_only" -eq 1 ]; then
+            continue
+        fi
+        printf -- '- %s\n' "$subject" >> "$CHANGELOG_FILE"
+    done < <(git -C "$ROOT" log --no-merges --format='%H%x09%s' "${BASELINE_REF}..HEAD")
+fi
 
 if ! unzip -tq "$ZIP_PATH" >/dev/null 2>&1; then
     die "zip integrity check failed: $ZIP_PATH"
@@ -154,10 +219,13 @@ awk \
     -v build_date="$BUILD_DATE" \
     -v host_os="$HOST_OS" \
     -v glibc="$GLIBC" \
-    -v readme="$ROOT/README.md" '
+    -v readme="$ROOT/README.md" \
+    -v changelog="$CHANGELOG_FILE" \
+    -v changelog_title="$BASELINE_REF" '
 BEGIN {
     in_features = 0
     n_highlights = 0
+    n_changes = 0
     while ((getline line < readme) > 0) {
         if (line == "## Features") {
             in_features = 1
@@ -179,6 +247,14 @@ BEGIN {
     if (n_highlights == 0) {
         print "README.md Features section has no bold feature bullets" > "/dev/stderr"
         exit 1
+    }
+    if (changelog != "") {
+        while ((getline line < changelog) > 0) {
+            if (line != "") {
+                changes[++n_changes] = line
+            }
+        }
+        close(changelog)
     }
 
     print "# NaviNet " tag
@@ -217,6 +293,14 @@ BEGIN {
     print ""
     for (i = 1; i <= n_highlights; i++) {
         print "- " titles[i]
+    }
+    if (n_changes > 0) {
+        print ""
+        print "## Changes since " changelog_title
+        print ""
+        for (i = 1; i <= n_changes; i++) {
+            print changes[i]
+        }
     }
     print ""
     print "## Build details"

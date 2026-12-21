@@ -109,6 +109,7 @@ HTTP/2, authentication, media, tabs, SVG, progressive page reveal.
 | 22 | done | TERM5 Motif window-menu glyph — rename options glyph helper, replace hamburger bars with one centered horizontal Window Menu bar |
 | 23 | done | CRS6 terminal windows via CRustScript DOM + Custom HTML Windows playground section — class=terminal DIVs, title/body manipulation, live HTML and CRustScript-created windows |
 | 24 | done | CRS7 playground script handoff outside the URL — browser-memory source up to 64 KB, short run URL, session override, long-script and limit tests |
+| 25 | done | RNT2 release-note changelog — `--since`/previous `v*` tag baseline, filtered feature/fix commit list since v0.1.0, v0.1.0/v0.2.2 anchor tags |
 
 ## Planned controls
 
