@@ -329,6 +329,10 @@ static char *host_get_text(struct dmfm_arena *scratch, struct document *doc,
     if (block == NULL) {
         return crs_arena_strdup_len(scratch, "", 0);
     }
+    if (block->kind == BLOCK_TERMINAL) {
+        const char *title = block->terminal_title != NULL ? block->terminal_title : "";
+        return crs_arena_strdup_len(scratch, title, strlen(title));
+    }
     size_t total = 0;
     for (int i = 0; i < block->nruns; i++) {
         if (block->runs[i].text != NULL) {
@@ -503,6 +507,7 @@ int crs_host_call(struct crs_host *host, struct dmfm_arena *scratch,
             return host_error(err, errlen, "set_attribute expects two Strings");
         }
         doc_element_set_attribute(el, name, value);
+        doc_element_sync_terminal(host->doc, el);
         host->mutated = true;
         return 0;
     }

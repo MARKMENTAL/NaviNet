@@ -74,6 +74,26 @@ static const struct crs_sample g_samples[] = {
         "document.write(\"Appended a child paragraph after target.\");\n",
     },
     {
+        "windows",
+        "Custom HTML Windows",
+        "// HTML windows are DIVs with class=\"terminal\".\n"
+        "let win = document.get_element_by_id(\"html-window\");\n"
+        "let body = document.get_element_by_id(\"html-window-body\");\n"
+        "win.set_text(\"html@playground:~/updated-by-crs\");\n"
+        "body.set_text(\"Body updated by CRustScript; Motif chrome stays intact.\");\n"
+        "document.write(\"Updated HTML window title and body.\");\n"
+        "let crs_win = document.create_element(\"DIV\");\n"
+        "crs_win.set_attribute(\"CLASS\", \"terminal\");\n"
+        "crs_win.set_attribute(\"ID\", \"crs-window\");\n"
+        "crs_win.set_text(\"crs@playground:~/new-window\");\n"
+        "let line = document.create_element(\"P\");\n"
+        "line.set_text(\"Created with create_element and class=terminal.\");\n"
+        "crs_win.append_child(line);\n"
+        "let slot = document.get_element_by_id(\"window-demo-target\");\n"
+        "slot.append_child(crs_win);\n"
+        "document.write(\"Created a new terminal window with CRustScript.\");\n",
+    },
+    {
         "event",
         "Click event",
         "let target = document.get_element_by_id(\"target\");\n"
@@ -258,6 +278,38 @@ static void add_element_text(struct document *doc, enum block_kind kind,
     }
 }
 
+static void add_terminal_window(struct document *doc, const char *dom_id,
+                                const char *title, const char *body_id,
+                                const char *body_text)
+{
+    struct dom_element *el = doc_add_element(doc, "DIV", dom_id, 0);
+    if (el != NULL) {
+        doc_element_set_attribute(el, "CLASS", "terminal");
+    }
+    struct block *win = doc_add_block(doc, BLOCK_TERMINAL);
+    if (win == NULL) {
+        return;
+    }
+    win->terminal_title = own(doc, title);
+    if (el != NULL) {
+        doc_block_assign_element(win, el);
+    }
+    struct block *body = block_list_add(&win->children, BLOCK_P);
+    if (body == NULL) {
+        return;
+    }
+    if (body_id != NULL) {
+        struct dom_element *body_el = doc_add_element(doc, "P", body_id, 0);
+        if (body_el != NULL) {
+            doc_block_assign_element(body, body_el);
+        }
+    }
+    const char *copy = own(doc, body_text);
+    if (copy != NULL) {
+        block_add_run(body, copy, STYLE_BODY);
+    }
+}
+
 static void add_link_block(struct document *doc, const char *title, const char *url)
 {
     const char *title_copy = own(doc, title);
@@ -325,6 +377,30 @@ static void build_base_document(struct document *doc, const char *source)
     add_element_text(doc, BLOCK_P, "P", "target", STYLE_BODY,
                      "DOM target: waiting for a CRustScript update.");
     add_element_text(doc, BLOCK_P, "P", "status", STYLE_MUTED, "Ready");
+    add_text_block(doc, BLOCK_H2, STYLE_BODY, "Custom HTML Windows");
+    add_text_block(doc, BLOCK_P, STYLE_BODY,
+                   "Use a div with class=\"terminal\" to get the Motif window "
+                   "chrome. .term-title supplies the title bar text and "
+                   ".window-body holds the client content; .win-controls/.win-btn "
+                   "markup is optional and ignored because NaviNet draws the controls.");
+    add_text_block(doc, BLOCK_PRE, STYLE_CODE,
+                   "<div class=\"terminal\" id=\"html-window\">\n"
+                   "  <div class=\"term-bar\">\n"
+                   "    <span class=\"term-title\">html@playground:~/example</span>\n"
+                   "  </div>\n"
+                   "  <div class=\"window-body\">\n"
+                   "    <p id=\"html-window-body\">A Motif window written in HTML.</p>\n"
+                   "  </div>\n"
+                   "</div>");
+    add_terminal_window(doc, "html-window", "html@playground:~/example",
+                        "html-window-body", "A Motif window written in HTML.");
+    add_text_block(doc, BLOCK_P, STYLE_MUTED,
+                   "CRustScript-created window target (run the Custom HTML Windows sample):");
+    struct dom_element *slot_el = doc_add_element(doc, "DIV", "window-demo-target", 0);
+    struct block *slot = doc_add_block(doc, BLOCK_CONTAINER);
+    if (slot != NULL && slot_el != NULL) {
+        doc_block_assign_element(slot, slot_el);
+    }
 }
 
 struct document *playground_page_document(const char *query_string)

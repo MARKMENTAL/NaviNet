@@ -4,6 +4,7 @@
 #include "form/form.h"
 #include "image/image.h"
 
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -517,6 +518,7 @@ struct dom_element *doc_add_element(struct document *doc, const char *tag,
     el->detached.kind = kind_for_tag(el->tag);
     el->detached.element_id = el->element_id;
     el->detached.arena = &doc->arena;
+    el->detached.children.arena = &doc->arena;
     doc->elements[doc->nelements++] = el;
     return el;
 }
@@ -855,6 +857,64 @@ void doc_element_set_attribute(struct dom_element *element, const char *name,
     attr->value = value_copy;
 }
 
+static bool element_class_contains(const struct dom_element *element,
+                                   const char *token)
+{
+    if (element == NULL || token == NULL || token[0] == '\0') {
+        return false;
+    }
+    size_t tlen = strlen(token);
+    for (int i = 0; i < element->nattrs; i++) {
+        if (strcasecmp(element->attrs[i].name, "class") != 0) {
+            continue;
+        }
+        const char *p = element->attrs[i].value;
+        if (p == NULL) {
+            return false;
+        }
+        while (*p != '\0') {
+            while (*p != '\0' && isspace((unsigned char)*p)) {
+                p++;
+            }
+            const char *start = p;
+            while (*p != '\0' && !isspace((unsigned char)*p)) {
+                p++;
+            }
+            size_t len = (size_t)(p - start);
+            if (len == tlen && strncasecmp(start, token, tlen) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+void doc_element_sync_terminal(struct document *doc, struct dom_element *element)
+{
+    if (doc == NULL || element == NULL || element->tag == NULL ||
+        strcasecmp(element->tag, "DIV") != 0) {
+        return;
+    }
+    if (!element_class_contains(element, "terminal")) {
+        return;
+    }
+    struct block *block = doc_element_block(doc, element);
+    if (block == NULL) {
+        return;
+    }
+    if (block->kind != BLOCK_CONTAINER && block->kind != BLOCK_TERMINAL) {
+        return;
+    }
+    if (block->kind == BLOCK_CONTAINER) {
+        block->kind = BLOCK_TERMINAL;
+        block->terminal_title = NULL;
+    }
+    if (block->children.arena == NULL) {
+        block->children.arena = &doc->arena;
+    }
+}
+
 bool doc_element_remove_attribute(struct dom_element *element, const char *name)
 {
     if (element == NULL || name == NULL) {
@@ -893,6 +953,15 @@ bool doc_element_set_text(struct document *doc, struct dom_element *element,
     if (block == NULL) {
         return false;
     }
+    if (block->kind == BLOCK_TERMINAL) {
+        const char *src = text != NULL ? text : "";
+        const char *copy = doc_strdup_len(doc, src, strlen(src));
+        if (copy == NULL) {
+            return false;
+        }
+        block->terminal_title = copy;
+        return true;
+    }
     if (block->arena == NULL) {
         DMFM_FREE(block->runs);
     }
@@ -902,9 +971,8 @@ bool doc_element_set_text(struct document *doc, struct dom_element *element,
     block_list_free(&block->children);
     table_free(block->table);
     block->table = NULL;
-    if (block->kind == BLOCK_CONTAINER || block->kind == BLOCK_TERMINAL) {
+    if (block->kind == BLOCK_CONTAINER) {
         block->kind = BLOCK_P;
-        block->terminal_title = NULL;
     }
     const char *src = text != NULL ? text : "";
     const char *copy = doc_strdup_len(doc, src, strlen(src));
@@ -928,7 +996,10 @@ bool doc_element_attach_child(struct document *doc, struct dom_element *parent,
     struct block *cblock = &child->detached;
     cblock->element_id = child->element_id;
     bool ok = false;
-    if (pblock->kind == BLOCK_CONTAINER) {
+    if (pblock->kind == BLOCK_CONTAINER || pblock->kind == BLOCK_TERMINAL) {
+        if (pblock->children.arena == NULL) {
+            pblock->children.arena = &doc->arena;
+        }
         ok = block_list_insert_block(&pblock->children, pblock->children.nblocks, cblock);
     } else if (parent->attached) {
         struct block_list *loc = NULL;

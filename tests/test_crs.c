@@ -378,6 +378,133 @@ static void test_dom_host(void)
     doc_free(doc);
 }
 
+static void test_terminal_dom(void)
+{
+    const char *html =
+        "<div class=\"terminal\" id=\"win\">"
+        "<div class=\"term-bar\"><span class=\"term-title\">Old title</span></div>"
+        "<div class=\"window-body\"><p id=\"win-body\">Old body</p></div>"
+        "</div>";
+    struct document *doc = html_parse_document(html, strlen(html),
+                                               "navinet://term", "Term");
+    assert(doc != NULL);
+    struct dom_element *slot = doc_add_element(doc, "DIV", "slot", 0);
+    struct block *slot_block = doc_add_block(doc, BLOCK_CONTAINER);
+    assert(slot != NULL && slot_block != NULL);
+    doc_block_assign_element(slot_block, slot);
+    struct test_run run;
+    assert(run_script(doc,
+                      "let win = document.get_element_by_id(\"win\");\n"
+                      "let old = win.get_text();\n"
+                      "win.set_text(\"Updated title\");\n"
+                      "let body = document.get_element_by_id(\"win-body\");\n"
+                      "body.set_text(\"Updated body\");\n"
+                      "document.write(old + \" -> \" + win.get_text());\n"
+                      "let crs_win = document.create_element(\"DIV\");\n"
+                      "crs_win.set_attribute(\"CLASS\", \"terminal\");\n"
+                      "crs_win.set_attribute(\"ID\", \"crs-win\");\n"
+                      "crs_win.set_text(\"CRustScript title\");\n"
+                      "let line = document.create_element(\"P\");\n"
+                      "line.set_text(\"CRustScript body\");\n"
+                      "crs_win.append_child(line);\n"
+                      "let slot = document.get_element_by_id(\"slot\");\n"
+                      "slot.append_child(crs_win);\n",
+                      true, 0, &run));
+    assert(run.status == 0);
+    assert(strcmp(run.output, "Old title -> Updated title\n") == 0);
+    struct dom_element *win = doc_get_element_by_dom_id(doc, "win");
+    struct dom_element *body = doc_get_element_by_dom_id(doc, "win-body");
+    struct dom_element *crs_win = doc_get_element_by_dom_id(doc, "crs-win");
+    assert(win != NULL && body != NULL && slot != NULL && crs_win != NULL);
+    struct block *win_block = doc_element_block(doc, win);
+    assert(win_block != NULL && win_block->kind == BLOCK_TERMINAL);
+    assert(win_block->terminal_title != NULL);
+    assert(strcmp(win_block->terminal_title, "Updated title") == 0);
+    assert(win_block->children.nblocks >= 1);
+    char *text = block_text(doc_element_block(doc, body));
+    assert(strcmp(text, "Updated body") == 0);
+    DMFM_FREE(text);
+    assert(doc_element_block(doc, slot) == slot_block);
+    assert(slot_block->kind == BLOCK_CONTAINER);
+    assert(slot_block->children.nblocks == 1);
+    struct block *crs_block = doc_element_block(doc, crs_win);
+    assert(crs_block != NULL && crs_block->kind == BLOCK_TERMINAL);
+    assert(crs_block->terminal_title != NULL);
+    assert(strcmp(crs_block->terminal_title, "CRustScript title") == 0);
+    assert(crs_block->children.nblocks == 1);
+    text = block_text(&crs_block->children.blocks[0]);
+    assert(strcmp(text, "CRustScript body") == 0);
+    DMFM_FREE(text);
+    assert(crs_win->parent == slot->element_id);
+    doc_free(doc);
+}
+
+static void test_playground_windows(void)
+{
+    struct document *doc = playground_page_document("sample=windows&run=0");
+    assert(doc != NULL);
+    char *all = document_text(doc);
+    assert(strstr(all, "Custom HTML Windows") != NULL);
+    assert(strstr(all, "<div class=\"terminal\"") != NULL);
+    DMFM_FREE(all);
+    assert(doc_get_element_by_dom_id(doc, "window-demo-target") != NULL);
+    struct dom_element *win_el = doc_get_element_by_dom_id(doc, "html-window");
+    assert(win_el != NULL);
+    struct block *win_block = doc_element_block(doc, win_el);
+    assert(win_block != NULL && win_block->kind == BLOCK_TERMINAL);
+    assert(win_block->terminal_title != NULL);
+    assert(strcmp(win_block->terminal_title, "html@playground:~/example") == 0);
+    doc_free(doc);
+
+    doc = playground_page_document("sample=windows&run=1");
+    assert(doc != NULL);
+    struct browser browser;
+    browser_init(&browser, doc, 640, 480);
+    struct dom_element *console_el = doc_get_element_by_dom_id(doc, "console");
+    char *text = block_text(doc_element_block(doc, console_el));
+    assert(strstr(text, "Updated HTML window title and body.") != NULL);
+    assert(strstr(text, "Created a new terminal window with CRustScript.") != NULL);
+    DMFM_FREE(text);
+    win_el = doc_get_element_by_dom_id(doc, "html-window");
+    win_block = doc_element_block(doc, win_el);
+    assert(win_block != NULL && win_block->kind == BLOCK_TERMINAL);
+    assert(win_block->terminal_title != NULL);
+    assert(strcmp(win_block->terminal_title,
+                  "html@playground:~/updated-by-crs") == 0);
+    assert(win_block->children.nblocks >= 1);
+    struct dom_element *body_el = doc_get_element_by_dom_id(doc, "html-window-body");
+    assert(body_el != NULL);
+    text = block_text(doc_element_block(doc, body_el));
+    assert(strcmp(text, "Body updated by CRustScript; Motif chrome stays intact.") == 0);
+    DMFM_FREE(text);
+    struct dom_element *crs_win = doc_get_element_by_dom_id(doc, "crs-window");
+    assert(crs_win != NULL);
+    struct block *crs_block = doc_element_block(doc, crs_win);
+    assert(crs_block != NULL && crs_block->kind == BLOCK_TERMINAL);
+    assert(crs_block->terminal_title != NULL);
+    assert(strcmp(crs_block->terminal_title,
+                  "crs@playground:~/new-window") == 0);
+    assert(crs_block->children.nblocks == 1);
+    text = block_text(&crs_block->children.blocks[0]);
+    assert(strcmp(text, "Created with create_element and class=terminal.") == 0);
+    DMFM_FREE(text);
+    int windows = 0;
+    bool saw_crs_window = false;
+    for (int i = 0; i < browser.layout.nops; i++) {
+        const struct draw_op *op = &browser.layout.ops[i];
+        if (op->type == OP_WINDOW) {
+            windows++;
+            if (op->text != NULL &&
+                strcmp(op->text, "crs@playground:~/new-window") == 0) {
+                saw_crs_window = true;
+            }
+        }
+    }
+    assert(windows >= 2);
+    assert(saw_crs_window);
+    browser_free(&browser);
+}
+
 static void test_inline_html_scripts(void)
 {
     const char *html =
@@ -579,8 +706,10 @@ int main(void)
     test_parser_and_checker();
     test_language_vm();
     test_dom_host();
+    test_terminal_dom();
     test_inline_html_scripts();
     test_playground();
+    test_playground_windows();
     test_playground_form_run();
     test_runtime_cleanup();
     printf("test_crs: ok\n");

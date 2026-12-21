@@ -226,6 +226,7 @@ void doc_form_assign_element(struct form *form, struct dom_element *element);
 struct block *doc_element_block(struct document *doc, struct dom_element *element);
 void doc_element_set_attribute(struct dom_element *element, const char *name,
                                const char *value);
+void doc_element_sync_terminal(struct document *doc, struct dom_element *element);
 bool doc_element_remove_attribute(struct dom_element *element, const char *name);
 const char *doc_element_get_attribute(const struct dom_element *element,
                                       const char *name);
