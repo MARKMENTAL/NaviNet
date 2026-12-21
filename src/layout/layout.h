@@ -35,10 +35,31 @@ struct layout_options {
 #define LAYOUT_WINDOW_TITLE_PAD_X 8
 #define LAYOUT_WINDOW_TITLE_PAD_Y 4
 #define LAYOUT_WINDOW_BODY_PAD 8
-#define LAYOUT_WINDOW_BUTTON_W 16
+#define LAYOUT_WINDOW_BUTTON_W 14
 #define LAYOUT_WINDOW_BUTTON_H 14
 #define LAYOUT_WINDOW_BUTTON_GAP 3
 #define LAYOUT_WINDOW_BUTTON_MARGIN 5
+
+static inline int layout_window_title_height(const struct font *title_font)
+{
+    return (title_font != NULL ? title_font->line_height : 16) +
+           2 * LAYOUT_WINDOW_TITLE_PAD_Y;
+}
+
+static inline int layout_window_button_size(const struct font *title_font)
+{
+    int size = LAYOUT_WINDOW_BUTTON_W < LAYOUT_WINDOW_BUTTON_H
+                   ? LAYOUT_WINDOW_BUTTON_W
+                   : LAYOUT_WINDOW_BUTTON_H;
+    int title_h = layout_window_title_height(title_font);
+    if (size > title_h - 4) {
+        size = title_h - 4;
+    }
+    if (size < 6) {
+        size = 6;
+    }
+    return size;
+}
 
 enum op_type {
     OP_TEXT = 0,

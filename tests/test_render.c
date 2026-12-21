@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define SCREEN_W 640
 #define SCREEN_H 480
@@ -499,6 +500,48 @@ static void test_fb_partial_present(void)
     DMFM_FREE(mem);
 }
 
+static void check_terminal_button_icons(const uint32_t *pixels,
+                                        const struct draw_op *win, int sy,
+                                        const struct ui_theme *theme)
+{
+    int title_h = layout_window_title_height(win->font);
+    int ix = win->x + LAYOUT_WINDOW_BORDER;
+    int iy = sy + LAYOUT_WINDOW_BORDER;
+    int iw = win->w - 2 * LAYOUT_WINDOW_BORDER;
+    int btn = layout_window_button_size(win->font);
+    int btn_y = iy + (title_h - btn) / 2;
+    int btn_start = ix + iw - LAYOUT_WINDOW_BUTTON_MARGIN -
+                    (3 * btn + 2 * LAYOUT_WINDOW_BUTTON_GAP);
+    for (int k = 0; k < 3; k++) {
+        int bx = btn_start + k * (btn + LAYOUT_WINDOW_BUTTON_GAP);
+        int inside = 0;
+        for (int y = btn_y + 1; y < btn_y + btn - 1; y++) {
+            for (int x = bx + 1; x < bx + btn - 1; x++) {
+                if (pixels[(size_t)y * SCREEN_W + (size_t)x] == theme->button_fg) {
+                    inside++;
+                }
+            }
+        }
+        assert(inside > 0);
+    }
+    for (int y = iy; y < iy + title_h; y++) {
+        for (int x = ix; x < ix + iw; x++) {
+            if (pixels[(size_t)y * SCREEN_W + (size_t)x] != theme->button_fg) {
+                continue;
+            }
+            bool in_button = false;
+            for (int k = 0; k < 3; k++) {
+                int bx = btn_start + k * (btn + LAYOUT_WINDOW_BUTTON_GAP);
+                if (x >= bx && x < bx + btn && y >= btn_y && y < btn_y + btn) {
+                    in_button = true;
+                    break;
+                }
+            }
+            assert(in_button);
+        }
+    }
+}
+
 static void test_terminal_window_render(void)
 {
     const char *html =
@@ -529,24 +572,22 @@ static void test_terminal_window_render(void)
     browser_invalidate_all(&b);
     browser_render(&b, &c);
     int sy = b.viewport_y + win->y - b.scroll_y;
-    int title_h = win->font->line_height + 2 * LAYOUT_WINDOW_TITLE_PAD_Y;
+    int title_h = layout_window_title_height(win->font);
     int ix = win->x + LAYOUT_WINDOW_BORDER;
     int iy = sy + LAYOUT_WINDOW_BORDER;
     int iw = win->w - 2 * LAYOUT_WINDOW_BORDER;
     const struct ui_theme *theme = ui_theme_default();
+    check_terminal_button_icons(pixels, win, sy, theme);
     assert(pixels[(size_t)sy * SCREEN_W + (size_t)(win->x + win->w / 2)] ==
            theme->field_border);
     assert(pixels[(size_t)(iy + 2) * SCREEN_W + (size_t)(ix + 2)] ==
            theme->chrome_bg);
     int body_y = iy + title_h + LAYOUT_WINDOW_BODY_PAD + 2;
     assert(pixels[(size_t)body_y * SCREEN_W + (size_t)(ix + 2)] == theme->pre_bg);
-    int btn_h = LAYOUT_WINDOW_BUTTON_H;
-    if (btn_h > title_h - 4) {
-        btn_h = title_h - 4;
-    }
+    int btn = layout_window_button_size(win->font);
     int btn_start = ix + iw - LAYOUT_WINDOW_BUTTON_MARGIN -
-                    (3 * LAYOUT_WINDOW_BUTTON_W + 2 * LAYOUT_WINDOW_BUTTON_GAP);
-    int btn_y = iy + (title_h - btn_h) / 2;
+                    (3 * btn + 2 * LAYOUT_WINDOW_BUTTON_GAP);
+    int btn_y = iy + (title_h - btn) / 2;
     assert(pixels[(size_t)btn_y * SCREEN_W + (size_t)btn_start] ==
            theme->button_border);
 
@@ -561,8 +602,43 @@ static void test_terminal_window_render(void)
     assert(pixels[(size_t)body_y * SCREEN_W + (size_t)(ix + 2)] == theme->pre_bg);
     assert(pixels[(size_t)btn_y * SCREEN_W + (size_t)btn_start] ==
            theme->button_border);
-    DMFM_FREE(pixels);
+    check_terminal_button_icons(pixels, win, sy, theme);
     browser_free(&b);
+
+    /* A Nerd font family renders the U+F51D maximize glyph inside the button
+       without any icon pixels escaping the control squares. */
+    char tmpl[] = "/tmp/opencode/navinet_term_XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    assert(dir != NULL);
+    char settings_path[320];
+    snprintf(settings_path, sizeof(settings_path), "%s/settings.txt", dir);
+    FILE *sf = fopen(settings_path, "w");
+    assert(sf != NULL);
+    fputs("images=1\ntext_size=1\nfont=1\ntheme=Default\n", sf);
+    fclose(sf);
+    assert(setenv("NAVINET_DATA_DIR", dir, 1) == 0);
+    struct document *doc2 = html_parse_document(html, strlen(html),
+                                                "https://example.test/term", "term");
+    assert(doc2 != NULL);
+    browser_init(&b, doc2, SCREEN_W, SCREEN_H);
+    win_idx = -1;
+    for (int i = 0; i < b.layout.nops; i++) {
+        if (b.layout.ops[i].type == OP_WINDOW) {
+            win_idx = i;
+            break;
+        }
+    }
+    assert(win_idx >= 0);
+    win = &b.layout.ops[win_idx];
+    browser_invalidate_all(&b);
+    browser_render(&b, &c);
+    sy = b.viewport_y + win->y - b.scroll_y;
+    check_terminal_button_icons(pixels, win, sy, ui_theme_default());
+    browser_free(&b);
+    unsetenv("NAVINET_DATA_DIR");
+    remove(settings_path);
+    rmdir(dir);
+    DMFM_FREE(pixels);
 }
 
 int main(void)

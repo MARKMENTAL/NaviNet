@@ -1782,7 +1782,7 @@ static void layout_terminal(struct layout_ctx *ctx, const struct block *block,
                             int x, int y, int width, int *line_top)
 {
     const struct font *title_font = ctx->fonts->small_bold;
-    int title_h = title_font->line_height + 2 * LAYOUT_WINDOW_TITLE_PAD_Y;
+    int title_h = layout_window_title_height(title_font);
     int inner_w = width - 2 * LAYOUT_WINDOW_BORDER - 2 * LAYOUT_WINDOW_BODY_PAD;
     if (inner_w < 1) {
         inner_w = 1;
