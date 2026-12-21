@@ -81,6 +81,47 @@ static inline int layout_window_button_inset(int button_size)
     return 1 + layout_window_button_bevel(button_size);
 }
 
+static inline int layout_window_button_well(int button_size)
+{
+    int well = button_size - 2 * layout_window_button_inset(button_size);
+    return well > 0 ? well : 1;
+}
+
+static inline int layout_window_maximize_inner_size(int button_size)
+{
+    int well = layout_window_button_well(button_size);
+    int size = (well * 2) / 3;
+    if (size < 3) {
+        size = well < 3 ? well : 3;
+    }
+    if (size > well) {
+        size = well;
+    }
+    if (size < 1) {
+        size = 1;
+    }
+    return size;
+}
+
+static inline int layout_window_minimize_inner_size(int button_size)
+{
+    int well = layout_window_button_well(button_size);
+    int size = well / 3;
+    if (size < 3) {
+        size = 3;
+    }
+    if (size > 4) {
+        size = 4;
+    }
+    if (size > well) {
+        size = well;
+    }
+    if (size < 1) {
+        size = 1;
+    }
+    return size;
+}
+
 static inline int layout_window_button_y(const struct font *title_font, int title_y)
 {
     int fill_h = layout_window_title_fill_height(title_font);

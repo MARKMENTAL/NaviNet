@@ -139,6 +139,13 @@ int main(void)
             int btn = layout_window_button_size(l.ops[i].font);
             assert(fill_h > 0);
             assert(btn >= 6 && btn <= fill_h);
+            int well = layout_window_button_well(btn);
+            int max_inner = layout_window_maximize_inner_size(btn);
+            int min_inner = layout_window_minimize_inner_size(btn);
+            assert(well > 0);
+            assert(max_inner >= min_inner);
+            assert(max_inner <= well && min_inner <= well);
+            assert(max_inner >= 1 && min_inner >= 1);
             int btn_y = layout_window_button_y(l.ops[i].font,
                                                l.ops[i].y + LAYOUT_WINDOW_BORDER);
             assert(btn_y >= l.ops[i].y + LAYOUT_WINDOW_BORDER +

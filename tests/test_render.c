@@ -520,6 +520,16 @@ static uint32_t test_outer_color(const struct ui_theme *theme)
     return test_mix_color(theme->chrome_bg, 0x00000000u, 70);
 }
 
+static uint32_t test_button_highlight(const struct ui_theme *theme)
+{
+    return test_mix_color(theme->button_bg, 0x00FFFFFFu, 42);
+}
+
+static uint32_t test_button_shadow(const struct ui_theme *theme)
+{
+    return test_mix_color(theme->button_bg, 0x00000000u, 52);
+}
+
 struct terminal_geom {
     int ix;
     int iy;
@@ -563,109 +573,120 @@ static void terminal_geom_for(const struct draw_op *win, int sy,
     g->track_h = g->fill_h;
 }
 
+static void check_terminal_beveled_square(const uint32_t *pixels,
+                                          const struct ui_theme *theme,
+                                          int wx, int wy, int well_w,
+                                          int size)
+{
+    assert(size > 0 && size <= well_w);
+    int x0 = wx + (well_w - size) / 2;
+    int y0 = wy + (well_w - size) / 2;
+    uint32_t hi = test_button_highlight(theme);
+    uint32_t sh = test_button_shadow(theme);
+    assert(pixels[(size_t)y0 * SCREEN_W + (size_t)x0] == hi);
+    assert(pixels[(size_t)y0 * SCREEN_W + (size_t)(x0 + size - 1)] == sh);
+    assert(pixels[(size_t)(y0 + size - 1) * SCREEN_W + (size_t)x0] == sh);
+    assert(pixels[(size_t)(y0 + size - 1) * SCREEN_W +
+                  (size_t)(x0 + size - 1)] == sh);
+    if (size > 2) {
+        assert(pixels[(size_t)y0 * SCREEN_W + (size_t)(x0 + 1)] == hi);
+        assert(pixels[(size_t)(y0 + 1) * SCREEN_W + (size_t)x0] == hi);
+        assert(pixels[(size_t)(y0 + size - 1) * SCREEN_W +
+                      (size_t)(x0 + 1)] == sh);
+        assert(pixels[(size_t)(y0 + 1) * SCREEN_W +
+                      (size_t)(x0 + size - 1)] == sh);
+    }
+    if (size >= 3) {
+        assert(pixels[(size_t)(y0 + size / 2) * SCREEN_W +
+                      (size_t)(x0 + size / 2)] == theme->button_bg);
+    }
+    /* The matte collar outside the inner square stays button_bg and the
+       square is strictly bevel lines around a button_bg face. */
+    for (int y = wy; y < wy + well_w; y++) {
+        for (int x = wx; x < wx + well_w; x++) {
+            uint32_t px = pixels[(size_t)y * SCREEN_W + (size_t)x];
+            bool in_square = x >= x0 && x < x0 + size &&
+                             y >= y0 && y < y0 + size;
+            if (!in_square) {
+                assert(px == theme->button_bg);
+                continue;
+            }
+            assert(px != theme->button_fg);
+            bool interior = x > x0 && x < x0 + size - 1 &&
+                            y > y0 && y < y0 + size - 1;
+            if (interior) {
+                assert(px == theme->button_bg);
+            } else {
+                assert(px == hi || px == sh);
+            }
+        }
+    }
+}
+
 static void check_terminal_button_icons(const uint32_t *pixels,
                                         const struct draw_op *win, int sy,
-                                        const struct ui_theme *theme,
-                                        bool expect_nerd_maximize)
+                                        const struct ui_theme *theme)
 {
     struct terminal_geom g;
     terminal_geom_for(win, sy, &g);
     int xs[3] = { g.opt_x, g.min_x, g.max_x };
     int inset = layout_window_button_inset(g.btn);
     int well_w = g.btn - 2 * inset;
+    assert(well_w == layout_window_button_well(g.btn));
     assert(well_w > 0);
+    int min_inner = layout_window_minimize_inner_size(g.btn);
+    int max_inner = layout_window_maximize_inner_size(g.btn);
+    assert(min_inner > 0 && max_inner > min_inner);
+    assert(max_inner <= well_w && min_inner <= well_w);
     for (int k = 0; k < 3; k++) {
         int bx = xs[k];
         assert(pixels[(size_t)g.btn_y * SCREEN_W + (size_t)bx] ==
                theme->button_border);
         int wx = bx + inset;
         int wy = g.btn_y + inset;
-        int inside = 0;
-        int rows = 0;
-        int first_row = -1;
-        int min_x = SCREEN_W;
-        int max_x = -1;
-        int min_y = SCREEN_H;
-        int max_y = -1;
-        for (int y = wy; y < wy + well_w; y++) {
-            bool row_has = false;
-            for (int x = wx; x < wx + well_w; x++) {
-                if (pixels[(size_t)y * SCREEN_W + (size_t)x] ==
-                    theme->button_fg) {
-                    inside++;
-                    row_has = true;
-                    if (x < min_x) {
-                        min_x = x;
-                    }
-                    if (x > max_x) {
-                        max_x = x;
-                    }
-                    if (y < min_y) {
-                        min_y = y;
-                    }
-                    if (y > max_y) {
-                        max_y = y;
-                    }
-                }
-            }
-            if (row_has) {
-                if (first_row < 0) {
-                    first_row = y;
-                }
-                rows++;
-            }
-        }
-        assert(inside > 0);
+        assert(pixels[(size_t)wy * SCREEN_W + (size_t)wx] ==
+               theme->button_bg);
         if (k == 0) {
-            /* Options/Window Menu: three stacked horizontal bars. */
+            /* Options/Window Menu: three stacked vector bars. */
+            int inside = 0;
+            int rows = 0;
+            for (int y = wy; y < wy + well_w; y++) {
+                bool row_has = false;
+                for (int x = wx; x < wx + well_w; x++) {
+                    if (pixels[(size_t)y * SCREEN_W + (size_t)x] ==
+                        theme->button_fg) {
+                        inside++;
+                        row_has = true;
+                    }
+                }
+                if (row_has) {
+                    rows++;
+                }
+            }
+            assert(inside > 0);
             assert(rows == 3);
         } else if (k == 1) {
-            /* Minimize: thick short bar near the bottom of the glyph well. */
-            assert(rows == (well_w >= 10 ? 2 : 1));
-            assert(first_row >= wy + well_w / 2);
-        } else if (!expect_nerd_maximize) {
-            /* Terminus fallback: hollow square with a thicker top bar. */
-            int box_w = max_x - min_x + 1;
-            assert(box_w == 8);
-            assert(rows >= 6);
-            int cx = (min_x + max_x) / 2;
-            int cy = min_y + (max_y - min_y) / 2;
-            assert(pixels[(size_t)cy * SCREEN_W + (size_t)cx] !=
-                   theme->button_fg);
-            assert(pixels[(size_t)cy * SCREEN_W + (size_t)(min_x + 1)] !=
-                   theme->button_fg);
-            assert(pixels[(size_t)first_row * SCREEN_W + (size_t)(min_x + 3)] ==
-                   theme->button_fg);
-            assert(pixels[(size_t)(first_row + 1) * SCREEN_W +
-                          (size_t)(min_x + 3)] == theme->button_fg);
-            assert(pixels[(size_t)(first_row + 2) * SCREEN_W +
-                          (size_t)(min_x + 3)] != theme->button_fg);
+            /* Minimize: tiny centered raised beveled square/dot. */
+            check_terminal_beveled_square(pixels, theme, wx, wy, well_w,
+                                          min_inner);
         } else {
-            /* The Nerd Font U+F51D maximize glyph is a double-line frame,
-               distinct from the vector fallback and clipped to the well. */
-            int mid_y = min_y + (max_y - min_y) / 2;
-            assert(pixels[(size_t)mid_y * SCREEN_W + (size_t)(min_x + 1)] ==
-                   theme->button_fg);
+            /* Maximize: larger centered raised beveled square. */
+            check_terminal_beveled_square(pixels, theme, wx, wy, well_w,
+                                          max_inner);
         }
     }
-    /* No button glyph pixels may escape their button wells. */
+    /* Only the Options bars use button_fg; all control pixels stay within
+       their button wells (no glyph or bitmap escape). */
+    int opt_wx = g.opt_x + inset;
+    int opt_wy = g.btn_y + inset;
     for (int y = g.iy; y < g.iy + g.title_h; y++) {
         for (int x = g.ix; x < g.ix + g.iw; x++) {
             if (pixels[(size_t)y * SCREEN_W + (size_t)x] !=
                 theme->button_fg) {
                 continue;
             }
-            bool in_well = false;
-            for (int k = 0; k < 3; k++) {
-                int wx = xs[k] + inset;
-                int wy = g.btn_y + inset;
-                if (x >= wx && x < wx + well_w && y >= wy &&
-                    y < wy + well_w) {
-                    in_well = true;
-                    break;
-                }
-            }
-            assert(in_well);
+            assert(x >= opt_wx && x < opt_wx + well_w &&
+                   y >= opt_wy && y < opt_wy + well_w);
         }
     }
 }
@@ -758,7 +779,7 @@ static void test_terminal_window_render(void)
     struct terminal_geom g;
     terminal_geom_for(win, sy, &g);
     const struct ui_theme *theme = ui_theme_default();
-    check_terminal_button_icons(pixels, win, sy, theme, false);
+    check_terminal_button_icons(pixels, win, sy, theme);
     check_terminal_title(pixels, win, sy, theme, false);
     /* Outer dark perimeter, chiseled matte, title bevels/crease and client. */
     assert(pixels[(size_t)sy * SCREEN_W + (size_t)(win->x + win->w / 2)] ==
@@ -792,7 +813,7 @@ static void test_terminal_window_render(void)
            theme->pre_bg);
     assert(pixels[(size_t)g.btn_y * SCREEN_W + (size_t)g.opt_x] ==
            theme->button_border);
-    check_terminal_button_icons(pixels, win, sy, theme, false);
+    check_terminal_button_icons(pixels, win, sy, theme);
     check_terminal_title(pixels, win, sy, theme, false);
     browser_free(&b);
 
@@ -820,12 +841,12 @@ static void test_terminal_window_render(void)
     browser_invalidate_all(&b);
     browser_render(&b, &c);
     sy = b.viewport_y + win->y - b.scroll_y;
-    check_terminal_button_icons(pixels, win, sy, ui_theme_default(), false);
+    check_terminal_button_icons(pixels, win, sy, ui_theme_default());
     check_terminal_title(pixels, win, sy, ui_theme_default(), true);
     browser_free(&b);
 
-    /* A Nerd font family renders the U+F51D maximize glyph inside the button
-       well without any icon pixels escaping the control squares. */
+    /* A Nerd font family uses the same pure-geometry nested bevel controls
+       with no font glyph or bitmap dependency. */
     char tmpl[] = "/tmp/opencode/navinet_term_XXXXXX";
     char *dir = mkdtemp(tmpl);
     assert(dir != NULL);
@@ -852,7 +873,7 @@ static void test_terminal_window_render(void)
     browser_invalidate_all(&b);
     browser_render(&b, &c);
     sy = b.viewport_y + win->y - b.scroll_y;
-    check_terminal_button_icons(pixels, win, sy, ui_theme_default(), true);
+    check_terminal_button_icons(pixels, win, sy, ui_theme_default());
     check_terminal_title(pixels, win, sy, ui_theme_default(), false);
     browser_free(&b);
     unsetenv("NAVINET_DATA_DIR");
