@@ -710,6 +710,21 @@ dynamically; vendor everything else statically.
   playground windows sample/layout windows. Live desktop playground check
   confirmed the section, updated HTML window and CRustScript-created window;
   all 31 host suites pass normal and `NAVINET_DMFM_GUARD=1`.
+- CRS7 playground script handoff outside the URL: playground form submission
+  no longer encodes the textarea into a GET query. `browser` owns a DMFM
+  `pending_playground_source` buffer (up to `CRS_SOURCE_MAX` 64 KB) set by
+  `submit_form()` after extracting the `code` textarea and requesting the short
+  URL `navinet://playground?run=1`; sources over 64 KB are rejected with
+  `Script exceeds 64 KB limit`. `browser_pending_playground_source()` /
+  `browser_clear_pending_playground_source()` hand the source to
+  `session.c`, which calls `playground_page_document_with_source(query, source)`
+  (compat wrapper `playground_page_document(query)` retained). Pending source is
+  cleared on new navigation, browser free, and after consuming; sample links
+  continue using short query parameters. `tests/test_crs.c` covers form submit
+  via `browser_session_navigate`, a >900-byte script regression, and 64 KB
+  rejection. Desktop verification reran the Custom HTML Windows sample from the
+  playground form and confirmed source/console preservation; all 31 host suites
+  pass normal and `NAVINET_DMFM_GUARD=1`.
 - VSR1 Vim/Neovim CRustScript syntax: shared Vimscript runtime tree under
   `editors/vim/` (`ftdetect/crustscript.vim` maps `*.crs` to
   `filetype=crustscript`; `ftplugin/crustscript.vim` sets commentstring;

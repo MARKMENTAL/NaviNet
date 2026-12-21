@@ -538,4 +538,11 @@ statically linked; only libc/libm/libpthread should be dynamic.
   section (HTML snippet, updated live Motif window and CRustScript-created
   terminal window). `make deploy` pushed the updated build to the Miyoo Mini
   Plus.
+- CRS7 verification: clean host/ARM/desktop/package builds with no warnings;
+  all 31 host suites pass normal and with `NAVINET_DMFM_GUARD=1`;
+  `make desktop-smoke` and `make host-smoke` pass. Desktop verification opened
+  `navinet://playground?sample=windows&run=1`, pressed Run on the form, and
+  confirmed the playground reloaded with the Custom HTML Windows source intact
+  and console output present (no URL-length error). `make deploy` pushed the
+  updated build to the Miyoo Mini Plus.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).

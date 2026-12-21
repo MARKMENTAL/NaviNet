@@ -137,7 +137,8 @@ adds content blocks to the window body. Existing HTML terminal windows can be
 updated the same way via their IDs (and via IDs on child body elements). The
 playground's **Custom HTML Windows** sample shows both the HTML markup
 (`div.terminal`, `.term-bar`, `.term-title`, `.window-body`) and CRustScript
-creation/manipulation.
+creation/manipulation. Pressing **Run** submits the script from browser memory
+(up to the 64 KB script limit) rather than encoding it into the page URL.
 
 Supported events: `click`, `change`, `submit`, `focus`, `blur`, `mouseover`,
 `mouseout`, `load`. Callbacks are synchronous `fn() -> ()` closures.
