@@ -647,9 +647,29 @@ static void check_terminal_button_icons(const uint32_t *pixels,
         assert(pixels[(size_t)wy * SCREEN_W + (size_t)wx] ==
                theme->button_bg);
         if (k == 0) {
-            /* Options/Window Menu: three stacked vector bars. */
+            /* Motif Window Menu: one centered horizontal bar/rule. */
+            int bar_w = well_w - 4;
+            if (bar_w < 3) {
+                bar_w = well_w;
+            }
+            if (bar_w > 8) {
+                bar_w = 8;
+            }
+            if (bar_w < 1) {
+                bar_w = 1;
+            }
+            int bar_h = well_w >= 10 ? 2 : 1;
+            if (bar_h > well_w) {
+                bar_h = well_w;
+            }
+            int bar_x = wx + (well_w - bar_w) / 2;
+            int bar_y = wy + (well_w - bar_h) / 2;
             int inside = 0;
             int rows = 0;
+            int min_x = SCREEN_W;
+            int max_x = -1;
+            int min_y = SCREEN_H;
+            int max_y = -1;
             for (int y = wy; y < wy + well_w; y++) {
                 bool row_has = false;
                 for (int x = wx; x < wx + well_w; x++) {
@@ -657,14 +677,28 @@ static void check_terminal_button_icons(const uint32_t *pixels,
                         theme->button_fg) {
                         inside++;
                         row_has = true;
+                        if (x < min_x) {
+                            min_x = x;
+                        }
+                        if (x > max_x) {
+                            max_x = x;
+                        }
+                        if (y < min_y) {
+                            min_y = y;
+                        }
+                        if (y > max_y) {
+                            max_y = y;
+                        }
                     }
                 }
                 if (row_has) {
                     rows++;
                 }
             }
-            assert(inside > 0);
-            assert(rows == 3);
+            assert(inside == bar_w * bar_h);
+            assert(rows == bar_h);
+            assert(min_x == bar_x && max_x == bar_x + bar_w - 1);
+            assert(min_y == bar_y && max_y == bar_y + bar_h - 1);
         } else if (k == 1) {
             /* Minimize: tiny centered raised beveled square/dot. */
             check_terminal_beveled_square(pixels, theme, wx, wy, well_w,
@@ -675,7 +709,7 @@ static void check_terminal_button_icons(const uint32_t *pixels,
                                           max_inner);
         }
     }
-    /* Only the Options bars use button_fg; all control pixels stay within
+    /* Only the Window Menu bar uses button_fg; all control pixels stay within
        their button wells (no glyph or bitmap escape). */
     int opt_wx = g.opt_x + inset;
     int opt_wy = g.btn_y + inset;
@@ -818,7 +852,7 @@ static void test_terminal_window_render(void)
     browser_free(&b);
 
     /* A narrow track truncates the title with an ellipsis inside the drag
-       rail, still clear of the Options/Minimize/Maximize controls. */
+       rail, still clear of the Window Menu/Minimize/Maximize controls. */
     const char *long_html =
         "<div class=\"terminal\"><div class=\"term-bar\">"
         "<span class=\"term-title\">This is a deliberately very long terminal "

@@ -5017,7 +5017,7 @@ static uint32_t terminal_shadow(uint32_t color)
 }
 
 enum terminal_button_kind {
-    TERM_BUTTON_OPTIONS = 0,
+    TERM_BUTTON_WINDOWMENU = 0,
     TERM_BUTTON_MINIMIZE,
     TERM_BUTTON_MAXIMIZE,
 };
@@ -5048,9 +5048,9 @@ static void draw_terminal_button_face(struct canvas *c,
     canvas_fill_rect(c, bx + btn - 1 - bevel, by + 1, bevel, inner, sh);
 }
 
-static void draw_terminal_options_glyph(struct canvas *c,
-                                        const struct ui_theme *theme,
-                                        int wx, int wy, int ww, int wh)
+static void draw_terminal_windowmenu_glyph(struct canvas *c,
+                                           const struct ui_theme *theme,
+                                           int wx, int wy, int ww, int wh)
 {
     int bar_w = ww - 4;
     if (bar_w < 3) {
@@ -5062,23 +5062,16 @@ static void draw_terminal_options_glyph(struct canvas *c,
     if (bar_w < 1) {
         bar_w = 1;
     }
-    int gap = wh >= 10 ? 2 : 1;
-    int total = 3 + 2 * gap;
-    while (total > wh && gap > 0) {
-        gap--;
-        total = 3 + 2 * gap;
+    int bar_h = wh >= 10 ? 2 : 1;
+    if (bar_h > wh) {
+        bar_h = wh;
+    }
+    if (bar_h < 1) {
+        bar_h = 1;
     }
     int x0 = wx + (ww - bar_w) / 2;
-    int y0 = wy + (wh - total) / 2;
-    if (y0 < wy) {
-        y0 = wy;
-    }
-    for (int i = 0; i < 3; i++) {
-        int y = y0 + i * (1 + gap);
-        if (y >= wy && y < wy + wh) {
-            canvas_fill_rect(c, x0, y, bar_w, 1, theme->button_fg);
-        }
-    }
+    int y0 = wy + (wh - bar_h) / 2;
+    canvas_fill_rect(c, x0, y0, bar_w, bar_h, theme->button_fg);
 }
 
 static void draw_terminal_beveled_square(struct canvas *c,
@@ -5146,8 +5139,8 @@ static void draw_terminal_button(struct canvas *c,
     canvas_get_clip(c, &saved);
     canvas_intersect_clip(c, wx, wy, ww, wh);
     if (c->clip_w > 0 && c->clip_h > 0) {
-        if (kind == TERM_BUTTON_OPTIONS) {
-            draw_terminal_options_glyph(c, theme, wx, wy, ww, wh);
+        if (kind == TERM_BUTTON_WINDOWMENU) {
+            draw_terminal_windowmenu_glyph(c, theme, wx, wy, ww, wh);
         } else if (kind == TERM_BUTTON_MINIMIZE) {
             draw_terminal_center_square(c, theme, wx, wy, ww, wh,
                                         layout_window_minimize_inner_size(btn));
@@ -5373,7 +5366,7 @@ static void draw_terminal_window(struct browser *b, struct canvas *c,
     canvas_intersect_clip(c, ix, iy, iw, title_h);
     if (c->clip_w > 0 && c->clip_h > 0) {
         draw_terminal_button(c, theme, opt_x, btn_y, btn,
-                             TERM_BUTTON_OPTIONS);
+                             TERM_BUTTON_WINDOWMENU);
         draw_terminal_button(c, theme, min_x, btn_y, btn,
                              TERM_BUTTON_MINIMIZE);
         draw_terminal_button(c, theme, max_x, btn_y, btn,
