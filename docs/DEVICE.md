@@ -504,4 +504,11 @@ statically linked; only libc/libm/libpthread should be dynamic.
   wall as a Motif-style window with title `void@abyss:~/badge-vault — ls -la`
   and all 29 image entries loaded (including the animated badge GIFs).
   `make deploy` pushed the updated build to the Red Onion device.
+- TERM2 verification: clean host/ARM/desktop/package builds with no warnings;
+  all 31 host suites pass normal and with `NAVINET_DMFM_GUARD=1`;
+  `make desktop-smoke` and `make host-smoke` pass. Live desktop check of
+  `https://mentalnet.xyz/badge-gallery.html` confirmed square clipped window
+  controls with centered minimize/maximize/close glyphs and all 29 images
+  loaded; `test_render` verifies default Terminus fallback, Nerd font maximize
+  glyph, no icon pixels outside button squares and theme chrome colors.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).

@@ -103,6 +103,7 @@ HTTP/2, authentication, media, tabs, SVG, progressive page reveal.
 | 16 | done | AGIF1 animated GIF support — bounded multi-frame GIF decode (disposal, transparency, loops), loader budget accounting, page/desktop/viewer animation ticks |
 | 17 | done | DIB1 dynamic image budgeting — remove image fetch-count cap; page-wide 16 MB raw image download budget + 8 MB decoded budget |
 | 18 | done | TERM1 terminal div windows — parse div.terminal/term-bar/term-title/window-body, render theme-aware Motif window chrome around child content |
+| 19 | done | TERM2 terminal window button glyphs — square clipped controls, ink-metric centering, Nerd U+F51D maximize glyph with vector fallback |
 
 ## Planned controls
 

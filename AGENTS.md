@@ -909,6 +909,16 @@ dynamically; vendor everything else statically.
   Download to XDG dir, and 640×480 resize relayout. Desktop limitations: no printing, clipboard copy cap ~200 KB, same
   bounded HTML 3.2/CSS-free engine limits, offline/internal loads synchronous;
   details in `docs/DESKTOP.md` and screenshot `docs/desktop.png`.
+- TERM2 terminal button chrome: terminal window controls are square
+  `layout_window_button_size()` boxes (14x14, derived from the title font via
+  shared `layout_window_title_height()` helpers). Button icons are resolved via
+  `font_glyph_from()` and centered by their actual ink metrics inside clipped
+  button interiors; the maximize icon uses Nerd Font `U+F51D` when available and
+  falls back to a drawn square outline when the active font lacks it (Terminus
+  default), with vector fallbacks for minimize/close as well. `test_render`
+  checks icon pixels stay inside each button for default and Nerd font families
+  and checks default/Dracula theme chrome colors. Live badge-gallery
+  verification confirmed the refined window chrome and all 29 images loaded.
 - TERM1 terminal windows: `html_parse.c` detects `<div class="terminal">`
   (whitespace-separated class tokens), creates `BLOCK_TERMINAL` blocks with an
   arena-owned `terminal_title` and child blocks from `.window-body`, captures
