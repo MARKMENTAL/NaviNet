@@ -104,6 +104,7 @@ HTTP/2, authentication, media, tabs, SVG, progressive page reveal.
 | 17 | done | DIB1 dynamic image budgeting — remove image fetch-count cap; page-wide 16 MB raw image download budget + 8 MB decoded budget |
 | 18 | done | TERM1 terminal div windows — parse div.terminal/term-bar/term-title/window-body, render theme-aware Motif window chrome around child content |
 | 19 | done | TERM2 terminal window button glyphs — square clipped controls, ink-metric centering, Nerd U+F51D maximize glyph with vector fallback |
+| 20 | done | TERM3 mwm-style terminal chrome — beveled resize matte, left Options button, centered truncated title rail, right Minimize/Maximize controls |
 
 ## Planned controls
 

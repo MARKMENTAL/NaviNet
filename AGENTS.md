@@ -909,16 +909,30 @@ dynamically; vendor everything else statically.
   Download to XDG dir, and 640×480 resize relayout. Desktop limitations: no printing, clipboard copy cap ~200 KB, same
   bounded HTML 3.2/CSS-free engine limits, offline/internal loads synchronous;
   details in `docs/DESKTOP.md` and screenshot `docs/desktop.png`.
-- TERM2 terminal button chrome: terminal window controls are square
-  `layout_window_button_size()` boxes (14x14, derived from the title font via
-  shared `layout_window_title_height()` helpers). Button icons are resolved via
-  `font_glyph_from()` and centered by their actual ink metrics inside clipped
-  button interiors; the maximize icon uses Nerd Font `U+F51D` when available and
-  falls back to a drawn square outline when the active font lacks it (Terminus
-  default), with vector fallbacks for minimize/close as well. `test_render`
-  checks icon pixels stay inside each button for default and Nerd font families
-  and checks default/Dracula theme chrome colors. Live badge-gallery
-  verification confirmed the refined window chrome and all 29 images loaded.
+- TERM3 mwm-style terminal chrome: terminal windows now render a chiseled Motif
+  `mwm` frame with a 1px dark outer perimeter, 2px beveled resize matte, diagonal
+  corner resize-grip seams, title-bar highlight/fill/shadow/crease stack, and
+  theme-derived highlight/shadow colors mixed from existing `ui_theme` fields.
+  Controls are square 18x18 (clamped by `layout_window_button_size()` to the
+  title fill band) with 1px border + 2px bevels and icons clipped to the inner
+  well: Options/Window Menu (three vector bars) on the left, centered drag-rail
+  title with 1px drop shadow and UTF-8-safe ellipsis truncation, and Minimize
+  (low thick bar) + Maximize (Nerd `U+F51D` double-line frame when available,
+  vector hollow square with thicker top bar fallback) on the right. The old
+  decorative close button is gone; controls remain decorative. Layout uses
+  shared `layout_window_title_fill_height()`, `layout_window_button_bevel()`,
+  `layout_window_button_inset()` and `layout_window_button_y()` helpers with
+  `LAYOUT_WINDOW_BORDER 3` and `LAYOUT_WINDOW_TITLE_BEVEL`/`CREASE`.
+  `test_layout` checks title/button geometry; `test_render` checks mwm
+  surfaces/bevels, theme colors, Options/Minimize/Maximize shapes, Nerd vs
+  vector maximize glyph, strict well containment, centered title and ellipsis
+  truncation. Live badge-gallery verification confirmed the redesign and all
+  29 images loaded.
+- TERM2 terminal button chrome (superseded by TERM3): initially made terminal
+  window controls square 14x14 `layout_window_button_size()` boxes with
+  ink-metric centered, clipped icons and a Nerd `U+F51D` maximize glyph/vector
+  fallback. `test_render` checks icon pixels stay inside each button for default
+  and Nerd font families and checks default/Dracula theme chrome colors.
 - TERM1 terminal windows: `html_parse.c` detects `<div class="terminal">`
   (whitespace-separated class tokens), creates `BLOCK_TERMINAL` blocks with an
   arena-owned `terminal_title` and child blocks from `.window-body`, captures

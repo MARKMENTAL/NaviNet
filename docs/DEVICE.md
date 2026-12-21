@@ -511,4 +511,11 @@ statically linked; only libc/libm/libpthread should be dynamic.
   controls with centered minimize/maximize/close glyphs and all 29 images
   loaded; `test_render` verifies default Terminus fallback, Nerd font maximize
   glyph, no icon pixels outside button squares and theme chrome colors.
+- TERM3 verification: clean host/ARM/desktop/package builds with no warnings;
+  all 31 host suites pass normal and with `NAVINET_DMFM_GUARD=1`;
+  `make desktop-smoke` and `make host-smoke` pass. Live desktop check of
+  `https://mentalnet.xyz/badge-gallery.html` confirmed the mwm-style frame,
+  left Options button, centered title rail, right Minimize/Maximize controls
+  and all 29 images loaded. `make deploy` pushed the updated build to the
+  Miyoo Mini Plus.
 - Idle CPU is ~0 ticks (rendering is skipped when nothing changed).
