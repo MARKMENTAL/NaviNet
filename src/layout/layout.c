@@ -1190,8 +1190,9 @@ static void measure_block_list_minmax(const struct block_list *list, int *min_w,
             if (block->terminal_title != NULL && block->terminal_title[0] != '\0') {
                 int title_w = font_text_width(fonts->small_bold, block->terminal_title, -1) +
                               2 * LAYOUT_WINDOW_TITLE_PAD_X +
-                              3 * (LAYOUT_WINDOW_BUTTON_W + LAYOUT_WINDOW_BUTTON_GAP) +
-                              LAYOUT_WINDOW_BUTTON_MARGIN + 2 * LAYOUT_WINDOW_BORDER;
+                              3 * LAYOUT_WINDOW_BUTTON_W + 2 * LAYOUT_WINDOW_BUTTON_GAP +
+                              2 * LAYOUT_WINDOW_BUTTON_MARGIN +
+                              2 * LAYOUT_WINDOW_BORDER;
                 if (title_w > bmin) {
                     bmin = title_w;
                 }

@@ -500,44 +500,227 @@ static void test_fb_partial_present(void)
     DMFM_FREE(mem);
 }
 
+static uint32_t test_mix_color(uint32_t a, uint32_t b, int b_percent)
+{
+    int a_percent = 100 - b_percent;
+    int ar = (int)((a >> 16) & 0xFFu);
+    int ag = (int)((a >> 8) & 0xFFu);
+    int ab = (int)(a & 0xFFu);
+    int br = (int)((b >> 16) & 0xFFu);
+    int bg = (int)((b >> 8) & 0xFFu);
+    int bb = (int)(b & 0xFFu);
+    int r = (ar * a_percent + br * b_percent + 50) / 100;
+    int g = (ag * a_percent + bg * b_percent + 50) / 100;
+    int bl = (ab * a_percent + bb * b_percent + 50) / 100;
+    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)bl;
+}
+
+static uint32_t test_outer_color(const struct ui_theme *theme)
+{
+    return test_mix_color(theme->chrome_bg, 0x00000000u, 70);
+}
+
+struct terminal_geom {
+    int ix;
+    int iy;
+    int iw;
+    int ih;
+    int title_h;
+    int fill_y;
+    int fill_h;
+    int btn;
+    int btn_y;
+    int opt_x;
+    int min_x;
+    int max_x;
+    int track_x;
+    int track_y;
+    int track_w;
+    int track_h;
+};
+
+static void terminal_geom_for(const struct draw_op *win, int sy,
+                              struct terminal_geom *g)
+{
+    g->ix = win->x + LAYOUT_WINDOW_BORDER;
+    g->iy = sy + LAYOUT_WINDOW_BORDER;
+    g->iw = win->w - 2 * LAYOUT_WINDOW_BORDER;
+    g->ih = win->h - 2 * LAYOUT_WINDOW_BORDER;
+    g->title_h = layout_window_title_height(win->font);
+    g->fill_y = g->iy + LAYOUT_WINDOW_TITLE_BEVEL;
+    g->fill_h = layout_window_title_fill_height(win->font);
+    g->btn = layout_window_button_size(win->font);
+    if (g->btn > g->fill_h) {
+        g->btn = g->fill_h;
+    }
+    g->btn_y = g->fill_y + (g->fill_h - g->btn) / 2;
+    g->opt_x = g->ix + LAYOUT_WINDOW_BUTTON_MARGIN;
+    g->max_x = g->ix + g->iw - LAYOUT_WINDOW_BUTTON_MARGIN - g->btn;
+    g->min_x = g->max_x - LAYOUT_WINDOW_BUTTON_GAP - g->btn;
+    g->track_x = g->opt_x + g->btn + LAYOUT_WINDOW_BUTTON_GAP;
+    g->track_y = g->fill_y;
+    g->track_w = g->min_x - LAYOUT_WINDOW_BUTTON_GAP - g->track_x;
+    g->track_h = g->fill_h;
+}
+
 static void check_terminal_button_icons(const uint32_t *pixels,
                                         const struct draw_op *win, int sy,
-                                        const struct ui_theme *theme)
+                                        const struct ui_theme *theme,
+                                        bool expect_nerd_maximize)
 {
-    int title_h = layout_window_title_height(win->font);
-    int ix = win->x + LAYOUT_WINDOW_BORDER;
-    int iy = sy + LAYOUT_WINDOW_BORDER;
-    int iw = win->w - 2 * LAYOUT_WINDOW_BORDER;
-    int btn = layout_window_button_size(win->font);
-    int btn_y = iy + (title_h - btn) / 2;
-    int btn_start = ix + iw - LAYOUT_WINDOW_BUTTON_MARGIN -
-                    (3 * btn + 2 * LAYOUT_WINDOW_BUTTON_GAP);
+    struct terminal_geom g;
+    terminal_geom_for(win, sy, &g);
+    int xs[3] = { g.opt_x, g.min_x, g.max_x };
+    int inset = layout_window_button_inset(g.btn);
+    int well_w = g.btn - 2 * inset;
+    assert(well_w > 0);
     for (int k = 0; k < 3; k++) {
-        int bx = btn_start + k * (btn + LAYOUT_WINDOW_BUTTON_GAP);
+        int bx = xs[k];
+        assert(pixels[(size_t)g.btn_y * SCREEN_W + (size_t)bx] ==
+               theme->button_border);
+        int wx = bx + inset;
+        int wy = g.btn_y + inset;
         int inside = 0;
-        for (int y = btn_y + 1; y < btn_y + btn - 1; y++) {
-            for (int x = bx + 1; x < bx + btn - 1; x++) {
-                if (pixels[(size_t)y * SCREEN_W + (size_t)x] == theme->button_fg) {
+        int rows = 0;
+        int first_row = -1;
+        int min_x = SCREEN_W;
+        int max_x = -1;
+        int min_y = SCREEN_H;
+        int max_y = -1;
+        for (int y = wy; y < wy + well_w; y++) {
+            bool row_has = false;
+            for (int x = wx; x < wx + well_w; x++) {
+                if (pixels[(size_t)y * SCREEN_W + (size_t)x] ==
+                    theme->button_fg) {
                     inside++;
+                    row_has = true;
+                    if (x < min_x) {
+                        min_x = x;
+                    }
+                    if (x > max_x) {
+                        max_x = x;
+                    }
+                    if (y < min_y) {
+                        min_y = y;
+                    }
+                    if (y > max_y) {
+                        max_y = y;
+                    }
                 }
+            }
+            if (row_has) {
+                if (first_row < 0) {
+                    first_row = y;
+                }
+                rows++;
             }
         }
         assert(inside > 0);
+        if (k == 0) {
+            /* Options/Window Menu: three stacked horizontal bars. */
+            assert(rows == 3);
+        } else if (k == 1) {
+            /* Minimize: thick short bar near the bottom of the glyph well. */
+            assert(rows == (well_w >= 10 ? 2 : 1));
+            assert(first_row >= wy + well_w / 2);
+        } else if (!expect_nerd_maximize) {
+            /* Terminus fallback: hollow square with a thicker top bar. */
+            int box_w = max_x - min_x + 1;
+            assert(box_w == 8);
+            assert(rows >= 6);
+            int cx = (min_x + max_x) / 2;
+            int cy = min_y + (max_y - min_y) / 2;
+            assert(pixels[(size_t)cy * SCREEN_W + (size_t)cx] !=
+                   theme->button_fg);
+            assert(pixels[(size_t)cy * SCREEN_W + (size_t)(min_x + 1)] !=
+                   theme->button_fg);
+            assert(pixels[(size_t)first_row * SCREEN_W + (size_t)(min_x + 3)] ==
+                   theme->button_fg);
+            assert(pixels[(size_t)(first_row + 1) * SCREEN_W +
+                          (size_t)(min_x + 3)] == theme->button_fg);
+            assert(pixels[(size_t)(first_row + 2) * SCREEN_W +
+                          (size_t)(min_x + 3)] != theme->button_fg);
+        } else {
+            /* The Nerd Font U+F51D maximize glyph is a double-line frame,
+               distinct from the vector fallback and clipped to the well. */
+            int mid_y = min_y + (max_y - min_y) / 2;
+            assert(pixels[(size_t)mid_y * SCREEN_W + (size_t)(min_x + 1)] ==
+                   theme->button_fg);
+        }
     }
-    for (int y = iy; y < iy + title_h; y++) {
-        for (int x = ix; x < ix + iw; x++) {
-            if (pixels[(size_t)y * SCREEN_W + (size_t)x] != theme->button_fg) {
+    /* No button glyph pixels may escape their button wells. */
+    for (int y = g.iy; y < g.iy + g.title_h; y++) {
+        for (int x = g.ix; x < g.ix + g.iw; x++) {
+            if (pixels[(size_t)y * SCREEN_W + (size_t)x] !=
+                theme->button_fg) {
                 continue;
             }
-            bool in_button = false;
+            bool in_well = false;
             for (int k = 0; k < 3; k++) {
-                int bx = btn_start + k * (btn + LAYOUT_WINDOW_BUTTON_GAP);
-                if (x >= bx && x < bx + btn && y >= btn_y && y < btn_y + btn) {
-                    in_button = true;
+                int wx = xs[k] + inset;
+                int wy = g.btn_y + inset;
+                if (x >= wx && x < wx + well_w && y >= wy &&
+                    y < wy + well_w) {
+                    in_well = true;
                     break;
                 }
             }
-            assert(in_button);
+            assert(in_well);
+        }
+    }
+}
+
+static void check_terminal_title(const uint32_t *pixels,
+                                 const struct draw_op *win, int sy,
+                                 const struct ui_theme *theme, bool truncated)
+{
+    struct terminal_geom g;
+    terminal_geom_for(win, sy, &g);
+    int min_x = SCREEN_W;
+    int max_x = -1;
+    int min_y = SCREEN_H;
+    int max_y = -1;
+    int count = 0;
+    for (int y = g.track_y; y < g.track_y + g.track_h; y++) {
+        for (int x = g.track_x; x < g.track_x + g.track_w; x++) {
+            if (pixels[(size_t)y * SCREEN_W + (size_t)x] ==
+                theme->chrome_text) {
+                count++;
+                if (x < min_x) {
+                    min_x = x;
+                }
+                if (x > max_x) {
+                    max_x = x;
+                }
+                if (y < min_y) {
+                    min_y = y;
+                }
+                if (y > max_y) {
+                    max_y = y;
+                }
+            }
+        }
+    }
+    assert(count > 0);
+    assert(min_x >= g.track_x && max_x < g.track_x + g.track_w);
+    assert(min_y >= g.track_y && max_y < g.track_y + g.track_h);
+    int width = max_x - min_x + 1;
+    if (truncated) {
+        assert(width >= g.track_w - 8);
+        assert(width <= g.track_w);
+    } else {
+        int center = (min_x + max_x + 1) / 2;
+        int track_center = g.track_x + g.track_w / 2;
+        assert(abs(center - track_center) <= 4);
+    }
+    /* Title ink is clipped strictly to the drag track, never over controls. */
+    for (int y = g.iy; y < g.iy + g.title_h; y++) {
+        for (int x = g.ix; x < g.ix + g.iw; x++) {
+            if (x >= g.track_x && x < g.track_x + g.track_w) {
+                continue;
+            }
+            assert(pixels[(size_t)y * SCREEN_W + (size_t)x] !=
+                   theme->chrome_text);
         }
     }
 }
@@ -572,24 +755,28 @@ static void test_terminal_window_render(void)
     browser_invalidate_all(&b);
     browser_render(&b, &c);
     int sy = b.viewport_y + win->y - b.scroll_y;
-    int title_h = layout_window_title_height(win->font);
-    int ix = win->x + LAYOUT_WINDOW_BORDER;
-    int iy = sy + LAYOUT_WINDOW_BORDER;
-    int iw = win->w - 2 * LAYOUT_WINDOW_BORDER;
+    struct terminal_geom g;
+    terminal_geom_for(win, sy, &g);
     const struct ui_theme *theme = ui_theme_default();
-    check_terminal_button_icons(pixels, win, sy, theme);
+    check_terminal_button_icons(pixels, win, sy, theme, false);
+    check_terminal_title(pixels, win, sy, theme, false);
+    /* Outer dark perimeter, chiseled matte, title bevels/crease and client. */
     assert(pixels[(size_t)sy * SCREEN_W + (size_t)(win->x + win->w / 2)] ==
-           theme->field_border);
-    assert(pixels[(size_t)(iy + 2) * SCREEN_W + (size_t)(ix + 2)] ==
-           theme->chrome_bg);
-    int body_y = iy + title_h + LAYOUT_WINDOW_BODY_PAD + 2;
-    assert(pixels[(size_t)body_y * SCREEN_W + (size_t)(ix + 2)] == theme->pre_bg);
-    int btn = layout_window_button_size(win->font);
-    int btn_start = ix + iw - LAYOUT_WINDOW_BUTTON_MARGIN -
-                    (3 * btn + 2 * LAYOUT_WINDOW_BUTTON_GAP);
-    int btn_y = iy + (title_h - btn) / 2;
-    assert(pixels[(size_t)btn_y * SCREEN_W + (size_t)btn_start] ==
-           theme->button_border);
+           test_outer_color(theme));
+    assert(pixels[(size_t)(sy + 1) * SCREEN_W + (size_t)(win->x + 2)] ==
+           test_mix_color(theme->chrome_bg2, 0x00FFFFFFu, 42));
+    assert(pixels[(size_t)g.iy * SCREEN_W + (size_t)(g.ix + g.iw / 2)] ==
+           test_mix_color(theme->chrome_bg, 0x00FFFFFFu, 42));
+    assert(pixels[(size_t)(g.fill_y + g.fill_h / 2) * SCREEN_W +
+                  (size_t)(g.track_x + 2)] == theme->chrome_bg);
+    assert(pixels[(size_t)(g.fill_y + g.fill_h) * SCREEN_W +
+                  (size_t)(g.ix + g.iw / 2)] ==
+           test_mix_color(theme->chrome_bg, 0x00000000u, 52));
+    assert(pixels[(size_t)(g.iy + g.title_h - 1) * SCREEN_W +
+                  (size_t)(g.ix + g.iw / 2)] == test_outer_color(theme));
+    int body_y = g.iy + g.title_h + LAYOUT_WINDOW_BODY_PAD + 2;
+    assert(pixels[(size_t)body_y * SCREEN_W + (size_t)(g.ix + 2)] ==
+           theme->pre_bg);
 
     int dracula = ui_theme_find("Dracula");
     assert(dracula > 0);
@@ -597,16 +784,48 @@ static void test_terminal_window_render(void)
     browser_invalidate_all(&b);
     browser_render(&b, &c);
     theme = ui_theme_at(dracula);
-    assert(pixels[(size_t)(iy + 2) * SCREEN_W + (size_t)(ix + 2)] ==
-           theme->chrome_bg);
-    assert(pixels[(size_t)body_y * SCREEN_W + (size_t)(ix + 2)] == theme->pre_bg);
-    assert(pixels[(size_t)btn_y * SCREEN_W + (size_t)btn_start] ==
+    assert(pixels[(size_t)sy * SCREEN_W + (size_t)(win->x + win->w / 2)] ==
+           test_outer_color(theme));
+    assert(pixels[(size_t)(g.fill_y + g.fill_h / 2) * SCREEN_W +
+                  (size_t)(g.track_x + 2)] == theme->chrome_bg);
+    assert(pixels[(size_t)body_y * SCREEN_W + (size_t)(g.ix + 2)] ==
+           theme->pre_bg);
+    assert(pixels[(size_t)g.btn_y * SCREEN_W + (size_t)g.opt_x] ==
            theme->button_border);
-    check_terminal_button_icons(pixels, win, sy, theme);
+    check_terminal_button_icons(pixels, win, sy, theme, false);
+    check_terminal_title(pixels, win, sy, theme, false);
+    browser_free(&b);
+
+    /* A narrow track truncates the title with an ellipsis inside the drag
+       rail, still clear of the Options/Minimize/Maximize controls. */
+    const char *long_html =
+        "<div class=\"terminal\"><div class=\"term-bar\">"
+        "<span class=\"term-title\">This is a deliberately very long terminal "
+        "window title that should be truncated with an ellipsis inside the "
+        "drag track</span></div><div class=\"window-body\"><p>Body</p></div></div>";
+    struct document *doc_long = html_parse_document(long_html, strlen(long_html),
+                                                    "https://example.test/term",
+                                                    "term");
+    assert(doc_long != NULL);
+    browser_init(&b, doc_long, SCREEN_W, SCREEN_H);
+    win_idx = -1;
+    for (int i = 0; i < b.layout.nops; i++) {
+        if (b.layout.ops[i].type == OP_WINDOW) {
+            win_idx = i;
+            break;
+        }
+    }
+    assert(win_idx >= 0);
+    win = &b.layout.ops[win_idx];
+    browser_invalidate_all(&b);
+    browser_render(&b, &c);
+    sy = b.viewport_y + win->y - b.scroll_y;
+    check_terminal_button_icons(pixels, win, sy, ui_theme_default(), false);
+    check_terminal_title(pixels, win, sy, ui_theme_default(), true);
     browser_free(&b);
 
     /* A Nerd font family renders the U+F51D maximize glyph inside the button
-       without any icon pixels escaping the control squares. */
+       well without any icon pixels escaping the control squares. */
     char tmpl[] = "/tmp/opencode/navinet_term_XXXXXX";
     char *dir = mkdtemp(tmpl);
     assert(dir != NULL);
@@ -633,7 +852,8 @@ static void test_terminal_window_render(void)
     browser_invalidate_all(&b);
     browser_render(&b, &c);
     sy = b.viewport_y + win->y - b.scroll_y;
-    check_terminal_button_icons(pixels, win, sy, ui_theme_default());
+    check_terminal_button_icons(pixels, win, sy, ui_theme_default(), true);
+    check_terminal_title(pixels, win, sy, ui_theme_default(), false);
     browser_free(&b);
     unsetenv("NAVINET_DATA_DIR");
     remove(settings_path);

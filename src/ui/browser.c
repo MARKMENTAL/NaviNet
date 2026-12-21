@@ -9,6 +9,7 @@
 #include "platform/log.h"
 #include "script/crs_runtime.h"
 #include "text/font.h"
+#include "text/utf8.h"
 #include "ui/bookmarks.h"
 #include "ui/chrome_logo_data.h"
 #include "ui/osk.h"
@@ -4985,11 +4986,35 @@ static void desktop_selection_rebuild_text(struct browser *b)
     b->desktop_sel_text = buf;
 }
 
-struct terminal_button_icon {
-    uint32_t codepoint;
-    const char *text;
-    int fallback;
-};
+static uint32_t terminal_mix_color(uint32_t a, uint32_t b, int b_percent)
+{
+    if (b_percent < 0) {
+        b_percent = 0;
+    } else if (b_percent > 100) {
+        b_percent = 100;
+    }
+    int a_percent = 100 - b_percent;
+    int ar = (int)((a >> 16) & 0xFFu);
+    int ag = (int)((a >> 8) & 0xFFu);
+    int ab = (int)(a & 0xFFu);
+    int br = (int)((b >> 16) & 0xFFu);
+    int bg = (int)((b >> 8) & 0xFFu);
+    int bb = (int)(b & 0xFFu);
+    int r = (ar * a_percent + br * b_percent + 50) / 100;
+    int g = (ag * a_percent + bg * b_percent + 50) / 100;
+    int bl = (ab * a_percent + bb * b_percent + 50) / 100;
+    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)bl;
+}
+
+static uint32_t terminal_highlight(uint32_t color)
+{
+    return terminal_mix_color(color, 0x00FFFFFFu, 42);
+}
+
+static uint32_t terminal_shadow(uint32_t color)
+{
+    return terminal_mix_color(color, 0x00000000u, 52);
+}
 
 static bool terminal_font_has_glyph(const struct font *font, uint32_t codepoint)
 {
@@ -5010,71 +5035,264 @@ static bool terminal_font_has_glyph(const struct font *font, uint32_t codepoint)
     return glyph != question;
 }
 
-static void draw_terminal_button_fallback(struct canvas *c,
-                                          const struct ui_theme *theme,
-                                          int bx, int by, int btn_w, int btn_h,
-                                          int fallback)
+enum terminal_button_kind {
+    TERM_BUTTON_OPTIONS = 0,
+    TERM_BUTTON_MINIMIZE,
+    TERM_BUTTON_MAXIMIZE,
+};
+
+static void draw_terminal_button_face(struct canvas *c,
+                                      const struct ui_theme *theme,
+                                      int bx, int by, int btn)
 {
-    int size = (btn_w < btn_h ? btn_w : btn_h) - 6;
-    if (size < 3) {
-        size = 3;
+    uint32_t bg = theme->button_bg;
+    uint32_t hi = terminal_highlight(bg);
+    uint32_t sh = terminal_shadow(bg);
+    canvas_fill_rect(c, bx, by, btn, btn, bg);
+    canvas_rect(c, bx, by, btn, btn, theme->button_border);
+    if (btn <= 2) {
+        return;
     }
-    int x0 = bx + (btn_w - size) / 2;
-    int y0 = by + (btn_h - size) / 2;
-    uint32_t fg = theme->button_fg;
-    if (fallback == 0) {
-        canvas_fill_rect(c, x0, by + btn_h / 2, size, 1, fg);
-    } else if (fallback == 1) {
-        canvas_rect(c, x0, y0, size, size, fg);
-    } else {
-        for (int i = 0; i < size; i++) {
-            canvas_fill_rect(c, x0 + i, y0 + i, 1, 1, fg);
-            canvas_fill_rect(c, x0 + size - 1 - i, y0 + i, 1, 1, fg);
+    int bevel = layout_window_button_bevel(btn);
+    int inner = btn - 2;
+    if (bevel * 2 >= inner) {
+        bevel = inner > 1 ? inner / 2 : 1;
+    }
+    if (bevel < 1) {
+        bevel = 1;
+    }
+    canvas_fill_rect(c, bx + 1, by + 1, inner, bevel, hi);
+    canvas_fill_rect(c, bx + 1, by + 1, bevel, inner, hi);
+    canvas_fill_rect(c, bx + 1, by + btn - 1 - bevel, inner, bevel, sh);
+    canvas_fill_rect(c, bx + btn - 1 - bevel, by + 1, bevel, inner, sh);
+}
+
+static void draw_terminal_options_glyph(struct canvas *c,
+                                        const struct ui_theme *theme,
+                                        int wx, int wy, int ww, int wh)
+{
+    int bar_w = ww - 4;
+    if (bar_w < 3) {
+        bar_w = ww;
+    }
+    if (bar_w > 8) {
+        bar_w = 8;
+    }
+    if (bar_w < 1) {
+        bar_w = 1;
+    }
+    int gap = wh >= 10 ? 2 : 1;
+    int total = 3 + 2 * gap;
+    while (total > wh && gap > 0) {
+        gap--;
+        total = 3 + 2 * gap;
+    }
+    int x0 = wx + (ww - bar_w) / 2;
+    int y0 = wy + (wh - total) / 2;
+    if (y0 < wy) {
+        y0 = wy;
+    }
+    for (int i = 0; i < 3; i++) {
+        int y = y0 + i * (1 + gap);
+        if (y >= wy && y < wy + wh) {
+            canvas_fill_rect(c, x0, y, bar_w, 1, theme->button_fg);
         }
     }
 }
 
-static void draw_terminal_button_icon(struct canvas *c, const struct font *font,
-                                      const struct ui_theme *theme,
-                                      int bx, int by, int btn_w, int btn_h,
-                                      const struct terminal_button_icon *icon)
+static void draw_terminal_minimize_glyph(struct canvas *c,
+                                         const struct ui_theme *theme,
+                                         int wx, int wy, int ww, int wh)
 {
-    struct canvas_clip saved;
-    canvas_get_clip(c, &saved);
-    int clip_x = bx + 1;
-    int clip_y = by + 1;
-    int clip_w = btn_w - 2;
-    int clip_h = btn_h - 2;
-    if (clip_w < 1) {
-        clip_w = 1;
+    int bar_w = ww - 4;
+    if (bar_w < 3) {
+        bar_w = ww;
     }
-    if (clip_h < 1) {
-        clip_h = 1;
+    if (bar_w > 8) {
+        bar_w = 8;
     }
-    canvas_intersect_clip(c, clip_x, clip_y, clip_w, clip_h);
-    bool draw_glyph = terminal_font_has_glyph(font, icon->codepoint);
-    const struct font *source = NULL;
-    const struct font_glyph *glyph = NULL;
-    if (draw_glyph) {
-        glyph = font_glyph_from(font, icon->codepoint, &source);
-        if (glyph == NULL || source == NULL || glyph->width <= 0 ||
-            glyph->height <= 0 || glyph->width > clip_w ||
-            glyph->height > clip_h) {
-            draw_glyph = false;
+    if (bar_w < 1) {
+        bar_w = 1;
+    }
+    int bar_h = wh >= 10 ? 2 : 1;
+    if (bar_h > wh) {
+        bar_h = wh;
+    }
+    int x0 = wx + (ww - bar_w) / 2;
+    int y0 = wy + wh - bar_h - 2;
+    if (y0 < wy) {
+        y0 = wy;
+    }
+    canvas_fill_rect(c, x0, y0, bar_w, bar_h, theme->button_fg);
+}
+
+static void draw_terminal_maximize_glyph(struct canvas *c,
+                                         const struct font *font,
+                                         const struct ui_theme *theme,
+                                         int wx, int wy, int ww, int wh)
+{
+    if (terminal_font_has_glyph(font, 0xF51Du)) {
+        const struct font *source = NULL;
+        const struct font_glyph *g =
+            font_glyph_from(font, 0xF51Du, &source);
+        if (g != NULL && source != NULL && g->width > 0 && g->height > 0) {
+            int extra = (font->synthetic_bold && source == font) ? 1 : 0;
+            int ink_w = (int)g->width + extra;
+            int ink_h = (int)g->height;
+            if (ink_w <= ww && ink_h <= wh) {
+                int target_x = wx + (ww - ink_w) / 2;
+                int target_y = wy + (wh - ink_h) / 2;
+                int draw_x = target_x - g->xoff;
+                int baseline = target_y + g->yoff + g->height;
+                font_draw_text(c, font, draw_x, baseline, "\xEF\x94\x9D", -1,
+                               theme->button_fg);
+                return;
+            }
         }
     }
-    if (draw_glyph) {
-        int extra = (font->synthetic_bold && source == font) ? 1 : 0;
-        int ink_w = glyph->width + extra;
-        int target_x = bx + (btn_w - ink_w) / 2;
-        int target_y = by + (btn_h - glyph->height) / 2;
-        int draw_x = target_x - glyph->xoff;
-        int baseline = target_y + glyph->yoff + glyph->height;
-        font_draw_text(c, font, draw_x, baseline, icon->text, -1,
-                       theme->button_fg);
-    } else {
-        draw_terminal_button_fallback(c, theme, bx, by, btn_w, btn_h,
-                                      icon->fallback);
+    int size = (ww < wh ? ww : wh) - 4;
+    if (size < 4) {
+        size = ww < wh ? ww : wh;
+    }
+    if (size < 2) {
+        size = 2;
+    }
+    if (size > ww) {
+        size = ww;
+    }
+    if (size > wh) {
+        size = wh;
+    }
+    int x0 = wx + (ww - size) / 2;
+    int y0 = wy + (wh - size) / 2;
+    canvas_rect(c, x0, y0, size, size, theme->button_fg);
+    if (size >= 4) {
+        canvas_fill_rect(c, x0, y0, size, 2, theme->button_fg);
+    }
+}
+
+static void draw_terminal_button(struct canvas *c, const struct font *font,
+                                 const struct ui_theme *theme,
+                                 int bx, int by, int btn,
+                                 enum terminal_button_kind kind)
+{
+    draw_terminal_button_face(c, theme, bx, by, btn);
+    int inset = layout_window_button_inset(btn);
+    int wx = bx + inset;
+    int wy = by + inset;
+    int ww = btn - 2 * inset;
+    int wh = ww;
+    if (ww < 1 || wh < 1) {
+        return;
+    }
+    struct canvas_clip saved;
+    canvas_get_clip(c, &saved);
+    canvas_intersect_clip(c, wx, wy, ww, wh);
+    if (c->clip_w > 0 && c->clip_h > 0) {
+        if (kind == TERM_BUTTON_OPTIONS) {
+            draw_terminal_options_glyph(c, theme, wx, wy, ww, wh);
+        } else if (kind == TERM_BUTTON_MINIMIZE) {
+            draw_terminal_minimize_glyph(c, theme, wx, wy, ww, wh);
+        } else {
+            draw_terminal_maximize_glyph(c, font, theme, wx, wy, ww, wh);
+        }
+    }
+    canvas_restore_clip(c, &saved);
+}
+
+struct terminal_title_span {
+    int prefix_len;
+    int prefix_w;
+    bool ellipsis;
+    int ellipsis_w;
+    int total_w;
+};
+
+static void terminal_title_span(const struct font *font, const char *text,
+                                int len, int max_w,
+                                struct terminal_title_span *span)
+{
+    span->prefix_len = 0;
+    span->prefix_w = 0;
+    span->ellipsis = false;
+    span->ellipsis_w = 0;
+    span->total_w = 0;
+    if (font == NULL || text == NULL || len <= 0 || max_w <= 0) {
+        return;
+    }
+    int full_w = font_text_width(font, text, len);
+    if (full_w <= max_w) {
+        span->prefix_len = len;
+        span->prefix_w = full_w;
+        span->total_w = full_w;
+        return;
+    }
+    int ell_w = font_text_width(font, "...", -1);
+    if (ell_w > max_w) {
+        return;
+    }
+    span->ellipsis = true;
+    span->ellipsis_w = ell_w;
+    int target = max_w - ell_w;
+    const char *p = text;
+    const char *end = text + len;
+    int w = 0;
+    while (p < end && *p != '\0') {
+        const char *next = p;
+        uint32_t cp = utf8_decode(&next);
+        if (next > end) {
+            next = end;
+        }
+        int adv = font_advance(font, cp);
+        if (w + adv > target) {
+            break;
+        }
+        w += adv;
+        p = next;
+        if (p >= end) {
+            break;
+        }
+    }
+    span->prefix_len = (int)(p - text);
+    span->prefix_w = w;
+    span->total_w = w + ell_w;
+}
+
+static void draw_terminal_title(struct canvas *c, const struct font *font,
+                                const struct ui_theme *theme,
+                                const struct draw_op *op,
+                                int track_x, int track_y, int track_w,
+                                int track_h)
+{
+    if (track_w <= 0 || track_h <= 0 || op->text == NULL || op->len <= 0) {
+        return;
+    }
+    struct terminal_title_span span;
+    terminal_title_span(font, op->text, op->len, track_w, &span);
+    if (span.total_w <= 0) {
+        return;
+    }
+    struct canvas_clip saved;
+    canvas_get_clip(c, &saved);
+    canvas_intersect_clip(c, track_x, track_y, track_w, track_h);
+    if (c->clip_w > 0 && c->clip_h > 0) {
+        int tx = track_x + (track_w - span.total_w) / 2;
+        int baseline = track_y + (track_h - font->line_height) / 2 +
+                       font->ascent;
+        uint32_t shadow = terminal_shadow(theme->chrome_bg);
+        if (span.prefix_len > 0) {
+            font_draw_text(c, font, tx + 1, baseline + 1, op->text,
+                           span.prefix_len, shadow);
+            font_draw_text(c, font, tx, baseline, op->text,
+                           span.prefix_len, theme->chrome_text);
+        }
+        if (span.ellipsis) {
+            int ex = tx + span.prefix_w;
+            font_draw_text(c, font, ex + 1, baseline + 1, "...", -1,
+                           shadow);
+            font_draw_text(c, font, ex, baseline, "...", -1,
+                           theme->chrome_text);
+        }
     }
     canvas_restore_clip(c, &saved);
 }
@@ -5112,63 +5330,97 @@ static void draw_terminal_window(struct browser *b, struct canvas *c,
         return;
     }
 
-    canvas_fill_rect(c, x, y, w, h, theme->chrome_bg2);
-    canvas_fill_rect(c, x, y, w, 1, theme->field_border);
-    canvas_fill_rect(c, x, y, 1, h, theme->field_border);
-    canvas_fill_rect(c, x, y + h - 1, w, 1, theme->chrome_bg);
-    canvas_fill_rect(c, x + w - 1, y, 1, h, theme->chrome_bg);
+    uint32_t outer = terminal_mix_color(theme->chrome_bg, 0x00000000u, 70);
+    uint32_t matte = theme->chrome_bg2;
+    uint32_t matte_hi = terminal_highlight(matte);
+    uint32_t matte_sh = terminal_shadow(matte);
+    uint32_t title_fill = theme->chrome_bg;
+    uint32_t title_hi = terminal_highlight(title_fill);
+    uint32_t title_sh = terminal_shadow(title_fill);
+
+    /* Outer dark perimeter grounds the raised resize matte. */
+    canvas_fill_rect(c, x, y, w, h, outer);
+    if (w > 2 && h > 2) {
+        canvas_fill_rect(c, x + 1, y + 1, w - 2, h - 2, matte);
+        int matte_bevel = border - 1;
+        if (matte_bevel > 4) {
+            matte_bevel = 4;
+        }
+        for (int i = 0; i < matte_bevel; i++) {
+            canvas_fill_rect(c, x + 1 + i, y + 1, w - 2 - 2 * i, 1,
+                             matte_hi);
+            canvas_fill_rect(c, x + 1, y + 1 + i, 1, h - 2 - 2 * i,
+                             matte_hi);
+        }
+        for (int i = 0; i < matte_bevel; i++) {
+            canvas_fill_rect(c, x + 1 + i, y + h - 2 - i, w - 2 - 2 * i, 1,
+                             matte_sh);
+            canvas_fill_rect(c, x + w - 2 - i, y + 1 + i, 1, h - 2 - 2 * i,
+                             matte_sh);
+        }
+        /* Angled miter seams at the top corners mark the resize grips. */
+        for (int i = 0; i < 2; i++) {
+            canvas_pixel(c, x + 1 + i, y + 1 + i, outer);
+            canvas_pixel(c, x + w - 2 - i, y + 1 + i, outer);
+        }
+    }
+
     canvas_fill_rect(c, ix, iy, iw, ih, theme->pre_bg);
-    canvas_fill_rect(c, ix, iy, iw, title_h, theme->chrome_bg);
-    canvas_fill_rect(c, ix, iy, iw, 1, theme->chrome_dim);
-    canvas_fill_rect(c, ix, iy + title_h - 1, iw, 1, theme->field_border);
+
+    /* Title bar vertical stack: highlight bevel, fill band, shadow bevel,
+       inner crease above the client area. */
+    canvas_fill_rect(c, ix, iy, iw, title_h, title_fill);
+    int bevel = LAYOUT_WINDOW_TITLE_BEVEL;
+    if (bevel * 2 + LAYOUT_WINDOW_TITLE_CREASE > title_h) {
+        bevel = 1;
+    }
+    int fill_y = iy + bevel;
+    int fill_h = title_h - 2 * bevel - LAYOUT_WINDOW_TITLE_CREASE;
+    if (fill_h < 1) {
+        fill_h = 1;
+    }
+    canvas_fill_rect(c, ix, iy, iw, bevel, title_hi);
+    canvas_fill_rect(c, ix, fill_y, iw, fill_h, title_fill);
+    canvas_fill_rect(c, ix, fill_y + fill_h, iw, bevel, title_sh);
+    canvas_fill_rect(c, ix, iy + title_h - LAYOUT_WINDOW_TITLE_CREASE, iw,
+                     LAYOUT_WINDOW_TITLE_CREASE, outer);
+
     if (ih > title_h) {
-        canvas_fill_rect(c, ix, iy + title_h, 1, ih - title_h, theme->pre_border);
-        canvas_fill_rect(c, ix + iw - 1, iy + title_h, 1, ih - title_h,
-                         theme->pre_border);
+        int cy = iy + title_h;
+        int ch = ih - title_h;
+        canvas_fill_rect(c, ix, cy, 1, ch, theme->pre_border);
+        canvas_fill_rect(c, ix + iw - 1, cy, 1, ch, theme->pre_border);
         canvas_fill_rect(c, ix, iy + ih - 1, iw, 1, theme->pre_border);
     }
 
-    int btn_w = layout_window_button_size(f);
-    int btn_h = btn_w;
-    int btn_y = iy + (title_h - btn_h) / 2;
-    int btn_right = ix + iw - LAYOUT_WINDOW_BUTTON_MARGIN;
-    int total_btn_w = 3 * btn_w + 2 * LAYOUT_WINDOW_BUTTON_GAP;
-    int btn_start = btn_right - total_btn_w;
-    int title_x = ix + LAYOUT_WINDOW_TITLE_PAD_X;
-    int title_right = btn_start - 4;
-    int title_w = title_right - title_x;
-    if (title_w > 0 && op->text != NULL && op->len > 0) {
-        struct canvas_clip title_saved;
-        canvas_get_clip(c, &title_saved);
-        canvas_intersect_clip(c, title_x, iy, title_w, title_h);
-        int baseline = iy + (title_h - f->line_height) / 2 + f->ascent;
-        font_draw_text(c, f, title_x, baseline, op->text, op->len,
-                       theme->chrome_text);
-        canvas_restore_clip(c, &title_saved);
+    int btn = layout_window_button_size(f);
+    if (btn > fill_h) {
+        btn = fill_h;
     }
+    if (btn < 1) {
+        btn = 1;
+    }
+    int btn_y = fill_y + (fill_h - btn) / 2;
+    int opt_x = ix + LAYOUT_WINDOW_BUTTON_MARGIN;
+    int max_x = ix + iw - LAYOUT_WINDOW_BUTTON_MARGIN - btn;
+    int min_x = max_x - LAYOUT_WINDOW_BUTTON_GAP - btn;
+    int track_x = opt_x + btn + LAYOUT_WINDOW_BUTTON_GAP;
+    int track_right = min_x - LAYOUT_WINDOW_BUTTON_GAP;
+    int track_w = track_right - track_x;
+    draw_terminal_title(c, f, theme, op, track_x, fill_y, track_w, fill_h);
 
-    static const struct terminal_button_icon icons[3] = {
-        { '-', "-", 0 },
-        { 0xF51Du, "", 1 },
-        { 'x', "x", 2 },
-    };
-    for (int k = 0; k < 3; k++) {
-        int bx = btn_start + k * (btn_w + LAYOUT_WINDOW_BUTTON_GAP);
-        canvas_fill_rect(c, bx, btn_y, btn_w, btn_h, theme->button_bg);
-        canvas_rect(c, bx, btn_y, btn_w, btn_h, theme->button_border);
-        if (btn_w > 2 && btn_h > 2) {
-            canvas_fill_rect(c, bx + 1, btn_y + 1, btn_w - 2, 1,
-                             theme->chrome_dim);
-            canvas_fill_rect(c, bx + 1, btn_y + 1, 1, btn_h - 2,
-                             theme->chrome_dim);
-            canvas_fill_rect(c, bx + 1, btn_y + btn_h - 2, btn_w - 2, 1,
-                             theme->chrome_bg);
-            canvas_fill_rect(c, bx + btn_w - 2, btn_y + 1, 1, btn_h - 2,
-                             theme->chrome_bg);
-        }
-        draw_terminal_button_icon(c, f, theme, bx, btn_y, btn_w, btn_h,
-                                  &icons[k]);
+    struct canvas_clip title_clip;
+    canvas_get_clip(c, &title_clip);
+    canvas_intersect_clip(c, ix, iy, iw, title_h);
+    if (c->clip_w > 0 && c->clip_h > 0) {
+        draw_terminal_button(c, f, theme, opt_x, btn_y, btn,
+                             TERM_BUTTON_OPTIONS);
+        draw_terminal_button(c, f, theme, min_x, btn_y, btn,
+                             TERM_BUTTON_MINIMIZE);
+        draw_terminal_button(c, f, theme, max_x, btn_y, btn,
+                             TERM_BUTTON_MAXIMIZE);
     }
+    canvas_restore_clip(c, &title_clip);
     canvas_restore_clip(c, &saved);
 }
 

@@ -134,8 +134,19 @@ int main(void)
             assert(strcmp(l.ops[i].text, "void@abyss:~/badge-vault") == 0);
             assert(l.ops[i].x == 10 && l.ops[i].w == 300);
             assert(l.ops[i].y >= 0);
-            assert(l.ops[i].h > 2 * LAYOUT_WINDOW_BORDER +
-                                      2 * LAYOUT_WINDOW_BODY_PAD);
+            int title_h = layout_window_title_height(l.ops[i].font);
+            int fill_h = layout_window_title_fill_height(l.ops[i].font);
+            int btn = layout_window_button_size(l.ops[i].font);
+            assert(fill_h > 0);
+            assert(btn >= 6 && btn <= fill_h);
+            int btn_y = layout_window_button_y(l.ops[i].font,
+                                               l.ops[i].y + LAYOUT_WINDOW_BORDER);
+            assert(btn_y >= l.ops[i].y + LAYOUT_WINDOW_BORDER +
+                                LAYOUT_WINDOW_TITLE_BEVEL);
+            assert(btn_y + btn <= l.ops[i].y + LAYOUT_WINDOW_BORDER + title_h -
+                                         LAYOUT_WINDOW_TITLE_CREASE);
+            assert(l.ops[i].h >= 2 * LAYOUT_WINDOW_BORDER + title_h +
+                                       2 * LAYOUT_WINDOW_BODY_PAD);
             int child_found = 0;
             for (int j = 0; j < l.nops; j++) {
                 if (l.ops[j].type == OP_TEXT && l.ops[j].len > 0) {

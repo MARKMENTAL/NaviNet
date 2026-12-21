@@ -31,12 +31,15 @@ struct layout_options {
     const struct ui_theme *theme;
 };
 
-#define LAYOUT_WINDOW_BORDER 2
+#define LAYOUT_WINDOW_BORDER 3
+#define LAYOUT_WINDOW_TITLE_BEVEL 2
+#define LAYOUT_WINDOW_TITLE_CREASE 1
 #define LAYOUT_WINDOW_TITLE_PAD_X 8
 #define LAYOUT_WINDOW_TITLE_PAD_Y 4
 #define LAYOUT_WINDOW_BODY_PAD 8
-#define LAYOUT_WINDOW_BUTTON_W 14
-#define LAYOUT_WINDOW_BUTTON_H 14
+#define LAYOUT_WINDOW_BUTTON_W 18
+#define LAYOUT_WINDOW_BUTTON_H 18
+#define LAYOUT_WINDOW_BUTTON_BEVEL 2
 #define LAYOUT_WINDOW_BUTTON_GAP 3
 #define LAYOUT_WINDOW_BUTTON_MARGIN 5
 
@@ -46,19 +49,43 @@ static inline int layout_window_title_height(const struct font *title_font)
            2 * LAYOUT_WINDOW_TITLE_PAD_Y;
 }
 
+static inline int layout_window_title_fill_height(const struct font *title_font)
+{
+    int h = layout_window_title_height(title_font) -
+            2 * LAYOUT_WINDOW_TITLE_BEVEL - LAYOUT_WINDOW_TITLE_CREASE;
+    return h > 0 ? h : 1;
+}
+
 static inline int layout_window_button_size(const struct font *title_font)
 {
     int size = LAYOUT_WINDOW_BUTTON_W < LAYOUT_WINDOW_BUTTON_H
                    ? LAYOUT_WINDOW_BUTTON_W
                    : LAYOUT_WINDOW_BUTTON_H;
-    int title_h = layout_window_title_height(title_font);
-    if (size > title_h - 4) {
-        size = title_h - 4;
+    int fill_h = layout_window_title_fill_height(title_font);
+    if (size > fill_h) {
+        size = fill_h;
     }
     if (size < 6) {
         size = 6;
     }
     return size;
+}
+
+static inline int layout_window_button_bevel(int button_size)
+{
+    return button_size >= 10 ? LAYOUT_WINDOW_BUTTON_BEVEL : 1;
+}
+
+static inline int layout_window_button_inset(int button_size)
+{
+    return 1 + layout_window_button_bevel(button_size);
+}
+
+static inline int layout_window_button_y(const struct font *title_font, int title_y)
+{
+    int fill_h = layout_window_title_fill_height(title_font);
+    int btn = layout_window_button_size(title_font);
+    return title_y + LAYOUT_WINDOW_TITLE_BEVEL + (fill_h - btn) / 2;
 }
 
 enum op_type {
