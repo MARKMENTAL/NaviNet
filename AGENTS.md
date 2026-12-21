@@ -693,6 +693,23 @@ dynamically; vendor everything else statically.
   now loads its script externally from `tests/fixtures/gt_text_race.crs` and
   uses `rand::rng()` for pace rolls, 5% slipstream boosts and start flavor
   messages, producing a different race each load.
+- CRS6 terminal windows through the CRustScript DOM + playground section:
+  `doc_element_sync_terminal()` promotes a `DIV` whose `CLASS` contains the
+  `terminal` token to `BLOCK_TERMINAL` (detached or attached), initializes
+  detached child-list arenas, and is called from `crs_host` `set_attribute`.
+  For terminal elements, `set_text()`/`get_text()` read/write
+  `terminal_title` without disturbing body children, and `append_child()`
+  inserts children into the terminal body. Playground gains a "Custom HTML
+  Windows" section with the supported HTML snippet (`div.terminal`,
+  `.term-bar`, `.term-title`, `.window-body`), a live static Motif window
+  (`html-window`/`html-window-body`), a `window-demo-target` container, and a
+  `windows` sample that updates the HTML window and creates a new terminal
+  window via `create_element("DIV")`, `set_attribute("CLASS", "terminal")`,
+  `set_text(title)`, and `append_child`. `tests/test_crs.c` covers parsed
+  terminal title/body updates, DOM-created terminal blocks/children and the
+  playground windows sample/layout windows. Live desktop playground check
+  confirmed the section, updated HTML window and CRustScript-created window;
+  all 31 host suites pass normal and `NAVINET_DMFM_GUARD=1`.
 - VSR1 Vim/Neovim CRustScript syntax: shared Vimscript runtime tree under
   `editors/vim/` (`ftdetect/crustscript.vim` maps `*.crs` to
   `filetype=crustscript`; `ftplugin/crustscript.vim` sets commentstring;

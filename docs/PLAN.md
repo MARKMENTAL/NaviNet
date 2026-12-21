@@ -107,6 +107,7 @@ HTTP/2, authentication, media, tabs, SVG, progressive page reveal.
 | 20 | done | TERM3 mwm-style terminal chrome — beveled resize matte, left Options button, centered truncated title rail, right Minimize/Maximize controls |
 | 21 | done | TERM4 pure-geometry mwm controls — nested beveled inner squares for Minimize (tiny dot) and Maximize (larger boss), no glyphs/bitmaps |
 | 22 | done | TERM5 Motif window-menu glyph — rename options glyph helper, replace hamburger bars with one centered horizontal Window Menu bar |
+| 23 | done | CRS6 terminal windows via CRustScript DOM + Custom HTML Windows playground section — class=terminal DIVs, title/body manipulation, live HTML and CRustScript-created windows |
 
 ## Planned controls
 

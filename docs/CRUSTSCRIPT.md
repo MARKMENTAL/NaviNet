@@ -130,6 +130,15 @@ let no_args = || { document.write("hi"); };
 `remove_attribute`, `set_visible`, `append_child`, `remove_child`, and
 `on(event, callback)`.
 
+A `DIV` created with `document.create_element("DIV")` becomes a Motif terminal
+window when its `CLASS` attribute contains `terminal`. On a terminal element,
+`set_text()`/`get_text()` update/read the title bar text and `append_child()`
+adds content blocks to the window body. Existing HTML terminal windows can be
+updated the same way via their IDs (and via IDs on child body elements). The
+playground's **Custom HTML Windows** sample shows both the HTML markup
+(`div.terminal`, `.term-bar`, `.term-title`, `.window-body`) and CRustScript
+creation/manipulation.
+
 Supported events: `click`, `change`, `submit`, `focus`, `blur`, `mouseover`,
 `mouseout`, `load`. Callbacks are synchronous `fn() -> ()` closures.
 
