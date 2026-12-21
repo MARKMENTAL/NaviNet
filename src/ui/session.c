@@ -134,28 +134,36 @@ void browser_session_navigate(struct browser_session *session, struct browser *b
     int parse_rc = is_post ? url_parse_absolute(input, &u, err, sizeof(err))
                            : url_normalize_input(input, &u, err, sizeof(err));
     if (parse_rc != 0) {
+        browser_clear_pending_playground_source(browser);
         browser_commit_document(browser, error_document(input, err));
         return;
     }
     char absolute[URL_MAX];
     if (url_to_string(&u, absolute, sizeof(absolute)) != 0) {
+        browser_clear_pending_playground_source(browser);
         browser_commit_document(browser, error_document(input, "URL is too long"));
         return;
     }
     if (strcmp(u.scheme, "navinet") == 0) {
         if (is_post) {
+            browser_clear_pending_playground_source(browser);
             browser_commit_document(browser,
                                     error_document(absolute,
                                                    "Offline pages do not support POST"));
             return;
         }
         if (strcmp(u.host, "start") == 0 || u.host[0] == '\0') {
+            browser_clear_pending_playground_source(browser);
             browser_commit_document(browser, start_page_document());
         } else if (strcmp(u.host, "playground") == 0) {
             const char *query = strchr(u.path, '?');
-            browser_commit_document(
-                browser, playground_page_document(query != NULL ? query + 1 : ""));
+            const char *source = browser_pending_playground_source(browser);
+            struct document *doc = playground_page_document_with_source(
+                query != NULL ? query + 1 : "", source);
+            browser_clear_pending_playground_source(browser);
+            browser_commit_document(browser, doc);
         } else if (strcmp(u.host, "pages") == 0) {
+            browser_clear_pending_playground_source(browser);
             struct document *doc = load_offline_url_document(
                 absolute, browser_images_enabled(browser), session->net, err,
                 sizeof(err));
@@ -165,17 +173,20 @@ void browser_session_navigate(struct browser_session *session, struct browser *b
             }
             browser_commit_document(browser, doc);
         } else {
+            browser_clear_pending_playground_source(browser);
             browser_commit_document(browser,
                                     error_document(absolute, "Unknown internal page"));
         }
         return;
     }
     if (!url_is_http(&u)) {
+        browser_clear_pending_playground_source(browser);
         char message[200];
         snprintf(message, sizeof(message), "Unsupported URL scheme: %s", u.scheme);
         browser_commit_document(browser, error_document(absolute, message));
         return;
     }
+    browser_clear_pending_playground_source(browser);
     if (!session_ensure_net(session)) {
         browser_commit_document(browser,
                                 error_document(absolute, "Network is not available"));

@@ -403,7 +403,8 @@ static void build_base_document(struct document *doc, const char *source)
     }
 }
 
-struct document *playground_page_document(const char *query_string)
+struct document *playground_page_document_with_source(const char *query_string,
+                                                      const char *source_override)
 {
     char decoded_code[1024];
     decoded_code[0] = '\0';
@@ -418,12 +419,15 @@ struct document *playground_page_document(const char *query_string)
     bool has_run = query_get_decoded(query_string, "run", run_value, sizeof(run_value));
 
     const char *source = g_samples[0].source;
-    if (has_code) {
+    bool override_source = source_override != NULL;
+    if (override_source) {
+        source = source_override;
+    } else if (has_code) {
         source = decoded_code;
     } else if (has_sample) {
         source = find_sample(sample_name)->source;
     }
-    bool should_run = has_code || !has_run ||
+    bool should_run = override_source || has_code || !has_run ||
                       (run_value[0] != '\0' && strcmp(run_value, "0") != 0);
 
     struct document *doc = doc_create("NaviNet - CRustScript Playground",
@@ -436,4 +440,9 @@ struct document *playground_page_document(const char *query_string)
         doc_add_script(doc, source);
     }
     return doc;
+}
+
+struct document *playground_page_document(const char *query_string)
+{
+    return playground_page_document_with_source(query_string, NULL);
 }

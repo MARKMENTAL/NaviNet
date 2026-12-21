@@ -201,6 +201,7 @@ struct browser {
     bool pending_manual_download;
     char pending_body[BROWSER_FORM_BODY_MAX];
     size_t pending_body_len;
+    char *pending_playground_source;
     enum browser_nav_mode nav_mode;
     bool images_enabled;
     enum text_size_mode text_size;
@@ -227,6 +228,8 @@ void browser_load_document(struct browser *b, struct document *doc);
 void browser_commit_document(struct browser *b, struct document *doc);
 bool browser_take_request(struct browser *b, struct browser_request *out);
 bool browser_take_pending(struct browser *b, char *out, size_t outlen);
+const char *browser_pending_playground_source(const struct browser *b);
+void browser_clear_pending_playground_source(struct browser *b);
 void browser_show_status(struct browser *b, double now, const char *message);
 void browser_set_activity(struct browser *b, enum browser_activity activity,
                           const char *label, double now);

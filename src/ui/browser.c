@@ -383,6 +383,37 @@ static void set_status(struct browser *b, double now, const char *fmt, ...)
     damage_status_bar(b);
 }
 
+void browser_clear_pending_playground_source(struct browser *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    DMFM_FREE(b->pending_playground_source);
+    b->pending_playground_source = NULL;
+}
+
+const char *browser_pending_playground_source(const struct browser *b)
+{
+    return b != NULL ? b->pending_playground_source : NULL;
+}
+
+static int set_pending_playground_source(struct browser *b, const char *source)
+{
+    if (b == NULL) {
+        return -1;
+    }
+    const char *src = source != NULL ? source : "";
+    size_t len = strlen(src);
+    char *copy = dmfm_malloc(len + 1);
+    if (copy == NULL) {
+        return -1;
+    }
+    dmfm_memcpy(copy, src, len + 1);
+    DMFM_FREE(b->pending_playground_source);
+    b->pending_playground_source = copy;
+    return 0;
+}
+
 static void clear_pending_request(struct browser *b)
 {
     if (b == NULL) {
@@ -399,6 +430,7 @@ static void clear_pending_request(struct browser *b)
 static void request_navigation(struct browser *b, const char *url,
                                enum browser_nav_mode mode)
 {
+    browser_clear_pending_playground_source(b);
     snprintf(b->pending_url, sizeof(b->pending_url), "%s", url != NULL ? url : "");
     b->has_pending = b->pending_url[0] != '\0';
     b->pending_method = BROWSER_METHOD_GET;
@@ -419,6 +451,7 @@ static bool request_post_navigation(struct browser *b, const char *url,
     if (len >= sizeof(b->pending_body)) {
         return false;
     }
+    browser_clear_pending_playground_source(b);
     snprintf(b->pending_url, sizeof(b->pending_url), "%s", url);
     b->has_pending = b->pending_url[0] != '\0';
     b->pending_method = BROWSER_METHOD_POST;
@@ -438,6 +471,7 @@ static bool request_manual_download(struct browser *b, const char *url)
         strlen(url) >= sizeof(b->pending_url)) {
         return false;
     }
+    browser_clear_pending_playground_source(b);
     snprintf(b->pending_url, sizeof(b->pending_url), "%s", url);
     b->has_pending = true;
     b->pending_method = BROWSER_METHOD_GET;
@@ -578,18 +612,37 @@ static void submit_form(struct browser *b, struct form *form,
         return;
     }
     if (form->action != NULL && strcmp(form->action, "navinet://playground") == 0) {
-        char query[900];
-        if (form_build_query(form, submit, query, sizeof(query)) != 0) {
-            set_status(b, now, "Script is too long for the playground URL");
+        const char *source = "";
+        const struct form_control *first_textarea = NULL;
+        bool found_code = false;
+        for (int i = 0; i < form->ncontrols; i++) {
+            const struct form_control *control = form->controls[i];
+            if (control == NULL || control->disabled ||
+                control->kind != FC_TEXTAREA) {
+                continue;
+            }
+            if (first_textarea == NULL) {
+                first_textarea = control;
+            }
+            if (control->name != NULL && strcmp(control->name, "code") == 0) {
+                source = control->value != NULL ? control->value : "";
+                found_code = true;
+                break;
+            }
+        }
+        if (!found_code && first_textarea != NULL) {
+            source = first_textarea->value != NULL ? first_textarea->value : "";
+        }
+        if (strlen(source) > CRS_SOURCE_MAX) {
+            set_status(b, now, "Script exceeds 64 KB limit");
             return;
         }
-        char target[BROWSER_URL_MAX];
-        int n = snprintf(target, sizeof(target), "navinet://playground?%s", query);
-        if (n < 0 || (size_t)n >= sizeof(target) || strlen(query) > 980u) {
-            set_status(b, now, "Script is too long for the playground URL");
+        request_navigation(b, "navinet://playground?run=1", NAV_NORMAL);
+        if (set_pending_playground_source(b, source) != 0) {
+            clear_pending_request(b);
+            set_status(b, now, "Out of memory");
             return;
         }
-        request_navigation(b, target, NAV_NORMAL);
         set_status(b, now, "Running CRustScript...");
         return;
     }
@@ -2163,6 +2216,7 @@ void browser_free(struct browser *b)
     clipboard_free(b);
     viewer_clear(b);
     browser_free_script_runtime(b);
+    browser_clear_pending_playground_source(b);
     history_clear(b);
     layout_free(&b->layout);
     doc_free(b->doc);

@@ -5,6 +5,7 @@
 #include "script/crs_runtime.h"
 #include "ui/browser.h"
 #include "ui/playground.h"
+#include "ui/session.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -660,20 +661,92 @@ static void test_playground_form_run(void)
     assert(code->kind == FC_TEXTAREA && run->kind == FC_SUBMIT);
     form_control_set_value(code, "document.write(\"from run form\");");
     click_control(&browser, run, 2.0);
-    char pending[BROWSER_URL_MAX];
-    assert(browser_take_pending(&browser, pending, sizeof(pending)));
-    assert(strncmp(pending, "navinet://playground?", 21) == 0);
-    const char *query = strchr(pending, '?');
-    assert(query != NULL);
-    struct document *result = playground_page_document(query + 1);
-    assert(result != NULL);
-    struct browser rb;
-    browser_init(&rb, result, 640, 480);
-    struct dom_element *console_el = doc_get_element_by_dom_id(result, "console");
-    char *text = block_text(doc_element_block(result, console_el));
+    struct browser_request pending;
+    assert(browser_take_request(&browser, &pending));
+    assert(strcmp(pending.url, "navinet://playground?run=1") == 0);
+    const char *source = browser_pending_playground_source(&browser);
+    assert(source != NULL);
+    assert(strcmp(source, "document.write(\"from run form\");") == 0);
+    struct browser_session session;
+    browser_session_init(&session, 5000, false, NULL);
+    browser_session_navigate(&session, &browser, pending.url, &pending, 3.0);
+    assert(browser_pending_playground_source(&browser) == NULL);
+    assert(browser.doc != NULL && browser.doc->forms != NULL &&
+           browser.doc->nforms >= 1);
+    struct form *result_form = browser.doc->forms[0];
+    struct form_control *result_code = result_form->controls[0];
+    assert(result_code->kind == FC_TEXTAREA);
+    assert(result_code->value != NULL);
+    assert(strcmp(result_code->value,
+                  "document.write(\"from run form\");") == 0);
+    struct dom_element *console_el = doc_get_element_by_dom_id(browser.doc, "console");
+    assert(console_el != NULL);
+    char *text = block_text(doc_element_block(browser.doc, console_el));
     assert(strstr(text, "from run form") != NULL);
     DMFM_FREE(text);
-    browser_free(&rb);
+    browser_session_free(&session);
+    browser_free(&browser);
+}
+
+static void test_playground_long_form_source(void)
+{
+    char script[4096];
+    size_t len = 0;
+    for (int i = 0; i < 50; i++) {
+        len += (size_t)snprintf(script + len, sizeof(script) - len,
+                                "// padding comment line %02d 012345678901234567890123456789\n",
+                                i);
+    }
+    len += (size_t)snprintf(script + len, sizeof(script) - len,
+                            "document.write(\"long script ok\");\n");
+    assert(len > 900 && len < sizeof(script));
+
+    struct document *doc = playground_page_document("sample=hello&run=0");
+    assert(doc != NULL);
+    struct browser browser;
+    browser_init(&browser, doc, 640, 480);
+    struct form *form = doc->forms[0];
+    struct form_control *code = form->controls[0];
+    struct form_control *run = form->controls[1];
+    form_control_set_value(code, script);
+    click_control(&browser, run, 2.0);
+    assert(strstr(browser.status, "too long") == NULL);
+    struct browser_request pending;
+    assert(browser_take_request(&browser, &pending));
+    assert(strcmp(pending.url, "navinet://playground?run=1") == 0);
+    const char *source = browser_pending_playground_source(&browser);
+    assert(source != NULL && strcmp(source, script) == 0);
+    struct browser_session session;
+    browser_session_init(&session, 5000, false, NULL);
+    browser_session_navigate(&session, &browser, pending.url, &pending, 3.0);
+    assert(browser.doc != NULL && browser.doc->forms != NULL &&
+           browser.doc->nforms >= 1);
+    struct form_control *result_code = browser.doc->forms[0]->controls[0];
+    assert(result_code->value != NULL && strcmp(result_code->value, script) == 0);
+    struct dom_element *console_el = doc_get_element_by_dom_id(browser.doc, "console");
+    char *text = block_text(doc_element_block(browser.doc, console_el));
+    assert(strstr(text, "long script ok") != NULL);
+    DMFM_FREE(text);
+    browser_session_free(&session);
+    browser_free(&browser);
+
+    /* Scripts beyond the CRustScript 64 KB limit are rejected before
+       navigation instead of being truncated through a URL. */
+    doc = playground_page_document("sample=hello&run=0");
+    assert(doc != NULL);
+    browser_init(&browser, doc, 640, 480);
+    form = doc->forms[0];
+    code = form->controls[0];
+    run = form->controls[1];
+    char *big = malloc(70000);
+    assert(big != NULL);
+    memset(big, 'a', 69999);
+    big[69999] = '\0';
+    form_control_set_value(code, big);
+    free(big);
+    click_control(&browser, run, 2.0);
+    assert(strstr(browser.status, "64 KB") != NULL);
+    assert(!browser_take_request(&browser, &pending));
     browser_free(&browser);
 }
 
@@ -711,6 +784,7 @@ int main(void)
     test_playground();
     test_playground_windows();
     test_playground_form_run();
+    test_playground_long_form_source();
     test_runtime_cleanup();
     printf("test_crs: ok\n");
     return 0;
