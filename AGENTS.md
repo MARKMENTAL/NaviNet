@@ -909,6 +909,16 @@ dynamically; vendor everything else statically.
   Download to XDG dir, and 640×480 resize relayout. Desktop limitations: no printing, clipboard copy cap ~200 KB, same
   bounded HTML 3.2/CSS-free engine limits, offline/internal loads synchronous;
   details in `docs/DESKTOP.md` and screenshot `docs/desktop.png`.
+- TERM5 Motif window-menu glyph: refactored terminal
+  `draw_terminal_options_glyph()` to `draw_terminal_windowmenu_glyph()` and
+  `TERM_BUTTON_OPTIONS` to `TERM_BUTTON_WINDOWMENU`. The left title-bar control
+  now draws the accurate Motif mwm Window Menu mark: one centered horizontal
+  bar/rule (8x2 on normal 18x18 controls, scaled from the inner well, 1px high
+  on compact controls) in `theme->button_fg`, replacing the three stacked
+  hamburger bars. `test_render` verifies the single centered bar's exact bounds,
+  width/height, well containment and existing nested-bevel/theme/title checks.
+  Live badge-gallery verification confirmed the Window Menu bar and all 29
+  images loaded.
 - TERM4 pure-geometry mwm controls: terminal window Minimize and Maximize
   controls are now drawn strictly as nested beveled rectangles with no font
   glyph or bitmap dependency. `layout_window_button_well()`,
@@ -920,8 +930,9 @@ dynamically; vendor everything else statically.
   `draw_terminal_beveled_square()` draws theme-derived light top/left and dark
   bottom/right bevel lines around a `button_bg` face and includes a pressed
   polarity/1px shift parameter reserved for future interactivity; decorative
-  controls render the raised state only. Options keeps its three stacked
-  vector bars. `test_render` checks exact inner-square geometry, collar/bevel
+  controls render the raised state only. The left control initially kept its
+  three stacked vector bars (refined to the Motif horizontal Window Menu bar
+  in TERM5). `test_render` checks exact inner-square geometry, collar/bevel
   polarity, strict well containment, Nerd-font independence, title/truncation
   and theme colors; `test_layout` checks the inner-size helpers. Live
   badge-gallery verification confirmed the nested-bevel controls and all 29
