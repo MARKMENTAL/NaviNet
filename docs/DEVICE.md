@@ -430,6 +430,16 @@ statically linked; only libc/libm/libpthread should be dynamic.
   `dist/NaviNet-v0.2.1-SHA256SUMS.txt`; zip integrity and `sha256sum -c`
   verified. `make deploy` deployed the updated app to the Red Onion device and
   `/mnt/SDCARD/App/NaviNet/navinet --version` printed `NaviNet 0.2.1`.
+- Release 0.2.2 verification: `Makefile` version bumped to 0.2.2 and README
+  release artifact names updated; host, ARM and desktop builds report
+  `NaviNet 0.2.2`, all 31 host suites pass normal and with
+  `NAVINET_DMFM_GUARD=1`, and `make host-smoke`/`make desktop-smoke` pass.
+  `make dist` produced `dist/NaviNet-0.2.2.zip` (1,822,863 bytes, SHA-256
+  `2bd1710260354760c97fd7291d25f7a733c98021bb6529f16959a438ab721d50`),
+  stripped `app/navinet` (4,089,704 bytes), `dist/NaviNet-v0.2.2.md` and
+  `dist/NaviNet-v0.2.2-SHA256SUMS.txt`; zip integrity and `sha256sum -c`
+  verified. `make deploy` deployed the updated app to the Red Onion device and
+  `/mnt/SDCARD/App/NaviNet/navinet --version` printed `NaviNet 0.2.2`.
 - DESKTOP1 device regression: after extracting the shared session/navigation
   code and adding desktop browser APIs, the ARM package was rebuilt/deployed on
   Red Onion v4.6.0; the local HTTP test page (HTML + image + external `.crs`)

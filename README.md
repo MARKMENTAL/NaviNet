@@ -203,11 +203,11 @@ make dist              # build versioned release zip + notes + SHA-256 sums
 make release-notes     # regenerate notes/checksums for the existing zip
 ```
 
-`make dist` writes `dist/NaviNet-0.2.1.zip`, `dist/NaviNet-v0.2.1.md` and
-`dist/NaviNet-v0.2.1-SHA256SUMS.txt`. Verify a release from `dist/` with:
+`make dist` writes `dist/NaviNet-0.2.2.zip`, `dist/NaviNet-v0.2.2.md` and
+`dist/NaviNet-v0.2.2-SHA256SUMS.txt`. Verify a release from `dist/` with:
 
 ```sh
-sha256sum -c NaviNet-v0.2.1-SHA256SUMS.txt
+sha256sum -c NaviNet-v0.2.2-SHA256SUMS.txt
 ```
 
 Host preview without a device: `make host-smoke`. Optional generated data targets: `make fonts` (Terminus), `make nerd-fonts` (Pillow/FreeType) and `make themes` (`themes.toml`).
